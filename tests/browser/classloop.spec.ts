@@ -550,7 +550,10 @@ async function mockLiveCaptureDevices(page: Page) {
         Object.defineProperty(navigator, "mediaDevices", {
           configurable: true,
           value: {
-            getUserMedia: async () => makeStream("audio"),
+            getUserMedia: async () => {
+              window.__CLASSLOOP_GET_USER_MEDIA_CALLS__ = (window.__CLASSLOOP_GET_USER_MEDIA_CALLS__ || 0) + 1;
+              return makeStream("audio");
+            },
             getDisplayMedia: async () => makeStream("video"),
           },
         });
@@ -2298,6 +2301,19 @@ test("verified Pro can use online live capture with missing-audio and recorder-f
       }),
     )
     .toBe(true);
+
+  // Without tab capture ClassLoop must not fall back to recording the room through the microphone.
+  await page.evaluate(() => {
+    delete (navigator.mediaDevices as { getDisplayMedia?: unknown }).getDisplayMedia;
+  });
+  await page.getByRole("button", { name: /start capture/i }).click();
+  await expect(page.getByText(/cannot capture a meeting tab\. Paste or upload the platform transcript/i)).toBeVisible();
+  await expect(page.getByText(/using the microphone/i)).toHaveCount(0);
+  expect(
+    await page.evaluate(
+      () => (window as unknown as { __CLASSLOOP_GET_USER_MEDIA_CALLS__?: number }).__CLASSLOOP_GET_USER_MEDIA_CALLS__ ?? 0,
+    ),
+  ).toBe(0);
 
   await page.getByRole("button", { name: /generate draft/i }).click();
   await expect(page.locator(".review-page")).toBeVisible({ timeout: 20_000 });

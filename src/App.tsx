@@ -2058,6 +2058,9 @@ async function writeDesktopState(
     body: sharedStateJson(state),
   });
   if (response.status === 404) return false;
+  if (response.status === 413) {
+    throw new Error("This workspace is over the desktop save size limit. Export it, then delete older sessions to free space.");
+  }
   if (!response.ok) {
     const data = await response.json().catch(() => ({}));
     throw new Error(data.error || `Desktop state save failed with status ${response.status}.`);
@@ -2348,10 +2351,11 @@ function downloadTextFile(filename: string, contents: string, type = "text/plain
   link.style.display = "none";
   document.body.appendChild(link);
   link.click();
+  // The macOS app (WKWebView) fetches the blob only after an async download decision, so keep it alive briefly.
   window.setTimeout(() => {
     URL.revokeObjectURL(url);
     link.remove();
-  }, 0);
+  }, 60_000);
 }
 
 function googleCalendarTimestamp(value: string) {
@@ -2554,14 +2558,21 @@ function App() {
           lastSharedJsonRef.current = nextJson;
           setSyncStatus("local");
           setWorkspaceNotice((notice) =>
-            notice === localWriteFailureNotice || notice === desktopWriteFailureNotice ? null : notice,
+            notice === localWriteFailureNotice || notice?.title === desktopWriteFailureNotice.title ? null : notice,
           );
         })
         .catch((error) => {
           if (pendingSharedJsonRef.current === nextJson) {
             pendingSharedJsonRef.current = lastSharedJsonRef.current;
           }
-          setWorkspaceNotice(storageTarget === "desktop" ? desktopWriteFailureNotice : localWriteFailureNotice);
+          setWorkspaceNotice(
+            storageTarget === "desktop"
+              ? {
+                  ...desktopWriteFailureNotice,
+                  message: `${error instanceof Error ? `${error.message} ` : ""}${desktopWriteFailureNotice.message}`,
+                }
+              : localWriteFailureNotice,
+          );
           throw error;
         });
       localWriteQueueRef.current = writeAttempt.catch(() => undefined);
@@ -3076,9 +3087,7 @@ function App() {
     try {
       await enqueueLocalStateWrite(nextState);
     } catch {
-      setWorkspaceNotice(
-        localStorageTarget === "desktop" ? desktopWriteFailureNotice : localWriteFailureNotice,
-      );
+      // enqueueLocalStateWrite already shows the failure notice with its cause.
     }
     navigate("dashboard");
     void syncOwnerStateToCloud(nextState, ownerEmail, "Session deleted on this device");
@@ -9793,6 +9802,10 @@ function ImportSession({
     setTranscriptionAvailable(true);
   };
 
+  const meetingCaptureUnsupportedMessage = "This browser cannot capture a meeting tab. Paste or upload the platform transcript.";
+  // The desktop shells have no tab picker or speech recognition backend, so capture there would record nothing useful.
+  const meetingCaptureInDesktopShell = canUseDesktopStateApi();
+
   const startOnlineMeetingCapture = async () => {
     const mode: SessionCaptureMode = "online_meeting";
     if (!canUseLiveCapture) {
@@ -9803,6 +9816,11 @@ function ImportSession({
       setCaptureMessage("Confirm recording/capture permission before starting.");
       return;
     }
+    // No microphone fallback: recording the room is the removed in-person capture mode.
+    if (!navigator.mediaDevices?.getDisplayMedia) {
+      setCaptureMessage(meetingCaptureUnsupportedMessage);
+      return;
+    }
     if (captureStatus === "recording") stopCapture();
     setCaptureMode(mode);
     setCaptureMessage("");
@@ -9810,24 +9828,11 @@ function ImportSession({
     liveSegmentCountRef.current = 0;
 
     try {
-      if (!navigator.mediaDevices) {
-        throw new Error("Media devices are unavailable in this browser.");
-      }
-      let stream: MediaStream;
-      let startedMessage = "";
-
-      if (navigator.mediaDevices.getDisplayMedia) {
-        stream = await navigator.mediaDevices.getDisplayMedia({ video: true, audio: true });
-        const hasAudio = stream.getAudioTracks().length > 0;
-        startedMessage = hasAudio
+      const stream = await navigator.mediaDevices.getDisplayMedia({ video: true, audio: true });
+      const startedMessage =
+        stream.getAudioTracks().length > 0
           ? "Online meeting capture is running. Share a tab or window with audio when your browser asks, and keep ClassLoop open."
           : "Online meeting capture is running, but no meeting audio track was shared. Use platform captions/transcript if live text does not appear.";
-      } else {
-        stream = await navigator.mediaDevices.getUserMedia({
-          audio: { echoCancellation: true, noiseSuppression: true, autoGainControl: true },
-        });
-        startedMessage = "This browser cannot capture meeting tab audio directly, so ClassLoop is using the microphone as best-effort notes.";
-      }
 
       // Track the acquired source before constructing dependent resources so
       // every later failure path can release camera/microphone/screen tracks.
@@ -9868,7 +9873,7 @@ function ImportSession({
       }, 1000);
 
       startSpeechRecognition(mode);
-    } catch {
+    } catch (error) {
       if (mediaRecorderRef.current && mediaRecorderRef.current.state !== "inactive") {
         try {
           mediaRecorderRef.current.stop();
@@ -9885,7 +9890,11 @@ function ImportSession({
       captureTimerRef.current = null;
       captureStartedAtRef.current = null;
       setCaptureStatus("idle");
-      setCaptureMessage("Capture permission was not granted, or this browser cannot capture that source. You can still paste or upload the transcript.");
+      setCaptureMessage(
+        error instanceof DOMException && error.name === "NotSupportedError"
+          ? meetingCaptureUnsupportedMessage
+          : "Capture permission was not granted, or this browser cannot capture that source. You can still paste or upload the transcript.",
+      );
     }
   };
 
@@ -10449,6 +10458,7 @@ function ImportSession({
                   ]
                     .filter(Boolean)
                     .join(" ")}
+                  disabled={meetingCaptureInDesktopShell}
                   onClick={() => {
                     if (!canUseLiveCapture) {
                       setPlanMessage("Online meeting capture is available with Pro.");
@@ -10460,7 +10470,11 @@ function ImportSession({
                 >
                   <PlayCircle size={18} />
                   <strong>Online meeting</strong>
-                  <small>Capture a tab or window with audio when the browser supports it.</small>
+                  <small>
+                    {meetingCaptureInDesktopShell
+                      ? "Not available in the desktop app. Paste or upload the meeting transcript, or capture from ClassLoop on the web in Chrome or Edge."
+                      : "Capture a tab or window with audio when the browser supports it."}
+                  </small>
                   {!canUseLiveCapture && <small className="pro-lock-note">Pro only</small>}
                 </button>
               </div>
@@ -13716,7 +13730,8 @@ function PrivacyControlsPage({
     link.href = url;
     link.download = `classloop-export-${new Date().toISOString().slice(0, 10)}.json`;
     link.click();
-    window.setTimeout(() => URL.revokeObjectURL(url), 0);
+    // Delayed for the macOS app's async download decision (see downloadTextFile).
+    window.setTimeout(() => URL.revokeObjectURL(url), 60_000);
     appendAudit("export_data", "Exported teacher workspace data.");
     setStatusMessage("Workspace export downloaded.");
   };

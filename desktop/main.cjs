@@ -29,7 +29,7 @@ let dataFileReadError = null;
 const localApiRateBuckets = new Map();
 const LOCAL_API_RATE_LIMIT_WINDOW_MS = 60 * 1000;
 const LOCAL_API_RATE_LIMIT_MAX = 240;
-const LOCAL_STATE_BODY_MAX_BYTES = 8_000_000;
+const LOCAL_STATE_BODY_MAX_BYTES = 64_000_000;
 const LOCAL_EMAIL_BODY_MAX_BYTES = 20_000;
 const HOSTED_PROXY_BODY_MAX_BYTES = 8_000_000;
 const hostedApiBaseUrl = (process.env.CLASSLOOP_PUBLIC_URL || process.env.VITE_CLASSLOOP_PUBLIC_URL || "https://classloop-followup.vercel.app").replace(/\/+$/, "");
@@ -43,6 +43,10 @@ const hostedProxyPaths = new Set([
   "/api/integrations/connect",
   "/api/integrations/import-preview",
   "/api/integrations/records",
+  "/api/free-resources",
+  "/api/file-uploads/session",
+  "/api/file-uploads/finalize",
+  "/api/feedback",
 ]);
 
 const securityHeaders = {
@@ -70,7 +74,7 @@ function resolveAsset(requestUrl) {
   const relativePath = pathname === "/" ? "index.html" : pathname.replace(/^\/+/, "");
   const filePath = path.normalize(path.join(distDir, relativePath));
 
-  if (!filePath.startsWith(distDir)) {
+  if (!filePath.startsWith(distDir + path.sep)) {
     return null;
   }
 
@@ -138,10 +142,11 @@ function readClassLoopDataKey(options = {}) {
 
   const key = crypto.randomBytes(32);
   fs.mkdirSync(path.dirname(keyPath), { recursive: true });
+  // "wx" never replaces an existing key, which would make the data file undecryptable.
   fs.writeFileSync(
     keyPath,
     `${JSON.stringify({ version: 1, algorithm: "aes-256-gcm", key: key.toString("base64") }, null, 2)}\n`,
-    { mode: 0o600 },
+    { mode: 0o600, flag: "wx" },
   );
   return key;
 }
@@ -332,7 +337,16 @@ function writeDataFile(payload) {
   const stored = encryptWorkspaceState(nextState);
   const dataFile = currentDataFilePath();
   fs.mkdirSync(path.dirname(dataFile), { recursive: true });
-  fs.writeFileSync(dataFile, `${JSON.stringify(stored, null, 2)}\n`, { mode: 0o600 });
+  // Write a synced temp file and rename it over the old one, so a crash mid-save never truncates the workspace.
+  const tempFile = `${dataFile}.tmp`;
+  const fd = fs.openSync(tempFile, "w", 0o600);
+  try {
+    fs.writeFileSync(fd, `${JSON.stringify(stored, null, 2)}\n`);
+    fs.fsyncSync(fd);
+  } finally {
+    fs.closeSync(fd);
+  }
+  fs.renameSync(tempFile, dataFile);
   return nextState;
 }
 
@@ -519,7 +533,8 @@ async function sendRecapEmails(session, options = {}) {
 
 function readRequestBody(request, maxBytes = LOCAL_STATE_BODY_MAX_BYTES) {
   return new Promise((resolve, reject) => {
-    let body = "";
+    const chunks = [];
+    let size = 0;
     const contentLength = Number(request.headers["content-length"] || 0);
     if (Number.isFinite(contentLength) && contentLength > maxBytes) {
       const error = new Error("Request body is too large.");
@@ -528,15 +543,17 @@ function readRequestBody(request, maxBytes = LOCAL_STATE_BODY_MAX_BYTES) {
       return;
     }
     request.on("data", (chunk) => {
-      body += chunk;
-      if (Buffer.byteLength(body) > maxBytes) {
+      chunks.push(chunk);
+      size += chunk.length;
+      if (size > maxBytes) {
         const error = new Error("Request body is too large.");
         error.statusCode = 413;
         reject(error);
         request.destroy();
       }
     });
-    request.on("end", () => resolve(body));
+    // Decode once: a multi-byte character can straddle two socket chunks.
+    request.on("end", () => resolve(Buffer.concat(chunks).toString("utf8")));
     request.on("error", reject);
   });
 }
@@ -714,14 +731,18 @@ async function handleIntegrationStatusApi(request, response) {
       hostedStatus = {};
     }
   }
+  // Without local SMTP, cloud-signed-in sends are forwarded to the hosted API, so report its email status.
+  const hostedEmail = isPlainObject(hostedStatus.email) ? hostedStatus.email : { configured: false, provider: config.provider };
   sendJson(response, 200, {
     ...hostedStatus,
-    email: {
-      configured: config.configured,
-      provider: config.provider,
-      from: config.from,
-      replyTo: config.replyTo,
-    },
+    email: config.configured
+      ? {
+          configured: config.configured,
+          provider: config.provider,
+          from: config.from,
+          replyTo: config.replyTo,
+        }
+      : hostedEmail,
   });
   return true;
 }
@@ -761,44 +782,71 @@ async function handleEmailApi(request, response) {
 
 function createStaticServer() {
   const server = http.createServer(async (request, response) => {
-    const parsed = new URL(request.url || "/", "http://127.0.0.1");
-    if (parsed.pathname.startsWith("/api/") && !consumeLocalApiRateLimit(request, response, parsed.pathname)) {
-      return;
-    }
-    if (parsed.pathname.startsWith("/api/") && !isTrustedApiRequest(request)) {
-      sendJson(response, 403, { error: "Blocked untrusted local API origin." });
-      return;
-    }
+    try {
+      // A DNS-rebinding page reaches this port under its own Host name; only serve our own origin.
+      const { port } = server.address();
+      if (![`127.0.0.1:${port}`, `localhost:${port}`].includes(String(request.headers.host || "").toLowerCase())) {
+        sendJson(response, 403, { error: "Blocked untrusted local host." });
+        return;
+      }
+      const parsed = new URL(request.url || "/", "http://127.0.0.1");
+      if (parsed.pathname.startsWith("/api/") && !isTrustedApiRequest(request)) {
+        sendJson(response, 403, { error: "Blocked untrusted local API origin." });
+        return;
+      }
+      // State saves fire on every edit and are already loopback- and origin-checked, so they are not rate limited.
+      if (
+        parsed.pathname.startsWith("/api/") &&
+        parsed.pathname !== "/api/state" &&
+        !consumeLocalApiRateLimit(request, response, parsed.pathname)
+      ) {
+        return;
+      }
 
-    if (parsed.pathname === "/api/state") {
-      await handleStateApi(request, response);
-      return;
-    }
-    if (parsed.pathname === "/api/integrations/status") {
-      await handleIntegrationStatusApi(request, response);
-      return;
-    }
-    if (parsed.pathname === "/api/email/send-recaps") {
-      await handleEmailApi(request, response);
-      return;
-    }
-    if (hostedProxyPaths.has(parsed.pathname)) {
-      await handleHostedApiProxy(request, response, parsed);
-      return;
-    }
-    const filePath = resolveAsset(request.url || "/");
+      if (parsed.pathname === "/api/state") {
+        await handleStateApi(request, response);
+        return;
+      }
+      if (parsed.pathname === "/api/integrations/status") {
+        await handleIntegrationStatusApi(request, response);
+        return;
+      }
+      if (parsed.pathname === "/api/email/send-recaps") {
+        // A cloud-signed-in send expects hosted delivery when this machine has no SMTP configured.
+        if (request.headers.authorization && !emailConfig().configured) {
+          await handleHostedApiProxy(request, response, parsed);
+        } else {
+          await handleEmailApi(request, response);
+        }
+        return;
+      }
+      if (hostedProxyPaths.has(parsed.pathname)) {
+        await handleHostedApiProxy(request, response, parsed);
+        return;
+      }
+      const filePath = resolveAsset(request.url || "/");
 
-    if (!filePath || !fs.existsSync(filePath) || fs.statSync(filePath).isDirectory()) {
-      response.writeHead(404);
-      response.end("Not found");
-      return;
-    }
+      if (!filePath || !fs.existsSync(filePath) || fs.statSync(filePath).isDirectory()) {
+        response.writeHead(404);
+        response.end("Not found");
+        return;
+      }
 
-    const extension = path.extname(filePath);
-    response.writeHead(200, withSecurityHeaders({
-      "Content-Type": mimeTypes[extension] || "application/octet-stream",
-    }));
-    fs.createReadStream(filePath).pipe(response);
+      const extension = path.extname(filePath);
+      response.writeHead(200, withSecurityHeaders({
+        "Content-Type": mimeTypes[extension] || "application/octet-stream",
+      }));
+      fs.createReadStream(filePath)
+        .on("error", () => response.destroy())
+        .pipe(response);
+    } catch {
+      // Malformed URLs (for example "/%" or "//") must not reject this handler and quit the app.
+      if (response.headersSent) {
+        response.destroy();
+      } else {
+        sendJson(response, 400, { error: "Bad request." });
+      }
+    }
   });
 
   return new Promise((resolve, reject) => {
@@ -814,6 +862,7 @@ function createStaticServer() {
 }
 
 let staticServer;
+let startupComplete = false;
 
 function logStartupError(error) {
   const message = error && error.stack ? error.stack : error;
@@ -905,14 +954,15 @@ async function createWindow() {
   window.once("ready-to-show", () => window.show());
 
   window.webContents.setWindowOpenHandler(({ url }) => {
-    if (shouldOpenExternally(url)) shell.openExternal(url);
+    // openExternal rejects when no handler exists (for example mailto without a mail app).
+    if (shouldOpenExternally(url)) shell.openExternal(url).catch(() => undefined);
     return { action: "deny" };
   });
 
   window.webContents.on("will-navigate", (event, url) => {
     if (!shouldOpenExternally(url)) return;
     event.preventDefault();
-    shell.openExternal(url);
+    shell.openExternal(url).catch(() => undefined);
   });
 
   window.webContents.session.setPermissionRequestHandler((webContents, permission, callback) => {
@@ -927,26 +977,43 @@ async function createWindow() {
     callback(trusted && permission === "media");
   });
 
+  // The server port (and so the origin) changes every launch: drop the service workers, caches and
+  // web storage (including any Supabase session) that earlier origins left behind. Workspace data lives in /api/state.
+  await window.webContents.session.clearStorageData({ storages: ["localstorage", "serviceworkers", "cachestorage"] });
   await window.loadURL(`${staticServer.url}/#/dashboard`);
+  startupComplete = true;
 }
 
+// Exit only while starting up; after the window loads, one failed request or mailto must not drop unsaved edits.
 process.on("uncaughtException", (error) => {
   logStartupError(error);
-  app.exit(1);
+  if (!startupComplete) app.exit(1);
 });
 
 process.on("unhandledRejection", (error) => {
   logStartupError(error);
-  app.exit(1);
+  if (!startupComplete) app.exit(1);
 });
 
-app.whenReady().then(() => {
-  installApplicationMenu();
-  return createWindow();
-}).catch((error) => {
-  logStartupError(error);
-  app.exit(1);
-});
+// Two processes would each rewrite the whole data file and drop the other's sessions.
+if (!app.requestSingleInstanceLock()) {
+  app.quit();
+} else {
+  app.on("second-instance", () => {
+    const [existingWindow] = BrowserWindow.getAllWindows();
+    if (!existingWindow) return;
+    if (existingWindow.isMinimized()) existingWindow.restore();
+    existingWindow.focus();
+  });
+
+  app.whenReady().then(() => {
+    installApplicationMenu();
+    return createWindow();
+  }).catch((error) => {
+    logStartupError(error);
+    app.exit(1);
+  });
+}
 
 app.on("window-all-closed", () => {
   if (staticServer) {
@@ -960,6 +1027,6 @@ app.on("window-all-closed", () => {
 
 app.on("activate", () => {
   if (BrowserWindow.getAllWindows().length === 0) {
-    createWindow();
+    createWindow().catch(logStartupError);
   }
 });

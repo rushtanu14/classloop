@@ -224,6 +224,7 @@ run_local_desktop_app() {
       if [ "$(uname -m)" != "arm64" ]; then
         echo "ClassLoop native macOS local app builds are Apple silicon arm64 only." >&2
         echo "Launching the Electron fallback locally instead." >&2
+        ensure_desktop_build
         npm start
         return
       fi
@@ -238,6 +239,7 @@ run_local_desktop_app() {
       ;;
     *)
       echo "Opening local ClassLoop app with Electron..."
+      ensure_desktop_build
       npm start
       ;;
   esac

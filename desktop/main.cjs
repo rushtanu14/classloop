@@ -883,7 +883,7 @@ function installApplicationMenu() {
 
 async function createWindow() {
   if (!fs.existsSync(path.join(distDir, "index.html"))) {
-    throw new Error("Missing dist/index.html. ClassLoop needs the checked-in app build to run.");
+    throw new Error("Missing dist/index.html. Run `npm run build` before starting the desktop app.");
   }
 
   staticServer = await createStaticServer();

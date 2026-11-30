@@ -122,7 +122,7 @@ test.describe("WCAG-targeted accessibility checks", () => {
   });
 
   test("landing PWA install controls expose names, contrast, and screen-reader status announcements", async ({ page }) => {
-    await page.goto("/?demoOnly=1");
+    await page.goto("/?demoOnly=1#/home");
     await expect(page.getByRole("heading", { name: /^ClassLoop$/i })).toBeVisible();
     await expect(page.locator(".landing-page-home button")).toHaveCount(1);
     await expect(page.getByRole("button", { name: /^open demo$/i })).toHaveCount(0);

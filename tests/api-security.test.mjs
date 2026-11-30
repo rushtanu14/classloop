@@ -1,4 +1,5 @@
 import { strict as assert } from "node:assert";
+import { EventEmitter } from "node:events";
 import fs from "node:fs";
 import vm from "node:vm";
 import { assertCronAuthorization } from "../server/backend/api/ops/supabase-keepalive.js";
@@ -53,6 +54,7 @@ function loadDesktopEmailContract() {
     ({
       assertLocalRecapEmailAuthorization,
       emailConfig,
+      readRequestBody,
       textForStudentEmail,
       validateEmailRequestPayload,
     });`,
@@ -409,6 +411,23 @@ assertThrowsStatus(
 );
 
 const desktopEmailContract = loadDesktopEmailContract();
+function emitDesktopRequestBody(bytes, maxBytes) {
+  const request = new EventEmitter();
+  request.headers = {};
+  request.destroy = () => undefined;
+  const body = desktopEmailContract.readRequestBody(request, maxBytes);
+  // One byte per chunk splits every multi-byte character across chunk boundaries.
+  for (let index = 0; index < bytes.length; index += 1) request.emit("data", bytes.subarray(index, index + 1));
+  request.emit("end");
+  return body;
+}
+const desktopUnicodeText = "José — 你好 🎉 Ünïcödé";
+assert.equal(
+  JSON.parse(await emitDesktopRequestBody(Buffer.from(JSON.stringify({ text: desktopUnicodeText })), 1_000)).text,
+  desktopUnicodeText,
+  "Desktop request bodies must decode multi-byte characters split across socket chunks.",
+);
+await assert.rejects(emitDesktopRequestBody(Buffer.alloc(11, 0x61), 10), (error) => error.statusCode === 413);
 const preservedDesktopEmailEnv = Object.fromEntries(
   [
     "CLASSLOOP_SMTP_HOST",

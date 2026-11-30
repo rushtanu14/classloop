@@ -3,6 +3,7 @@
 const { chromium } = require("@playwright/test");
 const { execFileSync, spawn } = require("node:child_process");
 const fs = require("node:fs");
+const http = require("node:http");
 const os = require("node:os");
 const path = require("node:path");
 
@@ -113,6 +114,7 @@ async function main() {
     await page.getByRole("button", { name: /log in/i }).waitFor({ timeout: 10_000 });
     await assertSwiftStateApi(page, url, userDataDir);
     await assertPackagedDashboardChrome(page);
+    assertStandardMenuCommands();
     assertNoSwiftWrapperChrome();
   } finally {
     await browser.close();
@@ -129,15 +131,49 @@ function assertNoForbiddenAppStrings() {
       fail(`Swift packaged executable still contains wrapper-only chrome text: ${forbidden}`);
     }
   }
+}
+
+// Release builds keep strings of 15 bytes or fewer inline in code, so `strings` cannot see menu titles;
+// read the running app's real menu bar instead (tests/desktop-shortcuts.test.mjs pins the source).
+function assertStandardMenuCommands() {
+  const script = 'tell application "System Events" to tell process "ClassLoop" to get name of every menu item of menu 1 of every menu bar item of menu bar 1';
+  let labels = "";
+  try {
+    labels = execFileSync("osascript", ["-e", script], { encoding: "utf8", timeout: 15_000 });
+  } catch (error) {
+    console.warn(
+      `WARN Swift menu bar Accessibility inspection was unavailable: ${
+        error instanceof Error ? error.message.split("\n")[0] : String(error)
+      }`,
+    );
+    return;
+  }
   for (const requiredCommand of ["Close Window", "Quit ClassLoop", "Copy", "Paste", "Select All"]) {
     if (!labels.includes(requiredCommand)) {
-      fail(`Swift packaged executable is missing the standard app command: ${requiredCommand}`);
+      fail(`Swift macOS app menu bar is missing the standard app command: ${requiredCommand}`);
     }
   }
 }
 
+// Node's http client can send foreign Host and Origin headers, which a browser page cannot forge.
+function rawStatus(port, method, headers) {
+  return new Promise((resolve, reject) => {
+    const request = http.request({ host: "127.0.0.1", port, method, path: "/api/state", headers }, (response) => {
+      response.resume();
+      response.on("end", () => resolve(response.statusCode));
+    });
+    request.on("error", reject);
+    request.end(method === "PUT" ? "{}" : undefined);
+  });
+}
+
 async function assertSwiftStateApi(page, appURL, userDataDir) {
   const stateURL = new URL("/api/state", appURL).toString();
+  const { port } = new URL(appURL);
+  const rebound = await rawStatus(port, "GET", { Host: `rebind.example:${port}` });
+  if (rebound !== 403) fail(`Swift /api/state should reject a foreign Host with 403, got ${rebound}.`);
+  const crossOrigin = await rawStatus(port, "PUT", { Origin: "http://attacker.example", "Content-Type": "application/json" });
+  if (crossOrigin !== 403) fail(`Swift /api/state should reject a cross-origin write with 403, got ${crossOrigin}.`);
   const initial = await page.request.get(stateURL);
   if (initial.status() !== 200) fail(`Swift /api/state initial read returned ${initial.status()}.`);
   const initialBody = await initial.json();

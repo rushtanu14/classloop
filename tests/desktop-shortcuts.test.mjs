@@ -18,6 +18,58 @@ test("the primary Swift macOS app exposes standard close, quit, edit, and reopen
   assert.match(swiftSource, /applicationShouldHandleReopen/);
 });
 
+test("the Swift macOS app handles file pickers, confirm dialogs, downloads and print", () => {
+  assert.match(swiftSource, /runOpenPanelWith parameters: WKOpenPanelParameters[\s\S]*NSOpenPanel\(\)/);
+  assert.match(swiftSource, /runJavaScriptConfirmPanelWithMessage[\s\S]*alertFirstButtonReturn/);
+  assert.match(swiftSource, /navigationAction\.shouldPerformDownload[\s\S]*decisionHandler\(\.download\)/);
+  assert.match(swiftSource, /didBecome download: WKDownload[\s\S]*download\.delegate = self/);
+  assert.match(swiftSource, /window\.print = [\s\S]*printOperation\(with:/);
+});
+
+test("the Swift macOS app only opens web and mail links from new-window requests", () => {
+  assert.match(
+    swiftSource,
+    /createWebViewWith[\s\S]*\["http", "https", "mailto"\]\.contains\(url\.scheme\?\.lowercased\(\)[\s\S]*NSWorkspace\.shared\.open\(url\)/,
+  );
+});
+
+test("both desktop shells reject foreign hosts and write state atomically", () => {
+  assert.match(swiftSource, /ownHosts[\s\S]*request\.headers\["host"\][\s\S]*403 Forbidden/);
+  assert.match(swiftSource, /data\.write\(to: dataURL, options: \.atomic\)/);
+  assert.match(electronSource, /`127\.0\.0\.1:\$\{port\}`, `localhost:\$\{port\}`[\s\S]*Blocked untrusted local host/);
+  assert.match(electronSource, /fs\.fsyncSync\(fd\)[\s\S]*fs\.renameSync\(tempFile, dataFile\)/);
+});
+
+test("the Electron app holds a single-instance lock and drops stale per-origin web storage", () => {
+  assert.match(electronSource, /if \(!app\.requestSingleInstanceLock\(\)\) \{\s*app\.quit\(\);\s*\} else \{[\s\S]*app\.on\("second-instance"[\s\S]*app\.whenReady\(\)/);
+  assert.match(electronSource, /clearStorageData\(\{ storages: \[[^\]]*"serviceworkers"[^\]]*\] \}\)[\s\S]*window\.loadURL/);
+});
+
+test("every /api path the web app calls is routed by both desktop shells", () => {
+  const srcDir = new URL("../src/", import.meta.url);
+  const calledPaths = new Set();
+  for (const file of fs.readdirSync(srcDir, { recursive: true })) {
+    if (!/\.tsx?$/.test(file)) continue;
+    for (const match of fs.readFileSync(new URL(file, srcDir), "utf8").matchAll(/["'`](\/api\/[a-z0-9/_-]+)/gi)) {
+      calledPaths.add(match[1]);
+    }
+  }
+  assert.ok(calledPaths.has("/api/free-resources"), "The route scan should find the web app's /api calls.");
+  const quoted = (block) => new Set([...block.matchAll(/"(\/api\/[^"]+)"/g)].map((match) => match[1]));
+  const electronRoutes = new Set([
+    ...quoted(electronSource.match(/const hostedProxyPaths = new Set\(\[([\s\S]*?)\]\)/)[1]),
+    ...[...electronSource.matchAll(/parsed\.pathname === "(\/api\/[^"]+)"/g)].map((match) => match[1]),
+  ]);
+  const swiftRoutes = new Set([
+    ...quoted(swiftSource.match(/private let hostedProxyPaths: Set<String> = \[([\s\S]*?)\]/)[1]),
+    ...[...swiftSource.matchAll(/path == "(\/api\/[^"]+)"/g)].map((match) => match[1]),
+  ]);
+  for (const apiPath of calledPaths) {
+    assert.ok(electronRoutes.has(apiPath), `Electron desktop/main.cjs does not route ${apiPath}`);
+    assert.ok(swiftRoutes.has(apiPath), `Swift ClassLoopSwiftApp.swift does not route ${apiPath}`);
+  }
+});
+
 test("the Electron fallback keeps the same close and quit shortcuts", () => {
   assert.match(electronSource, /const \{ app, BrowserWindow, Menu, shell \} = require\("electron"\)/);
   assert.match(electronSource, /function installApplicationMenu\(\)/);

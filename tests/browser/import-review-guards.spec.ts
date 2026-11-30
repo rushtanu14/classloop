@@ -56,13 +56,15 @@ Maya iPad: I can explain why the equivalent fractions stay balanced.`);
 
   // "Unknown Guest" only shares a first letter with Uma: no suggestion, so nothing is preselected.
   const guestCard = page.locator(".participant-card").filter({ has: page.getByRole("heading", { name: "Unknown Guest", exact: true }) });
-  await expect(guestCard.getByLabel(/roster student to link with unknown guest/i)).toHaveValue("");
+  const guestSelect = guestCard.locator("select");
+  await expect(guestSelect).toHaveValue("");
   await expect(guestCard.getByRole("button", { name: /link name/i })).toBeDisabled();
+  await expect(guestSelect).toHaveAccessibleName(/roster student to link with unknown guest/i);
 
   const mayaCard = page.locator(".participant-card").filter({ has: page.getByRole("heading", { name: "Maya iPad", exact: true }) });
   await expect(mayaCard.locator("select option:checked")).toHaveText("Maya Chen");
   await expect(mayaCard.getByRole("button", { name: /link name/i })).toBeEnabled();
 
-  await guestCard.getByLabel(/roster student to link with unknown guest/i).selectOption({ label: "Uma Patel" });
+  await guestSelect.selectOption({ label: "Uma Patel" });
   await expect(guestCard.getByRole("button", { name: /link name/i })).toBeEnabled();
 });

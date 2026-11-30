@@ -1099,6 +1099,9 @@ final class LocalDistServer {
       "Content-Length: \(declaredLength ?? body.count)",
       "Cache-Control: no-store",
       "X-Content-Type-Options: nosniff",
+      // Same policy as Electron's securityHeaders in desktop/main.cjs: a CSP backstop and no framing by other sites.
+      "X-Frame-Options: DENY",
+      "Content-Security-Policy: default-src 'self'; script-src 'self' https://js.stripe.com; style-src 'self' 'unsafe-inline'; img-src 'self' data: blob: https:; connect-src 'self' https:; frame-src 'self' https://js.stripe.com https://checkout.stripe.com https://hooks.stripe.com https://buy.stripe.com; child-src 'self' https://js.stripe.com https://checkout.stripe.com https://hooks.stripe.com https://buy.stripe.com; frame-ancestors 'none'; base-uri 'self'; form-action 'none'",
       "Connection: close",
       "",
       "",

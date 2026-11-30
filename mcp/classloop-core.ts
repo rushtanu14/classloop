@@ -198,6 +198,13 @@ function redactedStudentId(session: Session, studentId: string | undefined, mode
   return studentKey(session.students[index], mode);
 }
 
+// Strict mode also hides the first name, the surname alone and the "J. Thompson" form teachers write in notes.
+function strictNameVariants(name: string) {
+  const [first = "", ...rest] = name.trim().split(/\s+/);
+  const last = rest.at(-1);
+  return last ? [first, last, `${first[0]}. ${last}`] : [first];
+}
+
 function redactFreeText(session: Session, value: unknown, mode: RedactionMode, maxLength = 480) {
   const text = shortText(value, maxLength)
     .normalize("NFC")
@@ -210,7 +217,7 @@ function redactFreeText(session: Session, value: unknown, mode: RedactionMode, m
     uniqueText([
       student.name,
       ...(student.aliases ?? []),
-      ...(mode === "strict" ? student.name.split(/\s+/).slice(0, 1) : []),
+      ...(mode === "strict" ? strictNameVariants(student.name) : []),
     ])
       .map((name) => name.normalize("NFC").replace(/\s+/g, " ").trim().toLowerCase())
       .filter((name) => name.length >= 2 && !labels.has(name))

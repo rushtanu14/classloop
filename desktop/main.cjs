@@ -143,11 +143,14 @@ function readClassLoopDataKey(options = {}) {
   const key = crypto.randomBytes(32);
   fs.mkdirSync(path.dirname(keyPath), { recursive: true });
   // "wx" never replaces an existing key, which would make the data file undecryptable.
-  fs.writeFileSync(
-    keyPath,
-    `${JSON.stringify({ version: 1, algorithm: "aes-256-gcm", key: key.toString("base64") }, null, 2)}\n`,
-    { mode: 0o600, flag: "wx" },
-  );
+  // fsync before the fsynced data file can depend on it, so a crash cannot leave data without its key.
+  const fd = fs.openSync(keyPath, "wx", 0o600);
+  try {
+    fs.writeFileSync(fd, `${JSON.stringify({ version: 1, algorithm: "aes-256-gcm", key: key.toString("base64") }, null, 2)}\n`);
+    fs.fsyncSync(fd);
+  } finally {
+    fs.closeSync(fd);
+  }
   return key;
 }
 
@@ -738,6 +741,8 @@ async function handleIntegrationStatusApi(request, response) {
     email: config.configured
       ? {
           configured: config.configured,
+          // Tells the renderer this send reads the local data file, so no cloud upload is needed first.
+          local: true,
           provider: config.provider,
           from: config.from,
           replyTo: config.replyTo,

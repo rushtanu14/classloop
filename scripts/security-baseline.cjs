@@ -169,7 +169,7 @@ function verifyDesktopAndHostedSecurity() {
     ["desktop permits same-origin microphone capture", desktop, /microphone=\(self\)/],
     ["desktop permits same-origin display capture", desktop, /display-capture=\(self\)/],
     ["desktop encrypts state with AES-GCM", desktop, /crypto\.createCipheriv\("aes-256-gcm"/],
-    ["desktop writes restrictive data-file permissions", desktop, /mode: 0o600/],
+    ["desktop writes restrictive data-file permissions", desktop, /mode: 0o600|"wx", 0o600\)/],
     ["desktop blocks untrusted mutating local API origins", desktop, /Blocked untrusted local API origin/],
     ["desktop local APIs have rate limiting", desktop, /consumeLocalApiRateLimit/],
     ["desktop local APIs require JSON for write bodies", desktop, /Use application\/json for this request/],

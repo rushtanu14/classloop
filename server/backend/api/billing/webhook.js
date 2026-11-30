@@ -32,8 +32,34 @@ export function subscriptionEntitlementStatus(subscription, fallbackStatus = "ac
   return status === "active" && subscription?.cancel_at_period_end ? "canceling" : status;
 }
 
-export function subscriptionHasPrice(subscription, priceId) {
-  return Boolean(priceId && subscription?.items?.data?.some((item) => item?.price?.id === priceId));
+// STRIPE_PRO_PRICE_ID may list several prices (comma-separated) so subscribers on a retired price keep syncing.
+export function proPriceIds(value = process.env.STRIPE_PRO_PRICE_ID) {
+  return String(value || "")
+    .split(",")
+    .map((id) => id.trim())
+    .filter(Boolean);
+}
+
+export function subscriptionHasPrice(subscription, priceIds) {
+  const ids = proPriceIds(priceIds);
+  return Boolean(ids.length && subscription?.items?.data?.some((item) => ids.includes(item?.price?.id)));
+}
+
+function subscriptionPriceIds(subscription) {
+  return (subscription?.items?.data ?? []).map((item) => item?.price?.id).filter(Boolean);
+}
+
+// Stripe will not retry a 200, so an ignored paid event must leave a log line the operator can find.
+function ignoreNonProSubscription(event, subscription) {
+  console.warn(
+    "Stripe webhook ignored a subscription without a STRIPE_PRO_PRICE_ID price:",
+    event.id,
+    event.type,
+    event.data?.object?.id || "",
+    subscription?.id || "",
+    subscriptionPriceIds(subscription).join(","),
+  );
+  return { ignored: "not_classloop_pro" };
 }
 
 export function checkoutSessionPaymentAccepted(session) {
@@ -76,7 +102,7 @@ async function handleStripeEvent(event, { stripe, supabase }) {
     const priceId = proPriceId();
     const subscription =
       typeof session.subscription === "string" ? await stripe.subscriptions.retrieve(session.subscription) : session.subscription;
-    if (!subscriptionHasPrice(subscription, priceId)) return { ignored: "not_classloop_pro" };
+    if (!subscriptionHasPrice(subscription, priceId)) return ignoreNonProSubscription(event, subscription);
     const { matched } = await applySubscriptionUpdate(supabase, subscription, "active", checkoutSessionUserId(session));
     if (!matched) {
       console.error("Stripe webhook could not match a paid ClassLoop checkout to a profile:", event.id, session.id);
@@ -88,7 +114,7 @@ async function handleStripeEvent(event, { stripe, supabase }) {
   if (event.type === "customer.subscription.updated" || event.type === "customer.subscription.deleted") {
     const priceId = proPriceId();
     const subscription = await currentSubscription(stripe, event.data.object);
-    if (!subscriptionHasPrice(subscription, priceId)) return { ignored: "not_classloop_pro" };
+    if (!subscriptionHasPrice(subscription, priceId)) return ignoreNonProSubscription(event, subscription);
     await applySubscriptionUpdate(supabase, subscription, "canceled");
     return {};
   }
@@ -98,7 +124,7 @@ async function handleStripeEvent(event, { stripe, supabase }) {
     if (!subscriptionId) return {};
     const priceId = proPriceId();
     const subscription = await stripe.subscriptions.retrieve(subscriptionId);
-    if (!subscriptionHasPrice(subscription, priceId)) return { ignored: "not_classloop_pro" };
+    if (!subscriptionHasPrice(subscription, priceId)) return ignoreNonProSubscription(event, subscription);
     await applySubscriptionUpdate(supabase, subscription, event.type === "invoice.paid" ? "active" : "past_due");
   }
   return {};

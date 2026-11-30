@@ -125,6 +125,14 @@ for (const name of ["Élodie", "Martin", "王小明", "Mary-Kate", "Olsen", "Mar
   assert.ok(!unicodeOutputs.includes(name), `Strict MCP output must not contain ${name}`);
 }
 assert.match(unicodeOutputs, /Student 3 paired with Student 4/, "Longest names must be replaced before shorter first names");
+{
+  const surnameNote = JSON.stringify(
+    addTeacherNotePreview(unicodeWorkspace, { sessionId: unicodeSession.id, note: "M. Jones asked about loops; Martin still owes the exit ticket" }, { mode: "strict" }),
+  );
+  for (const name of ["M. Jones", "Jones", "Martin"]) {
+    assert.ok(!surnameNote.includes(name), `Strict MCP notes must not leak the surname form ${name}`);
+  }
+}
 const unknownFollowUp = sessionReport(unicodeWorkspace, unicodeSession.id, { mode: "strict" }).studentFollowUps.at(-1);
 assert.equal(unknownFollowUp.studentId, "student-unknown");
 assert.equal(unknownFollowUp.student, "Unknown student");

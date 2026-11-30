@@ -1026,6 +1026,7 @@ process.env.SUPABASE_SERVICE_ROLE_KEY = "feedback-test-service-role";
 try {
   const insertedFeedback = [];
   const notifiedFeedback = [];
+  let recentFeedbackRows = null;
   const feedbackSupabase = {
     auth: {
       async getUser(token) {
@@ -1040,6 +1041,16 @@ try {
         async insert(row) {
           insertedFeedback.push(row);
           return { error: null };
+        },
+        select(column, options) {
+          assert.deepEqual(options, { count: "exact", head: true });
+          return {
+            async gte(field, since) {
+              assert.equal(field, "created_at");
+              assert.ok(Math.abs(Date.parse(since) - (Date.now() - 3_600_000)) < 60_000, "the shared cap counts the last hour");
+              return { count: recentFeedbackRows ?? insertedFeedback.length, error: null };
+            },
+          };
         },
       };
     },
@@ -1066,6 +1077,17 @@ try {
   await feedbackHandler(mockRequest({ body: feedbackBody, headers: { authorization: "Bearer teacher-token" } }), signedInResponse);
   assert.equal(signedInResponse.json().notified, true, "Signed-in feedback is not limited by the anonymous email cap");
   assert.equal(insertedFeedback.at(-1).owner_id, "feedback-teacher");
+  // Other instances and signed-in posters share one hourly cap, counted in the database.
+  recentFeedbackRows = 21;
+  const cappedSignedIn = mockResponse();
+  await feedbackHandler(mockRequest({ body: feedbackBody, headers: { authorization: "Bearer teacher-token" } }), cappedSignedIn);
+  assert.equal(cappedSignedIn.statusCode, 200);
+  assert.equal(cappedSignedIn.json().notified, false, "Signed-in feedback past the shared hourly cap sends no email");
+  const freshInstance = createFeedbackHandler({ getSupabase: () => feedbackSupabase, notify: async () => true });
+  const cappedAnonymous = mockResponse();
+  await freshInstance(mockRequest({ body: feedbackBody }), cappedAnonymous);
+  assert.equal(cappedAnonymous.json().notified, false, "A cold instance still honors the shared hourly cap");
+  assert.equal(insertedFeedback.length, 15, "Rows are still saved past the shared cap");
 } finally {
   for (const [key, value] of Object.entries(preservedFeedbackEnv)) {
     if (value === undefined) delete process.env[key];

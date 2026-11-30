@@ -161,6 +161,12 @@ assert.equal(
 assert.equal(subscriptionHasPrice({ items: { data: [{ price: { id: "price_pro" } }] } }, "price_pro"), true);
 assert.equal(subscriptionHasPrice({ items: { data: [{ price: { id: "price_other" } }] } }, "price_pro"), false);
 assert.equal(subscriptionHasPrice({ items: { data: [{ price: { id: "price_pro" } }] } }, ""), false);
+assert.equal(
+  subscriptionHasPrice({ items: { data: [{ price: { id: "price_retired" } }] } }, "price_new, price_retired"),
+  true,
+  "a comma-separated STRIPE_PRO_PRICE_ID keeps retired prices in sync",
+);
+assert.equal(subscriptionHasPrice({ items: { data: [{ price: { id: "price_new, price_retired" } }] } }, "price_new, price_retired"), false);
 assert.equal(checkoutSessionPaymentAccepted({ payment_status: "paid" }), true, "paid Checkout sessions may update entitlements");
 assert.equal(
   checkoutSessionPaymentAccepted({ payment_status: "no_payment_required" }),
@@ -422,6 +428,9 @@ const preservedWebhookEnv = {
 const originalConsoleError = console.error;
 const loggedErrors = [];
 console.error = (...args) => loggedErrors.push(args.join(" "));
+const originalConsoleWarn = console.warn;
+const loggedWarnings = [];
+console.warn = (...args) => loggedWarnings.push(args.join(" "));
 process.env.STRIPE_WEBHOOK_SECRET = "test-webhook-secret";
 process.env.STRIPE_PRO_PRICE_ID = "price_pro";
 try {
@@ -456,6 +465,20 @@ try {
     assert.equal(response.statusCode, 200);
     assert.equal(response.json().ignored, "not_classloop_pro", "subscriptions to other prices never grant Pro");
     assert.equal(supabase.calls.length, 0);
+    const warning = loggedWarnings.find((line) => line.includes("evt_checkout"));
+    assert.ok(warning, "an ignored paid checkout is logged so the operator can see a price mismatch");
+    assert.ok(warning.includes("cs_test") && warning.includes("sub_pro") && warning.includes("price_other_product"));
+  }
+  {
+    process.env.STRIPE_PRO_PRICE_ID = "price_new,price_pro";
+    const { response, supabase } = await runWebhook({
+      event: { id: "evt_cancel_old_price", type: "customer.subscription.deleted", data: { object: proSubscription({ status: "canceled" }) } },
+      subscriptions: { sub_pro: proSubscription({ status: "canceled" }) },
+    });
+    assert.equal(response.statusCode, 200);
+    assert.equal(supabase.calls.length, 1, "a cancel on a retired price still in the list downgrades the profile");
+    assert.equal(supabase.calls[0].payload.subscription_status, "canceled");
+    process.env.STRIPE_PRO_PRICE_ID = "price_pro";
   }
   {
     const { response, supabase } = await runWebhook({ event: checkoutEvent() });
@@ -537,6 +560,7 @@ try {
   }
 } finally {
   console.error = originalConsoleError;
+  console.warn = originalConsoleWarn;
   for (const [key, value] of Object.entries(preservedWebhookEnv)) {
     if (value === undefined) delete process.env[key];
     else process.env[key] = value;

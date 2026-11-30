@@ -38,6 +38,18 @@ test("both desktop shells reject foreign hosts and write state atomically", () =
   assert.match(swiftSource, /data\.write\(to: dataURL, options: \.atomic\)/);
   assert.match(electronSource, /`127\.0\.0\.1:\$\{port\}`, `localhost:\$\{port\}`[\s\S]*Blocked untrusted local host/);
   assert.match(electronSource, /fs\.fsyncSync\(fd\)[\s\S]*fs\.renameSync\(tempFile, dataFile\)/);
+  assert.match(electronSource, /fs\.openSync\(keyPath, "wx", 0o600\)[\s\S]*fs\.fsyncSync\(fd\)/, "the storage key is fsynced too");
+});
+
+test("Electron marks local-SMTP recap sends so the renderer skips the cloud upload only for them", () => {
+  assert.match(electronSource, /email: config\.configured\s*\?\s*\{[\s\S]{0,200}local: true/);
+  assert.match(electronSource, /request\.headers\.authorization && !emailConfig\(\)\.configured[\s\S]{0,80}handleHostedApiProxy/);
+});
+
+test("the Swift local server sends the same CSP and anti-framing headers as Electron", () => {
+  const electronCsp = electronSource.match(/"Content-Security-Policy":\s*"([^"]+)"/)[1];
+  assert.ok(swiftSource.includes(`"Content-Security-Policy: ${electronCsp}"`));
+  assert.ok(swiftSource.includes('"X-Frame-Options: DENY"'));
 });
 
 test("the Electron app holds a single-instance lock and drops stale per-origin web storage", () => {

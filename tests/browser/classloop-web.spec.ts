@@ -21,6 +21,23 @@ const gotoHostedRoute = async (page: Page, route: string) => {
   await page.locator("#root").waitFor({ state: "attached" });
 };
 
+// The hosted CSP lives only in vercel.json, so a smoke run against a preview or production URL is the only check under it.
+let cspViolations: string[] = [];
+test.beforeEach(async ({ page }) => {
+  cspViolations = [];
+  page.on("console", (message) => {
+    if (message.text().startsWith("Content Security Policy violation:")) cspViolations.push(message.text());
+  });
+  await page.addInitScript(() => {
+    document.addEventListener("securitypolicyviolation", (event) => {
+      console.error(`Content Security Policy violation: ${event.violatedDirective} ${event.blockedURI}`);
+    });
+  });
+});
+test.afterEach(() => {
+  expect(cspViolations, "the hosted page must load without Content-Security-Policy violations").toEqual([]);
+});
+
 test("public root opens the download landing page instead of the upgrade screen", async ({ page }) => {
   await gotoHostedRoute(page, "/");
 

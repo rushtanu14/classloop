@@ -11,6 +11,7 @@ import {
 import { validateCheckoutPayload } from "../validators.js";
 import { isManualProCustomerId, isManualProEmail } from "./manual-pro.js";
 import { createStripeClient } from "./stripe-client.js";
+import { proPriceIds } from "./webhook.js";
 
 const CHECKOUT_RATE_LIMIT = { endpoint: "billing-checkout", limit: 30, windowMs: 10 * 60 * 1000 };
 const CHECKOUT_USER_RATE_LIMIT = { endpoint: "billing-checkout", limit: 10, windowMs: 10 * 60 * 1000 };
@@ -40,7 +41,7 @@ export default async function handler(request, response) {
     );
     const stripe = createStripeClient();
     const tier = body.tier;
-    const price = requiredEnv("STRIPE_PRO_PRICE_ID");
+    const [price] = proPriceIds(requiredEnv("STRIPE_PRO_PRICE_ID"));
     const baseUrl = process.env.CLASSLOOP_PUBLIC_URL || originUrl(request);
     const embedded = body?.uiMode === "embedded";
     if (isManualProEmail(user.email || "")) {

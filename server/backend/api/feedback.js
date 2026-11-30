@@ -17,6 +17,8 @@ const MAX_STORED_TRANSCRIPT_CHARS = 4_000;
 const MAX_EMAIL_TRANSCRIPT_CHARS = 12_000;
 const ANONYMOUS_NOTIFY_MAX = 10;
 const ANONYMOUS_NOTIFY_WINDOW_MS = 60 * 60 * 1000;
+// Shared across instances and callers, because every notification spends the mailbox that also sends recaps.
+const FEEDBACK_NOTIFY_HOURLY_MAX = 20;
 
 function allowProductFeedbackCors(request, response) {
   const origin = request.headers.origin || "";
@@ -120,8 +122,20 @@ async function notifyCreator(feedback) {
   return true;
 }
 
+async function recentFeedbackCount(supabase) {
+  const { count, error } = await supabase
+    .from("classloop_pilot_feedback")
+    .select("id", { count: "exact", head: true })
+    .gte("created_at", new Date(Date.now() - ANONYMOUS_NOTIFY_WINDOW_MS).toISOString());
+  if (error || typeof count !== "number") {
+    console.warn("[classloop-feedback] could not count recent feedback; skipping the notification", { code: error?.code });
+    return Infinity;
+  }
+  return count;
+}
+
 export function createFeedbackHandler({ getSupabase = getSupabaseAdmin, notify = notifyCreator } = {}) {
-  // shortcut: per-instance soft cap on anonymous notification emails (rows are still saved); move to a shared counter if abuse spans instances.
+  // Per-instance fast path for anonymous posts; the database count below is the cap that holds across instances.
   const anonymousNotifications = { count: 0, resetAt: 0 };
   function anonymousNotificationAllowed() {
     const now = Date.now();
@@ -177,7 +191,8 @@ export function createFeedbackHandler({ getSupabase = getSupabaseAdmin, notify =
       });
       if (error) throw error;
       // Each notification is an SMTP send from the shared mailbox, so anonymous posts get a capped share.
-      const mayNotify = Boolean(user) || anonymousNotificationAllowed();
+      const mayNotify =
+        (Boolean(user) || anonymousNotificationAllowed()) && (await recentFeedbackCount(supabase)) <= FEEDBACK_NOTIFY_HOURLY_MAX;
       const notified = mayNotify
         ? await notify(feedback).catch((error) => {
             console.warn("[classloop-feedback] notification delivery failed", {

@@ -1,3 +1,4 @@
+import { createHash, randomBytes } from "node:crypto";
 import { existsSync, readFileSync } from "node:fs";
 import { resolve } from "node:path";
 
@@ -163,21 +164,27 @@ function maskEmail(email: string, mode: RedactionMode) {
   return "redacted@classloop.local";
 }
 
+const unknownStudentKey = "student-unknown";
+// Per-process salt: redacted student keys stay stable across sessions but change when the MCP server restarts.
+const studentKeySalt = randomBytes(16).toString("hex");
+
 function studentLabel(student: Student | undefined, index: number, mode: RedactionMode) {
-  if (!student) return `Student ${index + 1}`;
+  if (!student) return "Unknown student";
   if (mode === "local") return student.name;
   if (mode === "balanced") return student.name.split(/\s+/)[0] || `Student ${index + 1}`;
   return `Student ${index + 1}`;
 }
 
-function studentKey(student: Student | undefined, index: number, mode: RedactionMode) {
-  if (student && mode === "local") return student.id;
-  return `student-${index + 1}`;
+function studentKey(student: Student | undefined, mode: RedactionMode) {
+  if (!student) return unknownStudentKey;
+  if (mode === "local") return student.id;
+  const identity = (student.email || student.id).trim().toLowerCase();
+  return `student-${createHash("sha256").update(`${studentKeySalt}:${identity}`).digest("hex").slice(0, 10)}`;
 }
 
 function redactStudent(student: Student, index: number, mode: RedactionMode) {
   return {
-    id: studentKey(student, index, mode),
+    id: studentKey(student, mode),
     label: studentLabel(student, index, mode),
     email: maskEmail(student.email, mode),
     linkedAccountEmail: maskEmail(student.linkedAccountEmail ?? "", mode) || undefined,
@@ -188,30 +195,40 @@ function redactedStudentId(session: Session, studentId: string | undefined, mode
   if (!studentId) return undefined;
   const index = session.students.findIndex((student) => student.id === studentId);
   if (index < 0) return mode === "local" ? studentId : undefined;
-  return studentKey(session.students[index], index, mode);
+  return studentKey(session.students[index], mode);
 }
 
 function redactFreeText(session: Session, value: unknown, mode: RedactionMode, maxLength = 480) {
-  let text = shortText(value, maxLength).replace(/[A-Z0-9._%+-]+@[A-Z0-9.-]+\.[A-Z]{2,24}/gi, (email) => maskEmail(email, mode));
+  const text = shortText(value, maxLength)
+    .normalize("NFC")
+    .replace(/[A-Z0-9._%+-]+@[A-Z0-9.-]+\.[A-Z]{2,24}/gi, (email) => maskEmail(email, mode));
   if (mode === "local") return text;
 
+  const labels = new Map<string, string>();
   session.students.forEach((student, index) => {
     const label = studentLabel(student, index, mode);
-    const names = uniqueText([
+    uniqueText([
       student.name,
       ...(student.aliases ?? []),
       ...(mode === "strict" ? student.name.split(/\s+/).slice(0, 1) : []),
     ])
-      .map((name) => name.trim())
-      .filter((name) => name.length >= 2)
-      .sort((left, right) => right.length - left.length);
-
-    names.forEach((name) => {
-      text = text.replace(new RegExp(`\\b${escapeRegExp(name)}\\b`, "gi"), label);
-    });
+      .map((name) => name.normalize("NFC").replace(/\s+/g, " ").trim().toLowerCase())
+      .filter((name) => name.length >= 2 && !labels.has(name))
+      .forEach((name) => labels.set(name, label));
   });
+  if (!labels.size) return text;
 
-  return text;
+  // One longest-first pass so "Mary" cannot split "Mary-Kate Olsen"; Unicode guards because \b is ASCII-only.
+  // Chinese and Japanese names sit inside unspaced text, so they match without word guards.
+  const names = [...labels.keys()]
+    .sort((left, right) => right.length - left.length)
+    .map((name) =>
+      /[\p{Script=Han}\p{Script=Hiragana}\p{Script=Katakana}]/u.test(name)
+        ? escapeRegExp(name)
+        : `(?<![\\p{L}\\p{N}_])${escapeRegExp(name)}(?![\\p{L}\\p{N}_])`,
+    );
+  const pattern = new RegExp(names.join("|"), "giu");
+  return text.replace(pattern, (match) => labels.get(match.toLowerCase()) ?? "Student");
 }
 
 function countParticipationByType(session: Session) {
@@ -246,7 +263,7 @@ function redactedTranscriptSummary(session: Session, mode: RedactionMode) {
 function redactedSessionSummary(session: Session, mode: RedactionMode) {
   return {
     id: session.id,
-    title: session.title,
+    title: redactFreeText(session, session.title, mode, 220),
     type: session.type,
     date: session.date,
     status: session.status,
@@ -274,9 +291,9 @@ export function redactSession(session: Session, options: CoreOptions = {}) {
     },
     resources: session.resources.map((resource) => ({
       id: resource.id,
-      title: resource.title,
+      title: redactFreeText(session, resource.title, mode, 220),
       type: resource.type,
-      relatedTopic: resource.relatedTopic,
+      relatedTopic: redactFreeText(session, resource.relatedTopic, mode, 220),
       url: resource.url,
     })),
     actionItems: session.actionItems.map((item) => ({
@@ -351,15 +368,15 @@ export function sessionReport(workspace: ClassLoopWorkspace, sessionId: string, 
       .filter((item) => !item.ownerId)
       .map((item) => ({ title: redactFreeText(session, item.title, mode, 180), dueDate: item.dueDate, status: item.status })),
     resources: session.resources.map((resource) => ({
-      title: resource.title,
+      title: redactFreeText(session, resource.title, mode, 220),
       type: resource.type,
-      relatedTopic: resource.relatedTopic,
+      relatedTopic: redactFreeText(session, resource.relatedTopic, mode, 220),
       url: resource.url,
     })),
     studentFollowUps: session.followUps.map((followUp) => {
       const entry = studentById.get(followUp.studentId);
       return {
-        studentId: studentKey(entry?.student, entry?.index ?? 0, mode),
+        studentId: studentKey(entry?.student, mode),
         student: studentLabel(entry?.student, entry?.index ?? 0, mode),
         reminder: redactFreeText(session, followUp.reminder, mode, 260),
         catchUp: redactFreeText(session, followUp.catchUp, mode, 260),
@@ -382,12 +399,13 @@ export function studentFollowUps(workspace: ClassLoopWorkspace, studentId: strin
     .flatMap((session) => {
       const studentEntries = session.students
         .map((student, index) => ({ student, index }))
-        .filter((entry) => entry.student.id === studentId || studentKey(entry.student, entry.index, mode) === studentId);
+        // Raw roster ids are name slugs, so they only resolve in local mode.
+        .filter((entry) => studentKey(entry.student, mode) === studentId);
       return studentEntries.flatMap(({ student, index }) =>
         session.followUps.filter((followUp) => followUp.studentId === student.id).map((followUp) => ({
           sessionId: session.id,
-          sessionTitle: session.title,
-          studentId: studentKey(student, index, mode),
+          sessionTitle: redactFreeText(session, session.title, mode, 220),
+          studentId: studentKey(student, mode),
           student: studentLabel(student, index, mode),
           reminder: redactFreeText(session, followUp.reminder, mode, 300),
           catchUp: redactFreeText(session, followUp.catchUp, mode, 300),
@@ -431,7 +449,7 @@ function defaultClassroomPostBody(session: Session, mode: RedactionMode) {
     ? classWideTasks.map((item) => `- ${redactFreeText(session, item.title, mode, 160)}${item.dueDate ? ` (due ${formatDate(item.dueDate)})` : ""}`)
     : ["- Review the recap and complete the next steps your teacher approved."];
   const resourceLines = session.resources.length
-    ? session.resources.map((resource) => `- ${resource.title}: ${resource.url}`)
+    ? session.resources.map((resource) => `- ${redactFreeText(session, resource.title, mode, 220)}: ${resource.url}`)
     : ["- No additional resources attached."];
 
   return [
@@ -451,8 +469,7 @@ function classroomPostDueDate(session: Session) {
   return (
     session.actionItems.find((item) => !item.ownerId && item.dueDate)?.dueDate ??
     session.actionItems.find((item) => item.dueDate)?.dueDate ??
-    session.followUps.find((followUp) => followUp.dueDate)?.dueDate ??
-    new Date().toISOString().slice(0, 10)
+    session.followUps.find((followUp) => followUp.dueDate)?.dueDate
   );
 }
 
@@ -471,18 +488,18 @@ export function prepareClassroomPost(
   const session = findSession(workspace, input.sessionId);
   if (!session) return { error: `No ClassLoop session found for ${input.sessionId}.` };
   const postType = input.postType ?? "announcement";
+  const dueDate = postType === "assignment" ? input.dueDate || classroomPostDueDate(session) : undefined;
   return {
     mode: "preview_only",
-    provider: "google_classroom",
     postType,
     title: input.title?.trim() || redactFreeText(session, defaultClassroomPostTitle(session), mode, 180),
     body: input.body?.trim() || defaultClassroomPostBody(session, mode),
-    dueDate: postType === "assignment" ? input.dueDate || classroomPostDueDate(session) : undefined,
+    ...(dueDate ? { dueDate } : {}),
     classWideOnly: true,
     directPublishAvailable: false,
     confirmationRequired: true,
     warnings: [
-      "Review the post for student-specific details before copying or sending it to an external classroom system.",
+      "Review the post for student-specific details before copying it anywhere.",
       "MCP tools never publish directly from ClassLoop in this preview scaffold.",
     ],
   };
@@ -599,6 +616,6 @@ export function addTeacherNotePreview(workspace: ClassLoopWorkspace, input: { se
     notePreview: redactFreeText(session, input.note, normalizeMode(options.mode), 800),
     writePerformed: false,
     confirmationRequired: true,
-    suggestedAuditMessage: `Teacher note prepared for ${session.title}. Review in ClassLoop before saving.`,
+    suggestedAuditMessage: `Teacher note prepared for ${redactFreeText(session, session.title, normalizeMode(options.mode), 220)}. Review in ClassLoop before saving.`,
   };
 }

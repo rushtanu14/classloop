@@ -91,14 +91,42 @@ assert.match(
   /revoke update on table public\.classloop_submissions from anon, authenticated;/i,
   "Submission identity columns must not retain table-level update privileges",
 );
-const submissionColumnGrants = [...sql.matchAll(
-  /grant update \(([^)]*)\) on public\.classloop_submissions to authenticated;/gi,
-)].map((match) => match[1].split(",").map((column) => column.trim()).filter(Boolean));
-assert.deepEqual(
-  submissionColumnGrants,
-  [["status", "note", "submitted_at", "reviewed_at"]],
-  "Direct submission updates must not allow publication or student reassignment",
+assert.doesNotMatch(
+  sql,
+  /grant (?:insert|update|delete|all)\b[^;]* on (?:table )?public\.classloop_(?:classes|class_memberships|publications|publication_versions|submissions)\b[^;]* to (?:anon|authenticated)/i,
+  "Unused class, publication, and submission tables must not regain direct client write grants",
 );
+assert.match(
+  sql,
+  /revoke insert, update, delete on table public\.classloop_classes, public\.classloop_class_memberships, public\.classloop_publications, public\.classloop_publication_versions, public\.classloop_submissions from anon, authenticated;/i,
+  "Unused relational tables must stay closed to direct client writes until an API uses them",
+);
+assert.match(
+  sql,
+  /revoke insert on table public\.classloop_pilot_feedback from anon, authenticated;/i,
+  "Feedback rows must be written only by the service-role /api/feedback path",
+);
+assert.match(
+  sql,
+  /update public\.classloop_profiles set no_training_on_student_data = true where not no_training_on_student_data; alter table public\.classloop_profiles drop constraint if exists classloop_profiles_no_training_check; alter table public\.classloop_profiles add constraint classloop_profiles_no_training_check check \(no_training_on_student_data\);/i,
+  "The no-training flag must be locked true at the database boundary, after fixing existing rows",
+);
+for (const table of [
+  "classloop_profiles",
+  "classloop_workspace_state",
+  "classloop_pilot_feedback",
+  "classloop_classes",
+  "classloop_class_memberships",
+  "classloop_publications",
+  "classloop_submissions",
+  "classloop_publication_versions",
+]) {
+  assert.match(
+    sql,
+    new RegExp(`alter table public\\.${table} enable row level security;`, "i"),
+    `${table} must keep row level security enabled`,
+  );
+}
 
 const publicationTeacherPolicy = policy("publications_teacher_manage");
 assert.match(

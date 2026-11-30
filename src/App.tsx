@@ -1408,12 +1408,39 @@ function navigate(route: RouteKey, params?: Record<string, string>) {
   window.location.hash = `/${route}${query}`;
 }
 
-async function hashSecret(value: string) {
-  const bytes = new TextEncoder().encode(value);
-  const digest = await crypto.subtle.digest("SHA-256", bytes);
-  return Array.from(new Uint8Array(digest))
+const passwordHashIterations = 600_000;
+const pbkdf2HashPattern = /^pbkdf2\$(\d{1,8})\$([0-9a-f]{32})\$([0-9a-f]{64})$/;
+
+function bytesToHex(bytes: ArrayBuffer | Uint8Array) {
+  return Array.from(new Uint8Array(bytes))
     .map((byte) => byte.toString(16).padStart(2, "0"))
     .join("");
+}
+
+async function pbkdf2Hex(value: string, salt: Uint8Array<ArrayBuffer>, iterations: number) {
+  const key = await crypto.subtle.importKey("raw", new TextEncoder().encode(value), "PBKDF2", false, ["deriveBits"]);
+  return bytesToHex(await crypto.subtle.deriveBits({ name: "PBKDF2", hash: "SHA-256", salt, iterations }, key, 256));
+}
+
+async function hashSecret(value: string) {
+  const salt = crypto.getRandomValues(new Uint8Array(16));
+  return `pbkdf2$${passwordHashIterations}$${bytesToHex(salt)}$${await pbkdf2Hex(value, salt, passwordHashIterations)}`;
+}
+
+// Accepts the versioned PBKDF2 format and legacy unsalted SHA-256 hex (demo accounts and older local accounts).
+async function verifySecret(value: string, storedHash: string) {
+  const pbkdf2 = pbkdf2HashPattern.exec(storedHash);
+  if (pbkdf2) {
+    const iterations = Number(pbkdf2[1]);
+    const salt = new Uint8Array((pbkdf2[2].match(/../g) ?? []).map((pair) => parseInt(pair, 16)));
+    return iterations > 0 && (await pbkdf2Hex(value, salt, iterations)) === pbkdf2[3];
+  }
+  if (!/^[0-9a-f]{64}$/.test(storedHash)) return false;
+  return bytesToHex(await crypto.subtle.digest("SHA-256", new TextEncoder().encode(value))) === storedHash;
+}
+
+function secretNeedsUpgrade(storedHash: string) {
+  return !storedHash.startsWith(`pbkdf2$${passwordHashIterations}$`);
 }
 
 function normalizeEmail(email: string) {
@@ -1706,6 +1733,53 @@ function studentSessionsFor(sessions: Session[], email: string) {
       session.status === "published" &&
       session.students.some((student) => studentMatchesEmail(student, email)),
   );
+}
+
+// Trims what student pages receive to the signed-in student's own records. Hardening only: the full
+// sessions still sit in App state and the shared device store, so this is not account separation.
+function studentPortalView(session: Session, email: string): Session {
+  const student = session.students.find((item) => studentMatchesEmail(item, email));
+  const studentId = student?.id;
+  const own = <T extends { studentId: string }>(items: T[] = []) => items.filter((item) => item.studentId === studentId);
+  return {
+    ...session,
+    students: student ? [student] : [],
+    transcript: "",
+    notes: "",
+    capture: undefined,
+    structuredTranscript: undefined,
+    unmatchedParticipants: [],
+    importWarnings: [],
+    integrationImports: [],
+    transcriptAliases: {},
+    emailDelivery: undefined,
+    deliveryLogs: [],
+    publishAudit: [],
+    attendance: studentId && session.attendance[studentId] ? { [studentId]: session.attendance[studentId] } : {},
+    actionItems: session.actionItems.filter((item) => !item.ownerId || item.ownerId === studentId),
+    participationEvents: own(session.participationEvents),
+    followUps: own(session.followUps),
+    submissions: own(session.submissions),
+  };
+}
+
+// Quiet and absent flags are private teacher notes; students only see their public participation.
+function studentVisibleEvents(session: Session, studentId: string) {
+  return session.participationEvents.filter(
+    (event) => event.studentId === studentId && event.approved && event.type !== "quiet" && event.type !== "absent",
+  );
+}
+
+// Renders and stores student-typed links only as http(s); "docs.google.com/x" gains https://, anything else is dropped.
+function safeHttpUrl(value: string) {
+  const trimmed = value.trim();
+  if (!trimmed) return "";
+  try {
+    const url = new URL(/^[a-z][a-z0-9+.-]*:/i.test(trimmed) ? trimmed : `https://${trimmed}`);
+    return url.protocol === "http:" || url.protocol === "https:" ? url.href : "";
+  } catch {
+    return "";
+  }
 }
 
 function formatDate(date: string) {
@@ -2320,7 +2394,9 @@ function safeBackgroundUrl(value: string) {
 
 function csvEscape(value: string) {
   const clean = value ?? "";
-  return /[",\n]/.test(clean) ? `"${clean.replace(/"/g, '""')}"` : clean;
+  // Spreadsheets evaluate cells starting with = + - @ tab or CR as formulas; a leading quote keeps them as text.
+  const safe = /^[=+\-@\t\r]/.test(clean) ? `'${clean}` : clean;
+  return /[",\n\r]/.test(safe) ? `"${safe.replace(/"/g, '""')}"` : safe;
 }
 
 function parseCsvRows(text: string) {
@@ -3083,7 +3159,7 @@ function App() {
       auth?.role === "student"
         ? auth.multiDevicePending
           ? []
-          : studentSessionsFor(sortedSessions, auth.email)
+          : studentSessionsFor(sortedSessions, auth.email).map((session) => studentPortalView(session, auth.email))
         : teacherSessions,
     [auth, sortedSessions, teacherSessions],
   );
@@ -3829,7 +3905,6 @@ function App() {
 
   const handleLogin = async (role: AuthRole, email: string, password: string): Promise<AuthResult> => {
     const normalizedEmail = normalizeEmail(email);
-    const passwordHash = await hashSecret(password);
     const account = accounts.find((item) => normalizeEmail(item.email) === normalizedEmail);
 
     if (account && account.role !== role) {
@@ -3863,7 +3938,7 @@ function App() {
       return { ok: false, message: `Email not associated with a ClassLoop ${role} account.` };
     }
 
-    if (account.passwordHash !== passwordHash) {
+    if (!(await verifySecret(password, account.passwordHash))) {
       if (!account.demo && getBackendStatus().supabaseConfigured) {
         const cloudResult = await signIntoCloud(normalizedEmail, password);
         if (cloudResult.code === "email_confirmation_required") {
@@ -3885,6 +3960,10 @@ function App() {
     }
 
     if (!account.demo) {
+      if (secretNeedsUpgrade(account.passwordHash)) {
+        const upgradedHash = await hashSecret(password);
+        setAccounts((current) => current.map((item) => (item.id === account.id ? { ...item, passwordHash: upgradedHash } : item)));
+      }
       localAuthSecretRef.current = {
         accountId: account.id,
         role: account.role,
@@ -4022,9 +4101,11 @@ function App() {
     const needsPasswordCheck = emailChanged || Boolean(settings.newPassword);
     let passwordHash = account.passwordHash;
     if (needsPasswordCheck) {
-      const currentHash = await hashSecret(settings.currentPassword);
-      if (currentHash !== account.passwordHash) {
+      if (!(await verifySecret(settings.currentPassword, account.passwordHash))) {
         return { ok: false, message: "Current password is incorrect." };
+      }
+      if (!account.demo && !settings.newPassword && secretNeedsUpgrade(passwordHash)) {
+        passwordHash = await hashSecret(settings.currentPassword);
       }
     }
     let cloudPasswordMessage = "";
@@ -5188,7 +5269,11 @@ function LandingPage({
                 </article>
                 <article className="landing-doc-section">
                   <h2>Publishing model</h2>
-                  <p>Teachers review generated drafts first. Students only see the recap, tasks, resources, due dates, and status intended for them.</p>
+                  <p>
+                    Teachers review generated drafts first. The student portal shows only the recap, tasks, resources, due dates, and
+                    status intended for that student. Local accounts on one shared device share one encrypted store, so give students
+                    their own device or cloud account when they must not reach teacher data.
+                  </p>
                 </article>
                 <article className="landing-doc-section">
                   <h2>Business model</h2>
@@ -13058,7 +13143,7 @@ function SessionReport({
         <Panel title="Resources" icon={LinkIcon}>
           <div className="resource-list">
             {session.resources.map((resource) => (
-              <a key={resource.id} className="resource-row" href={resource.url} target="_blank" rel="noreferrer">
+              <a key={resource.id} className="resource-row" href={safeHttpUrl(resource.url) || undefined} target="_blank" rel="noreferrer">
                 <span>
                   <BookOpen size={17} />
                 </span>
@@ -13437,7 +13522,7 @@ function StudentDashboard({
         <Panel title="Resources for me" icon={BookOpen}>
           <div className="resource-list">
             {(latest?.resources ?? []).map((resource) => (
-              <a key={resource.id} className="resource-row" href={resource.url} target="_blank" rel="noreferrer">
+              <a key={resource.id} className="resource-row" href={safeHttpUrl(resource.url) || undefined} target="_blank" rel="noreferrer">
                 <span>
                   <BookOpen size={17} />
                 </span>
@@ -13480,8 +13565,15 @@ function StudentDashboard({
       {auth.role === "student" && latest && latestFollowUp && (
         <Panel title="Since your last visit" icon={SlidersHorizontal}>
           <div className="student-change-list">
-            {previewDiffForStudent(latest, student)
-              .reasons.slice(0, 3)
+            {[
+              ...studentVisibleEvents(latest, student.id).map((event) => ({
+                label: participationLabel(event.type),
+                detail: event.text,
+              })),
+              { label: "Personal reminder", detail: latestFollowUp.reminder },
+            ]
+              .filter((reason) => reason.detail)
+              .slice(0, 3)
               .map((reason) => (
                 <div key={`${reason.label}-${reason.detail}`} className="student-change-row">
                   <CheckCircle2 size={17} />
@@ -13538,7 +13630,7 @@ function StudentSessionDetail({
     : roster[0]?.id ?? selectedStudentId);
   const student = studentById(activeStudentId, roster);
   const followUp = session?.followUps.find((item) => item.studentId === activeStudentId);
-  const events = session?.participationEvents.filter((event) => event.studentId === activeStudentId && event.approved) ?? [];
+  const events = session ? studentVisibleEvents(session, activeStudentId) : [];
   const isFollowUpCompleted = ["submitted", "reviewed", "complete"].includes(followUp?.status ?? "");
   const submission = session?.submissions?.find((item) => item.studentId === activeStudentId);
   const [isCelebratingCheckIn, setIsCelebratingCheckIn] = useState(false);
@@ -13558,7 +13650,7 @@ function StudentSessionDetail({
 
   const handleCompleteCheckIn = () => {
     if (!session) return;
-    markFollowUpComplete(session.id, activeStudentId, completionNote.trim(), completionAttachmentUrl.trim());
+    markFollowUpComplete(session.id, activeStudentId, completionNote.trim(), safeHttpUrl(completionAttachmentUrl));
     setIsCelebratingCheckIn(false);
     window.setTimeout(() => setIsCelebratingCheckIn(true), 0);
   };
@@ -13675,7 +13767,7 @@ function StudentSessionDetail({
         <Panel title="Resources" icon={BookOpen}>
           <div className="resource-list">
             {session.resources.map((resource) => (
-              <a key={resource.id} className="resource-row" href={resource.url} target="_blank" rel="noreferrer">
+              <a key={resource.id} className="resource-row" href={safeHttpUrl(resource.url) || undefined} target="_blank" rel="noreferrer">
                 <span>
                   <BookOpen size={17} />
                 </span>
@@ -13778,9 +13870,13 @@ function StudentVisibleEditor({
             {submission?.attachmentUrl && (
               <small>
                 Submitted link:{" "}
-                <a href={submission.attachmentUrl} target="_blank" rel="noreferrer">
-                  {submission.attachmentUrl}
-                </a>
+                {safeHttpUrl(submission.attachmentUrl) ? (
+                  <a href={safeHttpUrl(submission.attachmentUrl)} target="_blank" rel="noreferrer">
+                    {submission.attachmentUrl}
+                  </a>
+                ) : (
+                  submission.attachmentUrl
+                )}
               </small>
             )}
           </div>

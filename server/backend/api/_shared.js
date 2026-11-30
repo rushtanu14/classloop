@@ -46,9 +46,11 @@ export function httpError(statusCode, message, { expose = true, details } = {}) 
 }
 
 export function sendApiError(response, error, fallbackMessage = "Request failed.") {
-  const statusCode = Number.isInteger(error?.statusCode) ? error.statusCode : 500;
-  const message = statusCode < 500 || error?.expose ? error?.message || fallbackMessage : fallbackMessage;
-  return json(response, statusCode, { error: message });
+  // Only httpError() sets expose; third-party errors (Stripe, Supabase) carry their own status and raw text.
+  const exposed = error?.expose === true && Number.isInteger(error.statusCode);
+  const statusCode = exposed ? error.statusCode : 500;
+  if (!exposed) console.error("ClassLoop API error:", error);
+  return json(response, statusCode, { error: exposed ? error.message || fallbackMessage : fallbackMessage });
 }
 
 export function methodNotAllowed(response, allowedMethods) {

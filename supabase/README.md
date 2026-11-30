@@ -43,9 +43,12 @@ Run `supabase/schema.sql` in the SQL editor after every schema update. The scrip
 - rejects future direct database writes containing either of those top-level fields;
 - routes all cloud workspace inserts and updates through the authenticated `/api/cloud-state` service-role boundary;
 - supports teacher, student, and individual profiles;
-- creates RLS-protected classes, memberships, publications, publication versions, and submissions;
-- permits students to create or update submissions only while they remain student members of the publication's class;
-- reserves the reviewed submission state and review timestamp for the class teacher;
+- creates RLS-protected classes, memberships, publications, publication versions, and submissions, but revokes direct
+  insert, update, and delete on them from `anon` and `authenticated` until an API uses them (the row policies stay so
+  they can be reopened later: students limited to their own submissions in classes they belong to, review state reserved
+  for the class teacher);
+- revokes direct inserts into `classloop_pilot_feedback`; `/api/feedback` writes it with the service role;
+- forces `no_training_on_student_data` to stay true with a check constraint after setting any existing `false` rows to true;
 - leaves hosted recap email disabled for every profile by default.
 
 ### IPv4-safe migration path
@@ -57,7 +60,7 @@ Use the Supabase SQL Editor or managed migration API for this repository's schem
 Local account password hashes and billing entitlements must never be copied into `classloop_workspace_state`.
 Authenticated clients cannot directly create profile rows and may update only
 the `no_training_on_student_data` privacy preference on their own existing
-profile. Role, billing, Stripe, subscription, and hosted-email-delivery columns
+profile, and the check constraint only accepts `true`. Role, billing, Stripe, subscription, and hosted-email-delivery columns
 remain server-owned and are changed only by service-role APIs, verified
 webhooks, or an administrator.
 

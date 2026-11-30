@@ -28,6 +28,8 @@ import {
   studentEmail,
 } from "../server/backend/api/email/send-recaps.js";
 import integrationsStatusHandler from "../server/backend/api/integrations/status.js";
+import { createFeedbackHandler } from "../server/backend/api/feedback.js";
+import apiDispatcher from "../api/index.js";
 
 function assertThrowsStatus(fn, statusCode, messagePattern) {
   assert.throws(
@@ -959,5 +961,116 @@ const exposedErrorResponse = mockResponse();
 sendApiError(exposedErrorResponse, httpError(400, "Bad input."));
 assert.equal(exposedErrorResponse.statusCode, 400);
 assert.deepEqual(exposedErrorResponse.json(), { error: "Bad input." });
+
+const originalConsoleError = console.error;
+const loggedApiErrors = [];
+console.error = (...args) => loggedApiErrors.push(args);
+try {
+  const thirdPartyErrorResponse = mockResponse();
+  sendApiError(
+    thirdPartyErrorResponse,
+    Object.assign(new Error("No such customer: 'cus_private123'"), { statusCode: 404, type: "StripeInvalidRequestError" }),
+    "Unable to open billing.",
+  );
+  assert.equal(thirdPartyErrorResponse.statusCode, 500, "Third-party status codes must not be forwarded");
+  assert.deepEqual(thirdPartyErrorResponse.json(), { error: "Unable to open billing." }, "Third-party error text must not reach clients");
+  assert.equal(loggedApiErrors.length, 1, "Hidden errors must still be logged server-side");
+} finally {
+  console.error = originalConsoleError;
+}
+
+const submissionWorkspace = validateCloudWorkspaceStatePayload(
+  {
+    ...validWorkspaceState,
+    sessions: [
+      validCloudSession({
+        submissions: [
+          { studentId: "maya", sessionId: "session-owned", status: "submitted", note: "", attachmentUrl: "javascript:alert(1)" },
+          { studentId: "leo", sessionId: "session-owned", status: "submitted", note: "", attachmentUrl: "Lab notes in my binder" },
+          { studentId: "ava", sessionId: "session-owned", status: "submitted", note: "", attachmentUrl: "https://docs.google.com/d/abc" },
+        ],
+      }),
+    ],
+  },
+  { ownerEmail: authenticatedOwnerEmail },
+);
+assert.deepEqual(
+  submissionWorkspace.sessions[0].submissions.map((submission) => submission.attachmentUrl),
+  ["", "", "https://docs.google.com/d/abc"],
+  "Submission links must be http(s); older free-text values are blanked instead of failing the whole sync",
+);
+
+const preservedIntegrationsFlag = process.env.CLASSLOOP_INTERNAL_INTEGRATIONS;
+try {
+  delete process.env.CLASSLOOP_INTERNAL_INTEGRATIONS;
+  for (const route of ["integrations/connect", "integrations/connections", "integrations/import-preview", "integrations/records"]) {
+    const gatedResponse = mockResponse();
+    await apiDispatcher({ ...mockRequest({ method: "POST" }), query: { route } }, gatedResponse);
+    assert.equal(gatedResponse.statusCode, 404, `${route} must stay dark without CLASSLOOP_INTERNAL_INTEGRATIONS=1`);
+  }
+  process.env.CLASSLOOP_INTERNAL_INTEGRATIONS = "1";
+  const enabledResponse = mockResponse();
+  await apiDispatcher({ ...mockRequest({ method: "GET" }), query: { route: "integrations/connect" } }, enabledResponse);
+  assert.equal(enabledResponse.statusCode, 405, "With the internal flag the Composio route reaches its handler");
+} finally {
+  if (preservedIntegrationsFlag === undefined) delete process.env.CLASSLOOP_INTERNAL_INTEGRATIONS;
+  else process.env.CLASSLOOP_INTERNAL_INTEGRATIONS = preservedIntegrationsFlag;
+}
+
+const preservedFeedbackEnv = {
+  SUPABASE_URL: process.env.SUPABASE_URL,
+  SUPABASE_SERVICE_ROLE_KEY: process.env.SUPABASE_SERVICE_ROLE_KEY,
+};
+process.env.SUPABASE_URL = "https://classloop-feedback-test.supabase.co";
+process.env.SUPABASE_SERVICE_ROLE_KEY = "feedback-test-service-role";
+try {
+  const insertedFeedback = [];
+  const notifiedFeedback = [];
+  const feedbackSupabase = {
+    auth: {
+      async getUser(token) {
+        return token === "teacher-token"
+          ? { data: { user: { id: "feedback-teacher", email: authenticatedOwnerEmail } }, error: null }
+          : { data: { user: null }, error: new Error("bad token") };
+      },
+    },
+    from(table) {
+      assert.equal(table, "classloop_pilot_feedback");
+      return {
+        async insert(row) {
+          insertedFeedback.push(row);
+          return { error: null };
+        },
+      };
+    },
+  };
+  const feedbackHandler = createFeedbackHandler({
+    getSupabase: () => feedbackSupabase,
+    notify: async (feedback) => {
+      notifiedFeedback.push(feedback);
+      return true;
+    },
+  });
+  const feedbackBody = { rating: 4, note: "Anonymous note", role: "student", source: "student_followup_popup" };
+  const anonymousResults = [];
+  for (let index = 0; index < 12; index += 1) {
+    const response = mockResponse();
+    await feedbackHandler(mockRequest({ body: feedbackBody }), response);
+    assert.equal(response.statusCode, 200);
+    anonymousResults.push(response.json().notified);
+  }
+  assert.equal(insertedFeedback.length, 12, "Anonymous feedback rows are still saved past the notification cap");
+  assert.equal(notifiedFeedback.length, 10, "Anonymous feedback may send only a capped number of notification emails");
+  assert.deepEqual(anonymousResults.slice(-2), [false, false]);
+  const signedInResponse = mockResponse();
+  await feedbackHandler(mockRequest({ body: feedbackBody, headers: { authorization: "Bearer teacher-token" } }), signedInResponse);
+  assert.equal(signedInResponse.json().notified, true, "Signed-in feedback is not limited by the anonymous email cap");
+  assert.equal(insertedFeedback.at(-1).owner_id, "feedback-teacher");
+} finally {
+  for (const [key, value] of Object.entries(preservedFeedbackEnv)) {
+    if (value === undefined) delete process.env[key];
+    else process.env[key] = value;
+  }
+}
 
 console.log("API security tests passed: rate limits, strict schemas, JSON content types, and safe errors are enforced.");

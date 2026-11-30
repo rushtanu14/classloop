@@ -4,6 +4,7 @@ import { createStripeClient } from "./stripe-client.js";
 
 const maxWebhookBodyBytes = 1_048_576;
 const WEBHOOK_RATE_LIMIT = { endpoint: "stripe-webhook", limit: 300, windowMs: 60 * 1000 };
+const supabaseUserIdPattern = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i;
 
 export const config = {
   api: {
@@ -22,7 +23,8 @@ export function subscriptionIdFromInvoice(invoice) {
 }
 
 export function checkoutSessionUserId(session) {
-  return session?.metadata?.supabaseUserId || session?.client_reference_id || "";
+  const userId = session?.metadata?.supabaseUserId || session?.client_reference_id || "";
+  return supabaseUserIdPattern.test(userId) ? userId : "";
 }
 
 export function subscriptionEntitlementStatus(subscription, fallbackStatus = "active") {
@@ -30,8 +32,23 @@ export function subscriptionEntitlementStatus(subscription, fallbackStatus = "ac
   return status === "active" && subscription?.cancel_at_period_end ? "canceling" : status;
 }
 
-async function applySubscriptionUpdate(supabase, subscription, fallbackStatus = "active", fallbackUserId = "") {
-  await applySubscriptionProfileUpdate(supabase, {
+export function subscriptionHasPrice(subscription, priceId) {
+  return Boolean(priceId && subscription?.items?.data?.some((item) => item?.price?.id === priceId));
+}
+
+export function checkoutSessionPaymentAccepted(session) {
+  return session?.payment_status === "paid";
+}
+
+function proPriceId() {
+  if (!process.env.STRIPE_PRO_PRICE_ID) {
+    console.error("Stripe webhook cannot verify ClassLoop Pro purchases: STRIPE_PRO_PRICE_ID is not set. Stripe will retry.");
+  }
+  return requiredEnv("STRIPE_PRO_PRICE_ID");
+}
+
+function applySubscriptionUpdate(supabase, subscription, fallbackStatus = "active", fallbackUserId = "") {
+  return applySubscriptionProfileUpdate(supabase, {
     customerId: String(subscription.customer || ""),
     userId: subscription.metadata?.supabaseUserId || fallbackUserId,
     tier: "pro",
@@ -41,72 +58,84 @@ async function applySubscriptionUpdate(supabase, subscription, fallbackStatus = 
   });
 }
 
-async function applyInvoiceSubscriptionUpdate(stripe, supabase, invoice, fallbackStatus) {
-  const subscriptionId = subscriptionIdFromInvoice(invoice);
-  if (!subscriptionId) return;
-  const subscription = await stripe.subscriptions.retrieve(subscriptionId);
-  await applySubscriptionUpdate(supabase, subscription, fallbackStatus);
-}
-
-export function checkoutSessionPaymentAccepted(session) {
-  return session?.payment_status === "paid";
-}
-
-export default async function handler(request, response) {
+// Stripe delivers events out of order and retries them for days, so apply the current subscription, not the snapshot.
+async function currentSubscription(stripe, snapshot) {
   try {
-    assertIpRateLimit(request, response, WEBHOOK_RATE_LIMIT);
-    if (request.method !== "POST") return methodNotAllowed(response, ["POST"]);
-    const stripe = createStripeClient();
-    const signature = request.headers["stripe-signature"];
-    if (!signature) throw httpError(400, "Invalid Stripe webhook.");
-    const rawBody = await readRawBody(request, {
-      maxBytes: maxWebhookBodyBytes,
-      name: "Stripe webhook payload",
-    });
-    const event = stripe.webhooks.constructEvent(rawBody, signature, requiredEnv("STRIPE_WEBHOOK_SECRET"));
-    const supabase = getSupabaseAdmin();
-
-    if (event.type === "checkout.session.completed") {
-      const session = event.data.object;
-      if (!checkoutSessionPaymentAccepted(session)) {
-        return json(response, 200, { received: true, ignored: "payment_not_accepted" });
-      }
-      const sessionUserId = checkoutSessionUserId(session);
-      const subscription =
-        typeof session.subscription === "string"
-          ? await stripe.subscriptions.retrieve(session.subscription)
-          : session.subscription;
-      if (subscription) {
-        await applySubscriptionUpdate(supabase, subscription, "active", sessionUserId);
-      } else {
-        await applySubscriptionProfileUpdate(supabase, {
-          customerId: String(session.customer || ""),
-          userId: sessionUserId,
-          tier: "pro",
-          status: "active",
-          subscriptionId: typeof session.subscription === "string" ? session.subscription : undefined,
-          currentPeriodEndIso: null,
-        });
-      }
-    }
-
-    if (event.type === "customer.subscription.updated" || event.type === "customer.subscription.deleted") {
-      const subscription = event.data.object;
-      await applySubscriptionUpdate(supabase, subscription, "canceled");
-    }
-
-    if (event.type === "invoice.paid") {
-      await applyInvoiceSubscriptionUpdate(stripe, supabase, event.data.object, "active");
-    }
-
-    if (event.type === "invoice.payment_failed") {
-      await applyInvoiceSubscriptionUpdate(stripe, supabase, event.data.object, "past_due");
-    }
-
-    return json(response, 200, { received: true });
+    return await stripe.subscriptions.retrieve(snapshot.id);
   } catch (error) {
-    const statusCode = error.statusCode || 400;
-    const message = error.statusCode ? error.message : "Invalid Stripe webhook.";
-    return json(response, statusCode, { error: message });
+    if (error?.code === "resource_missing") return { ...snapshot, status: "canceled" };
+    throw error;
   }
 }
+
+async function handleStripeEvent(event, { stripe, supabase }) {
+  if (event.type === "checkout.session.completed") {
+    const session = event.data.object;
+    if (!checkoutSessionPaymentAccepted(session)) return { ignored: "payment_not_accepted" };
+    if (session.mode !== "subscription" || !session.subscription) return { ignored: "not_a_subscription" };
+    const priceId = proPriceId();
+    const subscription =
+      typeof session.subscription === "string" ? await stripe.subscriptions.retrieve(session.subscription) : session.subscription;
+    if (!subscriptionHasPrice(subscription, priceId)) return { ignored: "not_classloop_pro" };
+    const { matched } = await applySubscriptionUpdate(supabase, subscription, "active", checkoutSessionUserId(session));
+    if (!matched) {
+      console.error("Stripe webhook could not match a paid ClassLoop checkout to a profile:", event.id, session.id);
+      throw httpError(500, "No ClassLoop profile matched this checkout.");
+    }
+    return {};
+  }
+
+  if (event.type === "customer.subscription.updated" || event.type === "customer.subscription.deleted") {
+    const priceId = proPriceId();
+    const subscription = await currentSubscription(stripe, event.data.object);
+    if (!subscriptionHasPrice(subscription, priceId)) return { ignored: "not_classloop_pro" };
+    await applySubscriptionUpdate(supabase, subscription, "canceled");
+    return {};
+  }
+
+  if (event.type === "invoice.paid" || event.type === "invoice.payment_failed") {
+    const subscriptionId = subscriptionIdFromInvoice(event.data.object);
+    if (!subscriptionId) return {};
+    const priceId = proPriceId();
+    const subscription = await stripe.subscriptions.retrieve(subscriptionId);
+    if (!subscriptionHasPrice(subscription, priceId)) return { ignored: "not_classloop_pro" };
+    await applySubscriptionUpdate(supabase, subscription, event.type === "invoice.paid" ? "active" : "past_due");
+  }
+  return {};
+}
+
+export function createWebhookHandler({ stripe, supabase } = {}) {
+  return async function stripeWebhookHandler(request, response) {
+    let event;
+    try {
+      assertIpRateLimit(request, response, WEBHOOK_RATE_LIMIT);
+      if (request.method !== "POST") return methodNotAllowed(response, ["POST"]);
+      const stripeClient = stripe || createStripeClient();
+      const signature = request.headers["stripe-signature"];
+      if (!signature) throw httpError(400, "Invalid Stripe webhook.");
+      const rawBody = await readRawBody(request, {
+        maxBytes: maxWebhookBodyBytes,
+        name: "Stripe webhook payload",
+      });
+      try {
+        event = stripeClient.webhooks.constructEvent(rawBody, signature, requiredEnv("STRIPE_WEBHOOK_SECRET"));
+      } catch (error) {
+        const statusCode = error.statusCode || 400;
+        const message = error.statusCode ? error.message : "Invalid Stripe webhook.";
+        return json(response, statusCode, { error: message });
+      }
+      const result = await handleStripeEvent(event, { stripe: stripeClient, supabase: supabase || getSupabaseAdmin() });
+      return json(response, 200, { received: true, ...result });
+    } catch (error) {
+      const exposed = error?.expose === true;
+      const statusCode = exposed ? error.statusCode : 500;
+      // A verified event that fails to apply answers 5xx so Stripe retries it; log ids only, never the payload.
+      if (statusCode >= 500) {
+        console.error("Stripe webhook processing failed:", event?.id || "unverified", event?.type || "", error?.message || error);
+      }
+      return json(response, statusCode, { error: exposed ? error.message : "Stripe webhook processing failed." });
+    }
+  };
+}
+
+export default createWebhookHandler();

@@ -109,6 +109,7 @@ const unauthorizedHandler = createFilestackUploadSessionHandler({
   authorize: async () => {
     const error = new Error("Sign in before uploading a resource.");
     error.statusCode = 401;
+    error.expose = true;
     throw error;
   },
   env,

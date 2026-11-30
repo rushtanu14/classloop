@@ -4,10 +4,15 @@ import { tmpdir } from "node:os";
 import { join } from "node:path";
 
 import {
+  addTeacherNotePreview,
   createImportDraftPreview,
+  exportSessionReport,
   parseTranscriptPreview,
   prepareClassroomPost,
   readClassLoopWorkspace,
+  sessionDetail,
+  sessionReport,
+  studentFollowUps,
   workspaceSummary,
 } from "../dist-mcp/mcp/classloop-core.js";
 import { createGeneratedSession } from "../dist-mcp/src/data.js";
@@ -65,6 +70,90 @@ const post = prepareClassroomPost(workspace, {
 assert.equal(post.mode, "preview_only");
 assert.equal(post.directPublishAvailable, false);
 assert.equal(post.confirmationRequired, true);
+assert.equal("provider" in post, false, "Post drafts must stay provider-neutral");
+
+function student(id, name, email) {
+  return { id, name, email, avatarColor: "#10b981", aliases: [] };
+}
+
+function followUp(studentId, catchUp, reminder = "") {
+  return { studentId, reminder, catchUp, tasks: [], dueDate: "", status: "todo", score: 0 };
+}
+
+const unicodeStudents = [
+  student("elodie-martin", "Élodie Martin", "elodie@school.example"),
+  student("wang-xiaoming", "王小明", "xiaoming@school.example"),
+  student("mary-kate-olsen", "Mary-Kate Olsen", "mk@school.example"),
+  student("mary-jones", "Mary Jones", "mary@school.example"),
+];
+const unicodeSession = {
+  ...session,
+  id: "unicode-session",
+  title: "Review with Élodie Martin",
+  students: unicodeStudents,
+  recap: "Élodie Martin explained loops, then Élodie asked again. 王小明说 recursion. Mary-Kate Olsen paired with Mary Jones.",
+  essentialQuestions: [],
+  actionItems: [],
+  resources: [
+    {
+      id: "res-chat",
+      title: "Mary-Kate Olsen watch this",
+      url: "https://youtu.be/x",
+      type: "video",
+      relatedTopic: "王小明 decomposition",
+    },
+  ],
+  followUps: [
+    ...unicodeStudents.map((item) => followUp(item.id, `${item.name} review the loops`, `Remember, ${item.name}`)),
+    followUp("ghost-student", "Not on the roster"),
+  ],
+};
+const unicodeWorkspace = { sessions: [unicodeSession], draft: null, classGroups: [], rosterTemplates: [], auditLog: [] };
+const unicodeOutputs = JSON.stringify([
+  sessionDetail(unicodeWorkspace, unicodeSession.id, { mode: "strict" }),
+  sessionReport(unicodeWorkspace, unicodeSession.id, { mode: "strict" }),
+  exportSessionReport(unicodeWorkspace, { sessionId: unicodeSession.id, format: "markdown" }, { mode: "strict" }),
+  prepareClassroomPost(unicodeWorkspace, { sessionId: unicodeSession.id }, { mode: "strict" }),
+  addTeacherNotePreview(unicodeWorkspace, { sessionId: unicodeSession.id, note: "Call Élodie" }, { mode: "strict" }),
+  studentFollowUps(
+    unicodeWorkspace,
+    sessionDetail(unicodeWorkspace, unicodeSession.id, { mode: "strict" }).students[0].id,
+    { mode: "strict" },
+  ),
+]);
+for (const name of ["Élodie", "Martin", "王小明", "Mary-Kate", "Olsen", "Mary Jones", "Jones"]) {
+  assert.ok(!unicodeOutputs.includes(name), `Strict MCP output must not contain ${name}`);
+}
+assert.match(unicodeOutputs, /Student 3 paired with Student 4/, "Longest names must be replaced before shorter first names");
+const unknownFollowUp = sessionReport(unicodeWorkspace, unicodeSession.id, { mode: "strict" }).studentFollowUps.at(-1);
+assert.equal(unknownFollowUp.studentId, "student-unknown");
+assert.equal(unknownFollowUp.student, "Unknown student");
+const assignment = prepareClassroomPost(unicodeWorkspace, { sessionId: unicodeSession.id, postType: "assignment" });
+assert.equal("dueDate" in assignment, false, "Assignment drafts must not invent a due date");
+assert.equal(
+  prepareClassroomPost(unicodeWorkspace, { sessionId: unicodeSession.id, postType: "assignment", dueDate: "2026-05-01" }).dueDate,
+  "2026-05-01",
+);
+
+const maya = student("maya-chen", "Maya Chen", "maya@school.example");
+const leo = student("leo-park", "Leo Park", "leo@school.example");
+const twoSessionWorkspace = {
+  sessions: [
+    { ...unicodeSession, id: "session-a", title: "A", students: [maya, leo], resources: [], followUps: [followUp(maya.id, "alpha-marker"), followUp(leo.id, "beta-marker")] },
+    { ...unicodeSession, id: "session-b", title: "B", students: [leo, maya], resources: [], followUps: [followUp(leo.id, "beta-marker"), followUp(maya.id, "alpha-marker")] },
+  ],
+  draft: null,
+  classGroups: [],
+  rosterTemplates: [],
+  auditLog: [],
+};
+for (const mode of ["strict", "balanced"]) {
+  const mayaKey = sessionDetail(twoSessionWorkspace, "session-a", { mode }).students[0].id;
+  assert.equal(sessionDetail(twoSessionWorkspace, "session-b", { mode }).students[1].id, mayaKey, "Keys must follow the student, not the roster position");
+  const mayaFollowUps = studentFollowUps(twoSessionWorkspace, mayaKey, { mode });
+  assert.deepEqual(mayaFollowUps.map((item) => [item.sessionId, item.catchUp]), [["session-a", "alpha-marker"], ["session-b", "alpha-marker"]]);
+  assert.deepEqual(studentFollowUps(twoSessionWorkspace, "maya-chen", { mode }), [], "Raw name-slug ids must not resolve outside local mode");
+}
 
 const encryptedPath = join(tmp, "encrypted.json");
 writeFileSync(encryptedPath, `${JSON.stringify({ encrypted: true, payload: "ciphertext" })}\n`);

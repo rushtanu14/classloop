@@ -147,12 +147,13 @@ function isPrivateMessageLine(line: string) {
   );
 }
 
+// The AI test runs on the stripped label so "Student (Ai Tanaka)" is read as the name "Ai Tanaka", not "(" + "Ai".
 function isStaffOrBotSpeaker(speaker: string) {
-  return staffOrBotSpeakerPattern.test(speaker) || aiBotSpeakerPattern.test(speaker);
+  return staffOrBotSpeakerPattern.test(speaker) || aiBotSpeakerPattern.test(stripGenericSpeakerLabel(speaker));
 }
 
 function isBotSpeaker(speaker: string) {
-  return botSpeakerPattern.test(speaker) || aiBotSpeakerPattern.test(speaker);
+  return botSpeakerPattern.test(speaker) || aiBotSpeakerPattern.test(stripGenericSpeakerLabel(speaker));
 }
 
 function stripPrivateMessages(text: string) {
@@ -772,6 +773,7 @@ function parseDelimitedRosterRows(roster: string) {
           !/[:\d]/.test(firstCell) &&
           /^\p{Lu}[\p{L}\p{M}.'-]*(?:\s+\p{Lu}[\p{L}\p{M}.'-]*){1,3}$/u.test(name) &&
           !isRosterMetadataText(line) &&
+          !isRosterLabelLine(line) &&
           isPlausibleRosterName(name)
         ) {
           entries.push({ name, email: "", aliases: rosterCells(otherCells.join(",")) });
@@ -799,13 +801,14 @@ function parseDelimitedRosterRows(roster: string) {
   return entries.some((entry) => entry.email) ? mergeDuplicateEmailEntries(entries) : [];
 }
 
-// Header and title rows ("First Name,Last Name,Email", "Scratch Club roster export") are expected to produce no student.
+// Header and title rows ("First Name,Last Name,Email", "Scratch Club roster export", "Algebra Section A") are expected to produce no student.
 function isRosterLabelLine(line: string) {
   if (line.includes("@")) return false;
   const tokens = normalizeSpeakerName(line).split(" ").filter(Boolean);
   return (
-    tokens.includes("roster") ||
-    tokens.includes("export") ||
+    tokens.some((token) =>
+      /^(?:roster|export|class|club|group|section|program|homeroom|advisory|cohort|period|course)$/.test(token),
+    ) ||
     tokens.every((token) => /^(?:first|last|full|given|family|surname|preferred|student|students|name|names|email|e|mail|address|alias|aliases|id|no|number)$/.test(token))
   );
 }

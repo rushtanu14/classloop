@@ -1234,6 +1234,28 @@ Maya Chen: I can explain the first step.`,
 });
 assertEqual(aiBotSession.unmatchedParticipants?.length ?? 0, 0, "AI assistant labels should still be filtered as bots");
 
+const labelledAiNameSession = createGeneratedSession({
+  title: "Generic speaker label around a name starting with Ai",
+  template: "General classroom",
+  transcript: `Student (Ai Tanaka): Is the lab report due Friday?
+
+00:00:05.000 --> 00:00:09.000
+<v Student (Ai Tanaka)>I measured the temperature each minute.`,
+  notes: "",
+  roster: "Ai Tanaka, ai@classloop.test",
+  resources: "",
+});
+const labelledAi = labelledAiNameSession.students.find((student) => student.name === "Ai Tanaka");
+assertEqual(
+  labelledAiNameSession.participationEvents.filter((event) => event.studentId === labelledAi?.id).length,
+  2,
+  "'Student (Ai Tanaka)' lines and VTT cues should credit Ai Tanaka, not be filtered as a bot",
+);
+assert(
+  !(labelledAiNameSession.importWarnings ?? []).some((warning) => warning.id === "staff-or-bot-speakers"),
+  "'Student (Ai Tanaka)' should not raise the staff-or-bot warning",
+);
+
 const reversedNameSession = createGeneratedSession({
   title: "Headerless last-name-first cells",
   template: "General classroom",
@@ -1252,7 +1274,9 @@ const mixedRosterSession = createGeneratedSession({
   template: "General classroom",
   transcript: "Jordan Lee: I can explain why the graph is linear.",
   notes: "",
-  roster: `Maya Chen, maya@classloop.test
+  roster: `Summer School Roster
+Algebra Section A
+Maya Chen, maya@classloop.test
 Jordan Lee
 Priya Shah, priya@classloop.test
 Sam Park

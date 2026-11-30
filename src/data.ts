@@ -96,7 +96,7 @@ function unique<T>(items: T[]) {
 function normalizeSpeakerName(value: string) {
   return value
     .normalize("NFKD")
-    .replace(/[̀-ͯ]/g, "") // fold Latin accents so "José" matches "Jose"; keep marks other scripts need
+    .replace(/[\u0300-\u036f]/g, "") // fold Latin accents so "José" matches "Jose"; keep marks other scripts need
     .toLowerCase()
     .replace(/[^\p{L}\p{M}\p{N}]+/gu, " ")
     .trim();

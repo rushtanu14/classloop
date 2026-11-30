@@ -311,6 +311,21 @@ Minutes:
     await expect(mayaCard.getByLabel(/personal reminder/i)).toHaveValue("Keep this reminder through the import.");
     await expect(mayaSignals).toHaveCount(mayaSignalCount);
 
+    // A name match with a new email keeps the student's data but drops the old account link.
+    await page.getByRole("tab", { name: /roster & matching/i }).click();
+    const mayaRow = page.locator(".roster-row").first();
+    await expect(mayaRow.locator(".roster-name-field input")).toHaveValue("Maya Chen");
+    await mayaRow.getByRole("button", { name: "Link", exact: true }).click();
+    await expect(mayaRow).toContainText("Linked to maya@classloop.demo");
+    await uploadRosterCsv(page, "new-email.csv", "Name,Email\nMaya Chen,maya.new@classloop.demo\nAarav Patel,aarav@classloop.demo\n");
+    await expect(page.getByRole("status").filter({ hasText: /Imported 2 students from new-email.csv/ })).toBeVisible();
+    await expect(mayaRow.locator(".roster-email-field input")).toHaveValue("maya.new@classloop.demo");
+    await expect(mayaRow).not.toContainText("Linked to maya@classloop.demo");
+    await expect(mayaRow).toContainText("Student access revoked");
+    await page.getByRole("tab", { name: /follow-up/i }).click();
+    await expect(mayaCard.getByLabel(/personal reminder/i)).toHaveValue("Keep this reminder through the import.");
+    await expect(mayaSignals).toHaveCount(mayaSignalCount);
+
     await page.getByRole("tab", { name: /roster & matching/i }).click();
     await uploadRosterCsv(
       page,
@@ -438,6 +453,22 @@ Minutes:
         return submission ? { status: submission.status, note: submission.note } : null;
       })
       .toEqual({ status: "submitted", note });
+
+    // A "Mark reviewed" made in Publish preview is newer than the saved check-in, so publishing keeps it.
+    await page.getByRole("dialog", { name: /save this roster/i }).getByRole("button", { name: /not now/i }).click();
+    await goToRoute(page, "review");
+    await page.getByRole("button", { name: /preview and publish/i }).click();
+    await page.getByRole("button", { name: /mark reviewed/i }).click();
+    await expect(page.getByRole("button", { name: /mark reviewed/i })).toBeDisabled();
+    await page.getByRole("button", { name: /publish to students/i }).click();
+    await expect(page.getByText(/follow-through tracker/i)).toBeVisible();
+    await expect
+      .poll(async () => {
+        const sessions = await readSecureJson<Session[]>(page, "classloop:secure:sessions:v3");
+        const submission = sessions?.find((item) => item.id === session.id)?.submissions?.[0];
+        return submission ? { status: submission.status, note: submission.note } : null;
+      })
+      .toEqual({ status: "reviewed", note });
   });
 
   test("demo sessions never write to or change the stored workspace", async ({ page }) => {

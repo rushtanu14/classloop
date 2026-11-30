@@ -2362,7 +2362,15 @@ function mergeImportedRoster(current: Student[], imported: Student[]) {
   const students = imported.map((row, index) => {
     const existing = byEmail[index] ?? take((student) => student.name.trim().toLowerCase() === row.name.toLowerCase());
     return existing
-      ? { ...existing, email: row.email, aliases: uniqueText([...(existing.aliases ?? []), ...(row.aliases ?? [])]) }
+      ? {
+          ...existing,
+          email: row.email,
+          aliases: uniqueText([...(existing.aliases ?? []), ...(row.aliases ?? [])]),
+          // Same rule as the email input: a new email drops the old account link, so the old account loses access.
+          ...(existing.linkedAccountEmail && normalizeEmail(existing.linkedAccountEmail) !== row.email
+            ? { linkedAccountEmail: "" }
+            : {}),
+        }
       : row;
   });
   return { students, removed: unmatched.size };
@@ -2467,6 +2475,11 @@ function setStudentSubmission(
         : followUp,
     ),
   };
+}
+
+// Latest check-in or review time in ms; 0 for a submission with neither.
+function submissionActivityAt(submission?: StudentSubmission) {
+  return Math.max(0, ...[submission?.submittedAt, submission?.reviewedAt].map((value) => Date.parse(value ?? "") || 0));
 }
 
 function makePublishAudit(session: Session): PublishAuditEntry[] {
@@ -3326,7 +3339,6 @@ function App() {
       navigate("review", { session: source.id });
       return;
     }
-    // Student check-ins on the live copy are newer than any draft snapshot (e.g. one saved before this fix).
     const savedSubmissions = sessions.find((session) => session.id === source.id)?.submissions ?? [];
     const published = {
       ...source,
@@ -3334,16 +3346,13 @@ function App() {
       status: "published" as const,
       // Task inputs allow a blank row mid-edit; students should never get an empty bullet.
       followUps: source.followUps.map((followUp) => ({ ...followUp, tasks: followUp.tasks.filter((task) => task.trim()) })),
-      submissions: source.students.map(
-        (student) =>
-          savedSubmissions.find((submission) => submission.studentId === student.id) ??
-          source.submissions?.find((submission) => submission.studentId === student.id) ?? {
-            studentId: student.id,
-            sessionId: source.id,
-            status: "todo" as const,
-            note: "",
-          },
-      ),
+      submissions: source.students.map((student) => {
+        const saved = savedSubmissions.find((submission) => submission.studentId === student.id);
+        const drafted = source.submissions?.find((submission) => submission.studentId === student.id);
+        // Newer record wins: a check-in on the live copy (stale draft) or a "Mark reviewed" made in Publish preview.
+        const newer = saved && submissionActivityAt(saved) > submissionActivityAt(drafted) ? saved : drafted ?? saved;
+        return newer ?? { studentId: student.id, sessionId: source.id, status: "todo" as const, note: "" };
+      }),
       publishAudit: makePublishAudit(source),
     };
     updateSession(published);

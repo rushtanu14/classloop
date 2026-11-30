@@ -554,5 +554,90 @@ Minutes:
     await page.locator(".class-group-page .roster-template-settings input").first().fill(staleClass);
     await page.waitForTimeout(800);
     expect(await classNames()).toEqual([firstClass]);
+
+    // A privacy deletion that could not be saved must not report success.
+    await page.getByRole("button", { name: /^privacy$/i }).click();
+    await respondToConfirm(page, () => page.getByRole("button", { name: /delete all class data/i }).click(), /Delete this teacher workspace/i, "accept");
+    await expect(page.getByText(/Class data was not deleted because this device could not save the change/i)).toBeVisible();
+    await expect(page.getByRole("alert").filter({ hasText: /changed in another tab/i })).toBeVisible();
+    expect(await classNames()).toEqual([firstClass]);
+  });
+
+  test("a sample-account session hands back the real teacher's unpublished draft", async ({ page }) => {
+    test.setTimeout(90_000);
+    const runId = Date.now().toString(36);
+    const email = `demo-draft-${runId}@classloop.test`;
+    const password = `demo-draft-pass-${runId}`;
+    const draftTitle = `Unpublished before demo ${runId}`;
+    await seedWorkspace(page, {
+      accounts: [makeAccount("teacher", `Demo Draft ${runId}`, email, password)],
+      draft: makeSession(email, draftTitle, dateDaysAgo(1), "draft"),
+    });
+    await signIn(page, "teacher", email, password);
+    await expect(page.getByText("Today in ClassLoop")).toBeVisible();
+    await expect.poll(async () => (await readSecureJson<Session>(page, "classloop:secure:draft:v3"))?.title ?? null).toBe(draftTitle);
+    await signOut(page);
+
+    await signIn(page, "teacher", demoTeacherEmail, demoTeacherPassword);
+    await generateGeometryDraft(page);
+    await signOut(page);
+    await page.waitForTimeout(800);
+    expect((await readSecureJson<Session>(page, "classloop:secure:draft:v3"))?.title ?? null).toBe(draftTitle);
+
+    await signIn(page, "teacher", email, password);
+    await goToRoute(page, "review");
+    await page.getByRole("tab", { name: /class recap/i }).click();
+    await expect(page.getByLabel(/approved recap/i)).toHaveValue(`${draftTitle} recap`);
+  });
+
+  test("editing a published session keeps unpublished edits out of the student view", async ({ page }) => {
+    test.setTimeout(90_000);
+    const runId = Date.now().toString(36);
+    const email = `edit-again-${runId}@classloop.test`;
+    const password = `edit-again-pass-${runId}`;
+    const title = `Published lesson ${runId}`;
+    const session = makeSession(email, title, dateDaysAgo(1), "published");
+    session.students = [{ id: "sam-rivera", name: "Sam Rivera", email: `sam-${runId}@classloop.test`, avatarColor: "#10b981" }];
+    session.attendance = { "sam-rivera": "present" };
+    session.followUps = [
+      {
+        studentId: "sam-rivera",
+        reminder: "Finish the worksheet.",
+        catchUp: "Published catch-up note.",
+        tasks: ["Worksheet"],
+        dueDate: dateDaysAgo(-3),
+        status: "todo",
+        score: 60,
+      },
+    ];
+    await seedWorkspace(page, {
+      accounts: [makeAccount("teacher", `Edit Again ${runId}`, email, password)],
+      sessions: [session],
+    });
+    await signIn(page, "teacher", email, password);
+    const publishedSession = async () =>
+      (await readSecureJson<Session[]>(page, "classloop:secure:sessions:v3"))?.find((item) => item.id === session.id);
+
+    // Edits made in Publish preview stay in the draft until Publish.
+    await page.locator(".dashboard-recent-list button").filter({ hasText: title }).click();
+    await page.getByRole("button", { name: /edit session/i }).click();
+    await page.getByRole("button", { name: /preview and publish/i }).click();
+    await page.getByRole("textbox", { name: "Catch-up note", exact: true }).fill("Half-finished preview edit");
+    await expect
+      .poll(async () => (await readSecureJson<Session>(page, "classloop:secure:draft:v3"))?.followUps[0]?.catchUp ?? null)
+      .toBe("Half-finished preview edit");
+    expect((await publishedSession())?.followUps[0]?.catchUp).toBe("Published catch-up note.");
+
+    // Opening Edit session again on the same session reopens those edits instead of discarding them.
+    await goToRoute(page, "review");
+    await page.getByRole("tab", { name: /class recap/i }).click();
+    await page.getByLabel(/approved recap/i).fill(`Edited recap ${runId}`);
+    await goToRoute(page, "dashboard");
+    await page.locator(".dashboard-recent-list button").filter({ hasText: title }).click();
+    await page.getByRole("button", { name: /edit session/i }).click();
+    await expect(page.locator(".review-page")).toBeVisible();
+    await page.getByRole("tab", { name: /class recap/i }).click();
+    await expect(page.getByLabel(/approved recap/i)).toHaveValue(`Edited recap ${runId}`);
+    expect((await publishedSession())?.recap).toBe(`${title} recap`);
   });
 });

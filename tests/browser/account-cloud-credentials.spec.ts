@@ -66,7 +66,11 @@ async function signIn(page: Page, email: string, password: string) {
 }
 
 // Supabase auth that only accepts each email's current cloud password, like the real service.
-async function mockCloudPasswords(page: Page, passwords: Record<string, string>, { failUpdate = false } = {}) {
+async function mockCloudPasswords(
+  page: Page,
+  passwords: Record<string, string>,
+  { failUpdate = false, rejectEmailChange = false } = {},
+) {
   const calls: CloudCall[] = [];
   let signedInEmail = "";
   const userFor = (email: string) => ({
@@ -115,6 +119,14 @@ async function mockCloudPasswords(page: Page, passwords: Record<string, string>,
         status: 422,
         contentType: "application/json",
         body: JSON.stringify({ code: "same_password", msg: "New password should be different." }),
+      });
+      return;
+    }
+    if (rejectEmailChange && typeof body.email === "string") {
+      await route.fulfill({
+        status: 422,
+        contentType: "application/json",
+        body: JSON.stringify({ code: "email_exists", msg: "A user with this email address has already been registered" }),
       });
       return;
     }
@@ -218,6 +230,33 @@ test.describe("Cloud-linked account credentials", () => {
     await expect(page.getByText(/Password is incorrect/i)).toBeVisible();
     await signIn(page, email, "failure-current-pass");
     await expect(page.getByText("Today in ClassLoop")).toBeVisible({ timeout: 15_000 });
+  });
+
+  test("a failed email change after the cloud password changed still saves the new local password", async ({ page }) => {
+    const email = `linked-combined-${Date.now().toString(36)}@classloop.test`;
+    const passwords = { [email]: "combined-current-pass" };
+    await mockCloudPasswords(page, passwords, { rejectEmailChange: true });
+    await seedTeacher(page, { email, password: "combined-current-pass", cloudLinked: true });
+    await signIn(page, email, "combined-current-pass");
+    await expect(page.getByText("Today in ClassLoop")).toBeVisible({ timeout: 15_000 });
+
+    await page.getByRole("button", { name: teacherName }).click();
+    const profile = page.locator(".profile-menu");
+    await profile.getByLabel(/^Email$/i).fill(`taken-${email}`);
+    await profile.getByPlaceholder(/Required to change email or password/i).fill("combined-current-pass");
+    await profile.getByLabel(/^New password$/i).fill("combined-new-pass");
+    await profile.getByLabel(/^Confirm new password$/i).fill("combined-new-pass");
+    await profile.getByRole("button", { name: /save settings/i }).click();
+    await expect(profile).toContainText(/already connected.*email was not changed.*new password is saved/i);
+    expect(passwords[email]).toBe("combined-new-pass");
+
+    // The local login follows the cloud password, so the two never drift apart.
+    await signOut(page);
+    await signIn(page, email, "combined-current-pass");
+    await expect(page.getByText(/Password is incorrect/i)).toBeVisible();
+    await signIn(page, email, "combined-new-pass");
+    await expect(page.getByText("Today in ClassLoop")).toBeVisible({ timeout: 15_000 });
+    await expect(page.locator(".workspace-recovery-notice")).toHaveCount(0);
   });
 
   test("a confirmed email change keeps the workspace only for the matching password", async ({ page }) => {

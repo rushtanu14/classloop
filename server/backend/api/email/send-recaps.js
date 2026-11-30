@@ -282,8 +282,10 @@ export default async function handler(request, response) {
     assertRecapEmailAuthorization({ user, profile, session });
 
     const result = await sendRecapEmails(session, body.recipients, body.includeAccessInstructions);
+    // Return the version written over the copy that was read, so a client that uploaded exactly that copy can stay in step.
+    let savedUpdatedAt;
     try {
-      await saveWorkspaceState(supabase, user.id, user.email, withSessionEmailsSent(state, body.sessionId, result), updatedAt);
+      savedUpdatedAt = await saveWorkspaceState(supabase, user.id, user.email, withSessionEmailsSent(state, body.sessionId, result), updatedAt);
     } catch (error) {
       if (error?.statusCode !== 409) throw error;
       // Another device saved while mail was going out: record delivery on that copy instead of restoring ours.
@@ -292,7 +294,7 @@ export default async function handler(request, response) {
       if (freshState) await saveWorkspaceState(supabase, user.id, user.email, freshState, fresh.updatedAt);
     }
 
-    return json(response, 200, result);
+    return json(response, 200, savedUpdatedAt ? { ...result, updatedAt: savedUpdatedAt, previousUpdatedAt: updatedAt } : result);
   } catch (error) {
     return sendApiError(response, error, "Unable to send student emails.");
   }

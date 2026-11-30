@@ -22,6 +22,7 @@ type DeliveryMock = {
   emailRequests: EmailSendCall[];
   cloudWrites: CloudWrite[];
   failingRecipients: Set<string>;
+  deliveryVersions: string[];
 };
 
 const cloudAccessToken = "import-delivery-playwright-access-token";
@@ -120,9 +121,11 @@ async function seedAndSignInTeacher(page: Page, name: string, email: string, pas
 }
 
 async function mockConfiguredEmailDelivery(page: Page, teacherEmail: string): Promise<DeliveryMock> {
-  const mock: DeliveryMock = { emailRequests: [], cloudWrites: [], failingRecipients: new Set() };
+  const mock: DeliveryMock = { emailRequests: [], cloudWrites: [], failingRecipients: new Set(), deliveryVersions: [] };
   const { emailRequests } = mock;
   let remote: { state: { sessions: Array<{ id: string; status: string }> }; updatedAt: string } | null = null;
+  let versionCounter = 0;
+  const nextVersion = () => new Date(Date.UTC(2026, 6, 29, 0, ++versionCounter)).toISOString();
 
   // Mirrors server/backend/api/cloud-state.js: versioned GET and compare-and-swap PUT.
   await page.route("**/api/cloud-state**", async (route) => {
@@ -143,7 +146,7 @@ async function mockConfiguredEmailDelivery(page: Page, teacherEmail: string): Pr
       await route.fulfill({ status: 409, contentType: "application/json", body: JSON.stringify({ error: "Conflict." }) });
       return;
     }
-    remote = { state, updatedAt: new Date(Date.UTC(2026, 6, 29, 0, mock.cloudWrites.length)).toISOString() };
+    remote = { state, updatedAt: nextVersion() };
     await route.fulfill({
       status: 200,
       contentType: "application/json",
@@ -222,6 +225,10 @@ async function mockConfiguredEmailDelivery(page: Page, teacherEmail: string): Pr
     }
 
     const recipients = body.recipients ?? [];
+    // Like the real handler, record delivery in the cloud copy and report the version it wrote.
+    const previousUpdatedAt = remote.updatedAt;
+    remote = { ...remote, updatedAt: nextVersion() };
+    mock.deliveryVersions.push(remote.updatedAt);
     await route.fulfill({
       status: 200,
       contentType: "application/json",
@@ -233,6 +240,8 @@ async function mockConfiguredEmailDelivery(page: Page, teacherEmail: string): Pr
         failed: recipients
           .filter((email) => mock.failingRecipients.has(email))
           .map((email) => `${email}: mailbox unavailable`),
+        updatedAt: remote.updatedAt,
+        previousUpdatedAt,
       }),
     });
     mock.failingRecipients.clear();
@@ -396,6 +405,19 @@ Ms. Rivera: Homework for Friday is the short reflection.`;
   await expect(page.getByRole("button", { name: /emails sent/i })).toBeDisabled();
   await expect(page.getByText("Sent recap emails to 2 students.").first()).toBeVisible();
   await expect(page.getByText("Student recap email").first()).toBeVisible();
+
+  // The send changed the cloud version; a device that was in step stays in step, so Upload is not a false conflict.
+  await page.getByRole("button", { name: /^plan options$/i }).click();
+  const cloudWorkspace = page.locator("details.settings-options-panel").filter({
+    hasText: "Upload this device or pull the latest cloud copy.",
+  });
+  await cloudWorkspace.locator("summary").click();
+  const writesBeforeUpload = delivery.cloudWrites.length;
+  await cloudWorkspace.getByRole("button", { name: /upload this device/i }).click();
+  await expect(page.getByText("Uploaded this account's workspace to cloud sync.")).toBeVisible();
+  expect(delivery.cloudWrites.slice(writesBeforeUpload)).toEqual([
+    expect.objectContaining({ status: 200, expectedUpdatedAt: delivery.deliveryVersions[delivery.deliveryVersions.length - 1] }),
+  ]);
 
   // The delivery record lives on the saved session, so editing it later cannot silently re-send.
   await page.goto(`/#/report?session=${sessionId}`);

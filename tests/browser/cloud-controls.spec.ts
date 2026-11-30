@@ -576,6 +576,36 @@ test.describe("Cloud workspace controls", () => {
     ]);
   });
 
+  test("enforcing retention also removes expired sessions that exist only in the cloud copy", async ({ page }) => {
+    const runId = Date.now().toString(36);
+    const email = `cloud-retention-${runId}@classloop.test`;
+    const password = `cloud-retention-password-${runId}`;
+    const localExpired = minimalSession("session-local-expired", email, `Local expired ${runId}`);
+    const cloudOnlyExpired = minimalSession("session-cloud-only-expired", email, `Cloud only expired ${runId}`);
+    const recent = { ...minimalSession("session-recent", email, `Recent ${runId}`), date: new Date().toISOString().slice(0, 10) };
+    await page.addInitScript(() => {
+      (window as Window & { __CLASSLOOP_TEST_AUTO_CLOUD__?: boolean }).__CLASSLOOP_TEST_AUTO_CLOUD__ = true;
+    });
+    const cloud = await mockCloudBackend(page, email, {
+      state: remoteWorkspace(email, { sessions: [localExpired, cloudOnlyExpired, recent] }),
+      updatedAt: "2026-07-28T18:30:00.000+00:00",
+    });
+    await resetAndSeedLocalTeacher(page, { email, password, localSessions: [localExpired] });
+    await openPlanOptions(page);
+    await expect(page.getByText(`Connected as ${email}`)).toBeVisible({ timeout: 15_000 });
+
+    await page.getByRole("button", { name: /^privacy$/i }).click();
+    await page.getByLabel(/keep class session data/i).fill("30");
+    const retentionConfirm = handleNextConfirm(page, "accept");
+    await page.getByRole("button", { name: /enforce retention/i }).click();
+    await expect(retentionConfirm).resolves.toMatch(/Delete 1 session/);
+
+    await expect.poll(() => cloud.cloudStateCalls.filter((call) => call.method === "PUT").length).toBe(1);
+    const write = cloud.cloudStateCalls.find((call) => call.method === "PUT");
+    expect(write).toMatchObject({ status: 200 });
+    expect((write?.body?.sessions as Array<{ id: string }>).map((session) => session.id)).toEqual([recent.id]);
+  });
+
   test("disconnected users can only start cloud login from the main sign-in page", async ({ page }) => {
     const runId = Date.now().toString(36);
     const email = `cloud-owner-${runId}@classloop.test`;

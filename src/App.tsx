@@ -3850,8 +3850,7 @@ function App() {
     const existingAccount =
       accounts.find((item) => normalizeEmail(item.email) === email) ??
       // A confirmed cloud email change: adopt the local account only when the password proves it is the same person.
-      // Merge with batch 5: this compare becomes verifySecret(password, pendingChangeAccount.passwordHash).
-      (pendingChangeAccount && (await hashSecret(password)) === pendingChangeAccount.passwordHash
+      (pendingChangeAccount && (await verifySecret(password, pendingChangeAccount.passwordHash))
         ? pendingChangeAccount
         : undefined);
     if (existingAccount && normalizeEmail(existingAccount.email) !== email) {

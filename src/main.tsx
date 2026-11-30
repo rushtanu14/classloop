@@ -38,7 +38,8 @@ ReactDOM.createRoot(document.getElementById("root")!).render(
   </React.StrictMode>,
 );
 
-if ("serviceWorker" in navigator && import.meta.env.PROD) {
+// Hosted PWA only: the desktop shells serve from loopback (Electron on a new port every launch).
+if ("serviceWorker" in navigator && shouldEnableWebAnalytics()) {
   window.addEventListener("load", () => {
     navigator.serviceWorker.register("/sw.js").catch(() => undefined);
   });

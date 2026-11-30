@@ -63,6 +63,7 @@ export type ImportDraftInput = {
   captureDurationSeconds?: number;
   transcriptSource?: TranscriptSource;
   structuredTranscript?: StructuredTranscript;
+  now?: Date;
 };
 
 export type TranscriptTextFile = {
@@ -94,8 +95,10 @@ function unique<T>(items: T[]) {
 
 function normalizeSpeakerName(value: string) {
   return value
+    .normalize("NFKD")
+    .replace(/[\u0300-\u036f]/g, "") // fold Latin accents so "José" matches "Jose"; keep marks other scripts need
     .toLowerCase()
-    .replace(/[^a-z0-9]+/g, " ")
+    .replace(/[^\p{L}\p{M}\p{N}]+/gu, " ")
     .trim();
 }
 
@@ -107,8 +110,10 @@ const genericSpeakerLabelPattern = /^(student|learner|participant|attendee|speak
 const complianceMetadataLabelPattern =
   /^(privacy|support|data retention|terms|eula|child appropriate safety|recording consent|consent|legal|security)\b.*\b(note|reminder|contact|notice|policy|guidance)\b/i;
 const staffOrBotSpeakerPattern =
-  /\b(ai|bot|notetaker|note taker|recorder|transcriber|host|cohost|co-host|moderator|admin|organizer|staff|faculty|admissions|panelist|presenter|teacher|instructor|professor)\b/i;
-const botSpeakerPattern = /\b(ai|bot|notetaker|note taker|recorder|transcriber)\b/i;
+  /\b(bot|notetaker|note taker|recorder|transcriber|host|cohost|co-host|moderator|admin|organizer|staff|faculty|admissions|panelist|presenter|teacher|instructor|professor)\b/i;
+const botSpeakerPattern = /\b(bot|notetaker|note taker|recorder|transcriber)\b/i;
+// "AI" marks a bot only as the whole label or after another word ("Zoom AI Companion", "Otter.ai"), never as a leading given name ("Ai Tanaka").
+const aiBotSpeakerPattern = /^\s*ai\s*$|.\bai\b/i;
 const zoomChatHeaderPattern =
   /^\s*\|?\s*(\d{1,2}:\d{2}:\d{2})\s+From\s+(.+?)\s+To\s+(.+?):\s*(.*)$/i;
 const pronounSuffixPattern =
@@ -142,12 +147,27 @@ function isPrivateMessageLine(line: string) {
   );
 }
 
+// The AI test runs on the stripped label so "Student (Ai Tanaka)" is read as the name "Ai Tanaka", not "(" + "Ai".
 function isStaffOrBotSpeaker(speaker: string) {
-  return staffOrBotSpeakerPattern.test(speaker);
+  return staffOrBotSpeakerPattern.test(speaker) || aiBotSpeakerPattern.test(stripGenericSpeakerLabel(speaker));
 }
 
 function isBotSpeaker(speaker: string) {
-  return botSpeakerPattern.test(speaker);
+  return botSpeakerPattern.test(speaker) || aiBotSpeakerPattern.test(stripGenericSpeakerLabel(speaker));
+}
+
+function stripPrivateMessages(text: string) {
+  const kept: string[] = [];
+  let inPrivateZoomMessage = false;
+  for (const line of text.split(/\r?\n/)) {
+    const trimmed = line.trim();
+    if (zoomChatHeaderPattern.test(trimmed)) inPrivateZoomMessage = isPrivateMessageLine(trimmed);
+    else if (!trimmed || isTimestampLine(trimmed)) inPrivateZoomMessage = false;
+    // A Zoom DM header owns the message lines under it until the next header or a blank line.
+    if (inPrivateZoomMessage || isPrivateMessageLine(trimmed)) continue;
+    kept.push(line);
+  }
+  return kept.join("\n");
 }
 
 function isAmbiguousGenericSpeaker(speaker: string) {
@@ -174,7 +194,7 @@ function isJunkPersonLabel(value: string) {
 function hasNameLikeToken(value: string) {
   return value
     .split(/\s+/)
-    .some((token) => /^[A-Za-z][A-Za-z.'-]{1,}$/.test(token.replace(/^[^A-Za-z]+|[^A-Za-z]+$/g, "")));
+    .some((token) => /^\p{L}[\p{L}\p{M}.'-]{1,}$/u.test(token.replace(/^[^\p{L}]+|[^\p{L}\p{M}]+$/gu, "")));
 }
 
 function isChatLine(line: string) {
@@ -230,10 +250,10 @@ function isPlausibleTranscriptSpeakerLabel(value: string) {
   if (genericSpeakerLabelPattern.test(cleaned)) return true;
   if (tokens.length <= 3) return true;
 
-  const hasSentenceWords = tokens.some((token) => /^[a-z]{2,}$/.test(token));
+  const hasSentenceWords = tokens.some((token) => /^\p{Ll}{2,}$/u.test(token));
   if (hasSentenceWords) return false;
 
-  const nameLikeTokens = tokens.filter((token) => /^[A-Z0-9]/.test(token) || /^[a-z]?[A-Z]/.test(token));
+  const nameLikeTokens = tokens.filter((token) => /^\p{Ll}?[\p{Lu}\p{Lt}\p{Lo}\p{N}]/u.test(token));
   return nameLikeTokens.length / tokens.length >= 0.5;
 }
 
@@ -255,13 +275,14 @@ function isTranscriptMetadataSpeaker(speaker: string) {
     ) ||
     /^\d+$/.test(normalized) ||
     /\d{1,2}\s+\d{2}/.test(normalized) ||
-    /^(mon|tue|wed|thu|fri|sat|sun)\b/i.test(normalized)
+    // Date labels ("Mon", "Tue Apr 28"), not multi-word names like "Sun Li".
+    (/^(mon|tue|wed|thu|fri|sat|sun)\b/i.test(normalized) && (!normalized.includes(" ") || /\d/.test(normalized)))
   );
 }
 
 function isTeacherLikeSpeaker(speaker: string) {
   const normalized = normalizeSpeakerName(speaker);
-  return /^(ms|mrs|mr|mx|dr|prof|professor)\s+[a-z]/i.test(normalized);
+  return /^(ms|mrs|mr|mx|dr|prof|professor)\s+\p{L}/iu.test(normalized);
 }
 
 type SpeakerLine = {
@@ -298,7 +319,7 @@ function parseSpeakerLine(line: string): SpeakerLine | null {
     !speaker ||
     /^https?$/i.test(speaker) ||
     /-->|webvtt|zoom meeting|recording transcript/i.test(speaker) ||
-    !/[a-z]/i.test(speaker) ||
+    !/\p{L}/u.test(speaker) ||
     isTranscriptMetadataSpeaker(speaker) ||
     isTeacherLikeSpeaker(speaker) ||
     isStaffOrBotSpeaker(speaker) ||
@@ -322,7 +343,7 @@ function isLikelySpeakerNameLine(line: string) {
     trimmed &&
       !/^webvtt$/i.test(trimmed) &&
       normalized.split(" ").length <= 5 &&
-      /^[a-z][a-z .'-]+$/i.test(trimmed) &&
+      /^\p{L}[\p{L}\p{M} .'-]+$/u.test(trimmed) &&
       !isTranscriptMetadataSpeaker(trimmed) &&
       !isTeacherLikeSpeaker(trimmed),
   );
@@ -472,7 +493,13 @@ function isLikelyNoisyAsr(text: string) {
   return noisySamples >= Math.max(2, Math.ceil(samples.length * 0.5));
 }
 
-function importQualityWarnings(sessionText: string, roster: Student[], hasExplicitRoster: boolean): ImportQualityWarning[] {
+function importQualityWarnings(
+  sessionText: string,
+  roster: Student[],
+  hasExplicitRoster: boolean,
+  skippedRosterRows: string[] = [],
+  ambiguousSpeakers: string[] = [],
+): ImportQualityWarning[] {
   const stats = transcriptLineStats(sessionText);
   const warnings: ImportQualityWarning[] = [];
   const parsedCount = stats.parsed.length;
@@ -588,6 +615,32 @@ function importQualityWarnings(sessionText: string, roster: Student[], hasExplic
     });
   }
 
+  if (skippedRosterRows.length > 0) {
+    warnings.push({
+      id: "roster-rows-skipped",
+      severity: "warning",
+      title: "Some roster rows did not become students",
+      message: `Check these rows for a missing name or email, then fix the roster or add the student manually: ${skippedRosterRows
+        .slice(0, 3)
+        .map((row) => `"${shortText(row, 48)}"`)
+        .join(", ")}${skippedRosterRows.length > 3 ? ", ..." : ""}.`,
+      source: `${skippedRosterRows.length} roster row${skippedRosterRows.length === 1 ? "" : "s"} skipped`,
+    });
+  }
+
+  if (ambiguousSpeakers.length > 0) {
+    warnings.push({
+      id: "ambiguous-speaker-labels",
+      severity: "warning",
+      title: "Some speaker names match more than one student",
+      message:
+        "Labels like a shared first name or initial were not credited to any student. Link each one to the right student before publishing.",
+      source: `${ambiguousSpeakers.length} ambiguous speaker label${ambiguousSpeakers.length === 1 ? "" : "s"}: ${ambiguousSpeakers
+        .slice(0, 3)
+        .join(", ")}`,
+    });
+  }
+
   if (blankEmailCount > 0) {
     warnings.push({
       id: "missing-student-emails",
@@ -602,12 +655,15 @@ function importQualityWarnings(sessionText: string, roster: Student[], hasExplic
   return warnings;
 }
 
+// The teacher's calendar day (local), not the UTC day: App's localDayKey compares these strings as-is.
 function toDateInput(date: Date) {
-  return date.toISOString().slice(0, 10);
+  const month = `${date.getMonth() + 1}`.padStart(2, "0");
+  const day = `${date.getDate()}`.padStart(2, "0");
+  return `${date.getFullYear()}-${month}-${day}`;
 }
 
-function nextFriday() {
-  const date = new Date();
+function nextFriday(now: Date) {
+  const date = new Date(now);
   const day = date.getDay();
   const offset = (5 - day + 7) % 7 || 7;
   date.setDate(date.getDate() + offset);
@@ -618,9 +674,11 @@ function isRosterMetadataText(value: string) {
   const normalized = normalizeSpeakerName(value);
   return (
     !normalized ||
-    /^(class roster|roster|demo session|teacher|instructor|period|spring|fall|winter|summer|student name email|student name|name email|student email|students?|participants?)\b/i.test(
+    /^(class roster|roster|demo session|teacher|instructor|facilitator|period|student name email|student name|name email|student email|students?|participants?)\b/i.test(
       normalized,
     ) ||
+    // Term labels ("Fall semester", "Spring"), not students named Summer or Autumn.
+    /^(spring|fall|winter|summer)(?:\s+(?:term|semester|session|quarter|cohort|camp|roster|class|program)\b|$)/i.test(normalized) ||
     /\b(period|spring|fall|winter|summer)\s+\d{1,4}\b/i.test(normalized) ||
     isTeacherLikeSpeaker(value)
   );
@@ -655,7 +713,7 @@ type RosterEntry = {
   aliases?: string[];
 };
 
-function cleanRosterAliases(value: string) {
+function rosterCells(value: string) {
   return unique(
     value
       .split(/[,\t|;]+/)
@@ -668,43 +726,105 @@ function cleanRosterAliases(value: string) {
 }
 
 function mergeDuplicateEmailEntries(entries: RosterEntry[]) {
+  const merged: RosterEntry[] = [];
   const byEmail = new Map<string, RosterEntry>();
   entries.forEach((entry) => {
-    const existing = byEmail.get(entry.email);
+    // Rows without an email are separate students; only a shared non-empty email means the same student.
+    const existing = entry.email ? byEmail.get(entry.email) : undefined;
     if (!existing) {
-      byEmail.set(entry.email, { ...entry, aliases: unique(entry.aliases ?? []) });
+      const kept = { ...entry, aliases: unique(entry.aliases ?? []) };
+      merged.push(kept);
+      if (entry.email) byEmail.set(entry.email, kept);
       return;
     }
     const alternateName = normalizeSpeakerName(existing.name) === normalizeSpeakerName(entry.name) ? [] : [entry.name];
     existing.aliases = unique([...(existing.aliases ?? []), ...alternateName, ...(entry.aliases ?? [])]);
   });
-  return Array.from(byEmail.values());
+  return merged;
 }
+
+const rosterHeaderCellPattern = {
+  first: /^\s*(?:first|given)(?:\s*name)?\s*$/,
+  last: /^\s*(?:last|family|sur)(?:\s*name)?\s*$|^\s*surname\s*$/,
+};
 
 function parseDelimitedRosterRows(roster: string) {
   const entries: RosterEntry[] = [];
+  let lastNameFirst = false;
   roster
     .split(/\n+/)
     .map((line) => line.trim())
     .filter(Boolean)
     .forEach((line) => {
       const emails = line.match(/[A-Z0-9._%+-]+@[A-Z0-9.-]+\.[A-Z]{2,24}/gi) ?? [];
+      if (!emails.length) {
+        const headerCells = line.toLowerCase().replace(/["']/g, "").split(/[,\t|;]+/);
+        const firstIndex = headerCells.findIndex((cell) => rosterHeaderCellPattern.first.test(cell));
+        const lastIndex = headerCells.findIndex((cell) => rosterHeaderCellPattern.last.test(cell));
+        if (firstIndex >= 0 && lastIndex >= 0) {
+          lastNameFirst = lastIndex < firstIndex;
+          return;
+        }
+        // A name-only row ("Jordan Lee", added before an email is known) is kept when it reads like a name:
+        // 2-4 capitalised words and no label colon or digits, so lines like "Malformed row with no email" stay out.
+        const [firstCell = "", ...otherCells] = line.split(/[,\t|;]+/);
+        const name = cleanRosterNameChunk(firstCell);
+        if (
+          !/[:\d]/.test(firstCell) &&
+          /^\p{Lu}[\p{L}\p{M}.'-]*(?:\s+\p{Lu}[\p{L}\p{M}.'-]*){1,3}$/u.test(name) &&
+          !isRosterMetadataText(line) &&
+          !isRosterLabelLine(line) &&
+          isPlausibleRosterName(name)
+        ) {
+          entries.push({ name, email: "", aliases: rosterCells(otherCells.join(",")) });
+        }
+        return;
+      }
       if (emails.length !== 1 || isRosterMetadataText(line)) return;
       const email = emails[0].toLowerCase();
       const emailStart = line.toLowerCase().indexOf(email);
       const beforeEmail = line.slice(0, emailStart);
-      const afterEmail = line.slice(emailStart + emails[0].length);
-      const parts = beforeEmail
-        .split(/[,\t|;]+/)
-        .map((part) => cleanRosterNameChunk(part))
-        .filter(Boolean)
-        .filter((part) => !/^\d+$/.test(part))
-        .filter((part) => !isRosterMetadataText(part));
-      const name = parts.join(" ").replace(/\s+/g, " ").trim() || cleanRosterNameChunk(beforeEmail);
-      if (isPlausibleRosterName(name)) entries.push({ name, email, aliases: cleanRosterAliases(afterEmail) });
+      let nameCells = rosterCells(beforeEmail);
+      let aliasCells = rosterCells(line.slice(emailStart + emails[0].length));
+      if (!nameCells.length) {
+        // Email-first rows ("maya@x.edu, Maya Chen" or "maya@x.edu,Maya,Chen") take the name from the cells after the email.
+        const splitName = aliasCells.length >= 2 && !aliasCells[0].includes(" ") && !aliasCells[1].includes(" ");
+        nameCells = aliasCells.slice(0, splitName ? 2 : 1);
+        aliasCells = aliasCells.slice(nameCells.length);
+      }
+      if (lastNameFirst && nameCells.length === 2) nameCells = [nameCells[1], nameCells[0]];
+      const name = nameCells.join(" ").replace(/\s+/g, " ").trim() || cleanRosterNameChunk(beforeEmail);
+      if (isPlausibleRosterName(name)) entries.push({ name, email, aliases: aliasCells });
     });
 
-  return mergeDuplicateEmailEntries(entries);
+  // Name-only rows count only alongside email rows; a roster with no emails uses the line-by-line fallback.
+  return entries.some((entry) => entry.email) ? mergeDuplicateEmailEntries(entries) : [];
+}
+
+// Header and title rows ("First Name,Last Name,Email", "Scratch Club roster export", "Algebra Section A") are expected to produce no student.
+function isRosterLabelLine(line: string) {
+  if (line.includes("@")) return false;
+  const tokens = normalizeSpeakerName(line).split(" ").filter(Boolean);
+  return (
+    tokens.some((token) =>
+      /^(?:roster|export|class|club|group|section|program|homeroom|advisory|cohort|period|course)$/.test(token),
+    ) ||
+    tokens.every((token) => /^(?:first|last|full|given|family|surname|preferred|student|students|name|names|email|e|mail|address|alias|aliases|id|no|number)$/.test(token))
+  );
+}
+
+function skippedRosterRows(roster: string, students: Student[]) {
+  const emails = students.map((student) => student.email).filter(Boolean);
+  const names = students.map((student) => ` ${normalizeSpeakerName(student.name)} `);
+  return roster
+    .split(/\n+/)
+    .map((line) => line.trim())
+    .filter((line) => line && !isRosterMetadataText(line) && !isRosterLabelLine(line))
+    .filter((line) => {
+      const lower = line.toLowerCase();
+      const normalized = ` ${normalizeSpeakerName(line)} `;
+      return !emails.some((email) => lower.includes(email)) && !names.some((name) => normalized.includes(name));
+    });
 }
 
 function isPlausibleRosterName(name: string) {
@@ -714,7 +834,7 @@ function isPlausibleRosterName(name: string) {
       !isRosterMetadataText(name) &&
       !isJunkPersonLabel(name) &&
       hasNameLikeToken(name) &&
-      /[a-z]/i.test(name) &&
+      /\p{L}/u.test(name) &&
       !/@/.test(name) &&
       !genericSpeakerLabelPattern.test(name.trim()) &&
       normalized.split(" ").length <= 5,
@@ -948,14 +1068,11 @@ function addDays(date: Date, days: number) {
   return next;
 }
 
-function dateInputFromDate(date: Date) {
-  return date.toISOString().slice(0, 10);
-}
-
 function inferNextMeetingDate(meetingDate: string) {
-  const parsed = new Date(meetingDate);
+  // Date-only strings parse as UTC midnight; read them at local noon so the day does not shift.
+  const parsed = new Date(/^\d{4}-\d{2}-\d{2}$/.test(meetingDate) ? `${meetingDate}T12:00:00` : meetingDate);
   const base = Number.isNaN(parsed.getTime()) ? new Date() : parsed;
-  return dateInputFromDate(addDays(base, 7));
+  return toDateInput(addDays(base, 7));
 }
 
 function extractEmailAddresses(text: string) {
@@ -1202,9 +1319,9 @@ function extractRecapSummary(text: string, template: SessionType, topics: string
   const lower = text.toLowerCase();
   const hasActivity = /peanut butter and jelly|pb&j|sandwich.*robot|robot.*sandwich/i.test(lower);
   const hasPrecision = /precision problem|precision in programming|ambiguous .* instruction|precise enough|exact instruction/i.test(lower);
-  const hasDecomposition = /decompose|decomposition|smaller parts|function/i.test(lower);
-  const hasPython = /python/i.test(lower);
-  const hasPoll = /nearpod poll|poll launched|78% of you said|best example of an algorithm|map is data/i.test(lower);
+  const hasDecomposition = mentionsDecomposition(lower);
+  const hasPython = /python.{0,40}next (?:week|class|thursday)/i.test(lower);
+  const hasPoll = mentionsAlgorithmPoll(lower);
   const lessonGoals = topics.filter((topic) => !/(main lesson ideas|student questions|next steps|meeting|review topics|core math concepts)/i.test(topic)).slice(0, 3);
   const topicPhrase = lessonGoals.length ? lessonGoals.join(", ") : "the class topic";
   const recapLines = [`This ${template.toLowerCase()} session focused on ${topicPhrase}.`];
@@ -1240,10 +1357,19 @@ function extractRecapSummary(text: string, template: SessionType, topics: string
   }
 
   if (resourcesCount) {
-    recapLines.push(`Shared ${resourcesCount} video resource${resourcesCount === 1 ? "" : "s"} in chat for extra review.`);
+    recapLines.push(`Shared ${resourcesCount} resource${resourcesCount === 1 ? "" : "s"} for extra review.`);
   }
 
   return recapLines.join(" ");
+}
+
+// The CS4All lesson sentences need specific evidence: "quadratic function" or a generic poll is not decomposition or an algorithms poll.
+function mentionsDecomposition(text: string) {
+  return /\bdecompos|smaller parts/i.test(text);
+}
+
+function mentionsAlgorithmPoll(text: string) {
+  return /nearpod/i.test(text) && /algorithm/i.test(text);
 }
 
 function generateEssentialQuestions(text: string, topics: string[], dueDate: string) {
@@ -1256,13 +1382,13 @@ function generateEssentialQuestions(text: string, topics: string[], dueDate: str
     questions.push(`What were the most important takeaways about ${topics[0] ?? "today's lesson"}?`);
   }
 
-  if (/(decompose|decomposition|smaller parts|function)/i.test(lower)) {
+  if (mentionsDecomposition(lower)) {
     questions.push("How can you break a complex task into smaller, more manageable steps?");
   } else {
     questions.push("Which students need support or catch-up before the next session?");
   }
 
-  if (/(nearpod poll|poll launched|78% of you said|best example of an algorithm|map is data)/i.test(lower)) {
+  if (mentionsAlgorithmPoll(lower)) {
     questions.push("Why is a sequence of directions an algorithm while a map is just a representation of data?");
   } else {
     questions.push(`What follow-up work should be completed by ${dueDate}?`);
@@ -1401,86 +1527,122 @@ function parseResources(resourcesText: string, sessionText: string, relatedTopic
   });
 }
 
-function speakerMatchesStudent(speaker: string, student: Student) {
+// 2 = full name, reversed two-word name ("Chen Maya") or alias; 1 = first name or initial form ("Maya", "Jalen T"); 0 = no match.
+function speakerMatchStrength(speaker: string, student: Student) {
   const first = student.name.split(" ")[0];
   const tokens = normalizeSpeakerName(student.name).split(" ").filter(Boolean);
   const last = tokens[tokens.length - 1] ?? "";
   const firstInitial = tokens[0]?.charAt(0) ?? "";
   const lastInitial = last.charAt(0);
-  const aliases = student.aliases ?? [];
   const normalizedSpeakers = normalizedSpeakerCandidates(speaker);
-  const normalizedStudentCandidates = [
-    student.name,
-    first,
-    last && `${first} ${lastInitial}`,
-    last && `${firstInitial} ${last}`,
-    ...aliases,
-  ].flatMap(normalizedSpeakerCandidates);
-  return normalizedSpeakers.some((speakerCandidate) =>
-    normalizedStudentCandidates.some(
-      (studentCandidate) =>
-        speakerCandidate === studentCandidate ||
-        compactSpeakerName(speakerCandidate) === compactSpeakerName(studentCandidate),
-    ),
-  );
+  const matchesAny = (candidates: string[]) => {
+    const normalizedStudentCandidates = candidates.filter(Boolean).flatMap(normalizedSpeakerCandidates);
+    return normalizedSpeakers.some((speakerCandidate) =>
+      normalizedStudentCandidates.some(
+        (studentCandidate) =>
+          speakerCandidate === studentCandidate ||
+          compactSpeakerName(speakerCandidate) === compactSpeakerName(studentCandidate),
+      ),
+    );
+  };
+  const reversedName = tokens.length === 2 ? `${tokens[1]} ${tokens[0]}` : "";
+  if (matchesAny([student.name, reversedName, ...(student.aliases ?? [])])) return 2;
+  return matchesAny([first, last && `${first} ${lastInitial}`, last && `${firstInitial} ${last}`]) ? 1 : 0;
 }
 
-function lineForStudent(lines: string[], student: Student) {
+type SpeakerResolution = { studentId?: string; ambiguous: boolean };
+
+// Resolves each speaker label against the whole roster once: the single best match wins, and a label that
+// matches several students equally well (a shared first name or initial) is credited to nobody.
+function createSpeakerResolver(roster: Student[]) {
+  const cache = new Map<string, SpeakerResolution>();
+  return (speaker: string) => {
+    let resolution = cache.get(speaker);
+    if (!resolution) {
+      const strengths = roster.map((student) => speakerMatchStrength(speaker, student));
+      const best = Math.max(0, ...strengths);
+      const matches = best ? roster.filter((_, index) => strengths[index] === best) : [];
+      resolution = { studentId: matches.length === 1 ? matches[0].id : undefined, ambiguous: matches.length > 1 };
+      cache.set(speaker, resolution);
+    }
+    return resolution;
+  };
+}
+
+function lineForStudent(lines: string[], student: Student, roster: Student[], resolveSpeaker: (speaker: string) => SpeakerResolution) {
   const first = student.name.split(" ")[0];
-  const speakerPattern = new RegExp(`^(${escapeRegExp(student.name)}|${escapeRegExp(first)})\\s*:`, "i");
+  const firstIsUnique =
+    roster.filter((other) => normalizeSpeakerName(other.name.split(" ")[0]) === normalizeSpeakerName(first)).length === 1;
+  const labels = firstIsUnique ? [student.name, first] : [student.name];
+  const speakerPattern = new RegExp(`^(${labels.map(escapeRegExp).join("|")})\\s*:`, "i");
   return lines.filter((line) => {
     const parsed = parseSpeakerLine(line);
-    return parsed ? speakerMatchesStudent(parsed.speaker, student) : speakerPattern.test(line);
+    return parsed ? resolveSpeaker(parsed.speaker).studentId === student.id : speakerPattern.test(line);
   });
 }
 
 function suggestedStudentIdForSpeaker(name: string, roster: Student[]) {
-  const speakerCandidates = normalizedSpeakerCandidates(name);
-  return roster.find((student) =>
-    speakerCandidates.some((candidate) => {
-      const firstToken = candidate.split(" ")[0];
-      const firstInitial = firstToken.charAt(0);
-      const studentName = normalizeSpeakerName(student.name);
-      return studentName.startsWith(firstToken) || (firstInitial && studentName.charAt(0) === firstInitial);
-    }),
-  )?.id;
+  const firstTokens = unique(normalizedSpeakerCandidates(name).map((candidate) => candidate.split(" ")[0]));
+  const matches = roster.filter((student) =>
+    normalizeSpeakerName(student.name)
+      .split(" ")
+      .some((token) =>
+        firstTokens.some((first) => first.length >= 2 && (token === first || (first.length >= 3 && token.startsWith(first)))),
+      ),
+  );
+  // Suggest only one clear candidate; the teacher picks when a first name is shared or nothing matches.
+  return matches.length === 1 ? matches[0].id : undefined;
 }
 
-function findUnmatchedParticipants(sessionText: string, roster: Student[], hasExplicitRoster: boolean): UnmatchedParticipant[] {
+function findUnmatchedParticipants(
+  speakerLines: SpeakerLine[],
+  roster: Student[],
+  hasExplicitRoster: boolean,
+  resolveSpeaker: (speaker: string) => SpeakerResolution,
+): UnmatchedParticipant[] {
   if (!hasExplicitRoster) return [];
-  const speakerLines = extractTranscriptSpeakers(sessionText);
   const speakers = unique(speakerLines.map((line) => line.speaker));
   return speakers
-    .filter((speaker) => !roster.some((student) => speakerMatchesStudent(speaker, student)))
+    .filter((speaker) => !resolveSpeaker(speaker).studentId)
     .map((speaker) => ({
       name: speaker,
       lines: speakerLines.filter((line) => line.speaker === speaker).map((line) => line.line).slice(0, 3),
-      suggestedStudentId: suggestedStudentIdForSpeaker(speaker, roster),
+      suggestedStudentId: resolveSpeaker(speaker).ambiguous ? undefined : suggestedStudentIdForSpeaker(speaker, roster),
     }));
 }
 
 export function createGeneratedSession(input: ImportDraftInput): Session {
   const suffix = `${Date.now().toString(36)}-${Math.random().toString(36).slice(2, 8)}`;
+  const now = input.now ?? new Date();
   const rawSessionText = `${input.transcript}\n${input.notes}`.trim();
-  const sessionText = stripCaptureMetadata(rawSessionText);
+  const sessionTextWithPrivateMessages = stripCaptureMetadata(rawSessionText);
+  // Direct messages never feed the recap, assignment, topics, resources or participation; warnings still count them.
+  const sessionText = stripPrivateMessages(sessionTextWithPrivateMessages);
   const hasSubstantiveSessionText = Boolean(sessionText.trim());
   const sessionTitle = input.title || `${input.template} session`;
   const roster = parseRoster(input.roster, input.transcript);
   const hasExplicitRoster = Boolean(input.roster.trim());
-  const unmatchedParticipants = findUnmatchedParticipants(sessionText, roster, hasExplicitRoster);
-  const importWarnings = importQualityWarnings(sessionText, roster, hasExplicitRoster);
+  const speakerLines = extractTranscriptSpeakers(sessionText);
+  const resolveSpeaker = createSpeakerResolver(roster);
+  const unmatchedParticipants = findUnmatchedParticipants(speakerLines, roster, hasExplicitRoster, resolveSpeaker);
+  const importWarnings = importQualityWarnings(
+    sessionTextWithPrivateMessages,
+    roster,
+    hasExplicitRoster,
+    skippedRosterRows(input.roster, roster),
+    unique(speakerLines.map((line) => line.speaker)).filter((speaker) => resolveSpeaker(speaker).ambiguous),
+  );
   const hasBlockingImportWarning = importWarnings.some((warning) => warning.severity === "blocking");
   const hasChatOnlyWarning = importWarnings.some((warning) => warning.id === "chat-only");
   const topics = extractTopics(sessionTitle, sessionText, input.template);
   const assignment = hasSubstantiveSessionText ? extractAssignment(sessionText) : "Confirm the student follow-up task before publishing.";
-  const dueDate = nextFriday();
+  const dueDate = nextFriday(now);
   const lines = sessionText.split(/\n+/).map((line) => line.trim()).filter(Boolean);
   const resources = parseResources(input.resources, sessionText, topics[0] ?? input.template);
   const recap = hasSubstantiveSessionText
     ? extractRecapSummary(sessionText, input.template, topics, assignment, resources.length)
     : `This ${input.template.toLowerCase()} draft was created from a recorded session without enough transcript text yet. Add the main takeaways, assignments, and any student-specific context before publishing.`;
   const essentialQuestions = generateEssentialQuestions(sessionText, topics, dueDate);
-  const speakerLines = extractTranscriptSpeakers(sessionText);
 
   const attendance = roster.reduce<Record<string, "present" | "absent" | "late">>((acc, student) => {
     const first = student.name.split(" ")[0].toLowerCase();
@@ -1500,9 +1662,9 @@ export function createGeneratedSession(input: ImportDraftInput): Session {
     const first = student.name.split(" ")[0];
     const lower = sessionText.toLowerCase();
     const parsedSpoken = speakerLines
-      .filter((line) => speakerMatchesStudent(line.speaker, student))
+      .filter((line) => resolveSpeaker(line.speaker).studentId === student.id)
       .map((line) => line.line);
-    const spoken = unique(parsedSpoken.length ? parsedSpoken : lineForStudent(lines, student)).filter(
+    const spoken = unique(parsedSpoken.length ? parsedSpoken : lineForStudent(lines, student, roster, resolveSpeaker)).filter(
       (line) => !shouldIgnoreParticipationLine(line),
     );
     const events: ParticipationEvent[] = spoken.slice(0, 2).map((line, index) => {
@@ -1638,7 +1800,7 @@ export function createGeneratedSession(input: ImportDraftInput): Session {
     id: `session-generated-${suffix}`,
     title: sessionTitle,
     type: input.template,
-    date: toDateInput(new Date()),
+    date: toDateInput(now),
     status: "draft",
     students: roster,
     transcript: input.transcript,
@@ -1646,7 +1808,7 @@ export function createGeneratedSession(input: ImportDraftInput): Session {
     capture: {
       mode: input.captureMode ?? "transcript",
       sourceLabel: input.captureSourceLabel ?? "Transcript import",
-      capturedAt: new Date().toISOString(),
+      capturedAt: now.toISOString(),
       durationSeconds: input.captureDurationSeconds,
       transcriptSource: input.transcriptSource ?? (input.transcript.trim() ? "paste" : "audio_recording"),
     },

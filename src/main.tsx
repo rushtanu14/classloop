@@ -31,9 +31,33 @@ function filterPublicAnalyticsEvent(event: BeforeSendEvent): BeforeSendEvent | n
   };
 }
 
+// A render error would otherwise unmount everything and leave a blank window.
+class AppErrorBoundary extends React.Component<{ children: React.ReactNode }, { failed: boolean }> {
+  state = { failed: false };
+
+  static getDerivedStateFromError() {
+    return { failed: true };
+  }
+
+  render() {
+    if (!this.state.failed) return this.props.children;
+    return (
+      <main className="page-stack" role="alert" style={{ padding: 24 }}>
+        <h1>ClassLoop hit a problem showing this page</h1>
+        <p>Your saved work is still on this device. Reload ClassLoop to continue.</p>
+        <button className="primary-button" type="button" onClick={() => window.location.reload()}>
+          Reload ClassLoop
+        </button>
+      </main>
+    );
+  }
+}
+
 ReactDOM.createRoot(document.getElementById("root")!).render(
   <React.StrictMode>
-    <App />
+    <AppErrorBoundary>
+      <App />
+    </AppErrorBoundary>
     {shouldEnableWebAnalytics() && <Analytics beforeSend={filterPublicAnalyticsEvent} />}
   </React.StrictMode>,
 );

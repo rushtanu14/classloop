@@ -1099,6 +1099,12 @@ const desktopWriteFailureNotice: WorkspaceNotice = {
   message: "Your current workspace is still open in memory. Restore or export important work before closing ClassLoop.",
 };
 
+const staleTabNotice: WorkspaceNotice = {
+  severity: "error",
+  title: "ClassLoop was changed in another tab",
+  message: "This tab stopped saving so it cannot overwrite that work. Reload this tab to keep working with the latest data.",
+};
+
 function workspaceBootSteps(phase: BootPhase, notice: WorkspaceNotice | null): BootStep[] {
   const localStatus: BootStepStatus =
     phase === "local" ? "active" : phase === "ready" ? (notice ? "warning" : "complete") : "pending";
@@ -1669,7 +1675,10 @@ function studentSessionsFor(sessions: Session[], email: string) {
 }
 
 function formatDate(date: string) {
+  if (!date) return "No date";
   const localDate = /^\d{4}-\d{2}-\d{2}$/.test(date) ? new Date(`${date}T12:00:00`) : new Date(date);
+  // Cleared date inputs and free-text dates ("Date: Friday") must not throw and blank the app.
+  if (Number.isNaN(localDate.getTime())) return date;
   return new Intl.DateTimeFormat("en", { month: "short", day: "numeric", year: "numeric" }).format(localDate);
 }
 
@@ -1719,7 +1728,8 @@ function uniqueText(items: string[]) {
 
 function makeRosterStudent(name: string, email = "", index = 0, aliases: string[] = []): Student {
   const cleanName = name.trim() || `Student ${index + 1}`;
-  const id = `${slugify(cleanName, `student-${index + 1}`)}-${Date.now().toString(36)}`;
+  // Random suffix: rows created in the same millisecond (one CSV import) must not share an id.
+  const id = `${slugify(cleanName, `student-${index + 1}`)}-${Date.now().toString(36)}-${Math.random().toString(36).slice(2, 8)}`;
   return {
     id,
     name: cleanName,
@@ -1752,11 +1762,10 @@ function blankFollowUpForStudent(student: Student, session: Session): StudentFol
 }
 
 function syncSessionRoster(session: Session, students: Student[]): Session {
+  // Runs on every keystroke: keep names as typed and never drop a row mid-edit (only Remove deletes).
   const normalizedStudents = students
-    .filter((student) => student.name.trim() || student.email.trim())
     .map((student, index) => ({
       ...student,
-      name: student.name.trim() || `Student ${index + 1}`,
       email: normalizeEmail(student.email),
       avatarColor: student.avatarColor || rosterAvatarColors[index % rosterAvatarColors.length],
       aliases: uniqueText(student.aliases ?? []),
@@ -2278,6 +2287,9 @@ function parseCsvRows(text: string) {
   let current = "";
   let row: string[] = [];
   let inQuotes = false;
+  // Excel in comma-decimal locales exports ";" (or tab) separated files.
+  const firstLine = text.split(/\r?\n/, 1)[0];
+  const delimiter = firstLine.includes(",") ? "," : firstLine.includes(";") ? ";" : firstLine.includes("\t") ? "\t" : ",";
 
   for (let index = 0; index < text.length; index += 1) {
     const char = text[index];
@@ -2287,7 +2299,7 @@ function parseCsvRows(text: string) {
       index += 1;
     } else if (char === '"') {
       inQuotes = !inQuotes;
-    } else if (char === "," && !inQuotes) {
+    } else if (char === delimiter && !inQuotes) {
       row.push(current.trim());
       current = "";
     } else if ((char === "\n" || char === "\r") && !inQuotes) {
@@ -2307,30 +2319,77 @@ function parseCsvRows(text: string) {
 }
 
 function rosterStudentsFromCsv(text: string) {
-  const rows = parseCsvRows(text);
-  if (!rows.length) return [];
+  // Undo the export's formula guard ('=..., '+..., '-..., '@...) so exported rosters round-trip.
+  const rows = parseCsvRows(text).map((row) => row.map((cell) => (/^'[=+\-@]/.test(cell) ? cell.slice(1) : cell)));
+  if (!rows.length) return { students: [], skipped: 0 };
   const header = rows[0].map((cell) => cell.toLowerCase().replace(/\s+/g, ""));
-  const hasHeader = header.some((cell) => ["firstname", "lastname", "name", "studentname", "email", "emailaddress"].includes(cell));
+  const nameHeaders = ["name", "studentname", "student", "fullname", "displayname"];
+  const hasHeader = header.some((cell) =>
+    [...nameHeaders, "firstname", "first", "lastname", "last", "email", "emailaddress"].includes(cell),
+  );
   const dataRows = hasHeader ? rows.slice(1) : rows;
-  const nameIndex = header.findIndex((cell) => cell === "name" || cell === "studentname" || cell === "student");
-  const firstIndex = header.findIndex((cell) => cell === "firstname" || cell === "first");
-  const lastIndex = header.findIndex((cell) => cell === "lastname" || cell === "last");
-  const emailIndex = header.findIndex((cell) => cell === "email" || cell === "emailaddress");
-  const aliasesIndex = header.findIndex((cell) => cell === "aliases" || cell === "zoomnames" || cell === "nickname");
+  const nameIndex = hasHeader ? header.findIndex((cell) => nameHeaders.includes(cell)) : -1;
+  const firstIndex = hasHeader ? header.findIndex((cell) => cell === "firstname" || cell === "first") : -1;
+  const lastIndex = hasHeader ? header.findIndex((cell) => cell === "lastname" || cell === "last") : -1;
+  const emailIndex = hasHeader ? header.findIndex((cell) => cell === "email" || cell === "emailaddress") : -1;
+  const aliasesIndex = hasHeader ? header.findIndex((cell) => cell === "aliases" || cell === "zoomnames" || cell === "nickname") : -1;
 
-  return dataRows
+  const students = dataRows
     .map((row, index) => {
       const email = normalizeEmail(emailIndex >= 0 ? row[emailIndex] ?? "" : row.find((cell) => /@/.test(cell)) ?? "");
       const name =
         nameIndex >= 0
           ? row[nameIndex] ?? ""
-          : [firstIndex >= 0 ? row[firstIndex] : row[0], lastIndex >= 0 ? row[lastIndex] : row[1]]
-              .filter(Boolean)
-              .join(" ");
+          : firstIndex >= 0 || lastIndex >= 0
+            ? [row[firstIndex], row[lastIndex]].filter(Boolean).join(" ")
+            : // No name column: the first two non-email cells, so "Maya Chen,maya@x.org" never folds the email into the name.
+              row
+                .filter((cell, cellIndex) => cell && cellIndex !== emailIndex && cellIndex !== aliasesIndex && !cell.includes("@"))
+                .slice(0, 2)
+                .join(" ");
       const aliases = aliasesIndex >= 0 ? (row[aliasesIndex] ?? "").split(/[;,]/).map((item) => item.trim()).filter(Boolean) : [];
       return makeRosterStudent(name, email, index, aliases);
     })
     .filter((student) => student.name.trim() && student.email.includes("@"));
+  return { students, skipped: dataRows.length - students.length };
+}
+
+// Re-importing a roster keeps existing students (id, color, account link) so participation,
+// attendance and follow-ups keyed by id survive. Match by email first, then by name.
+function mergeImportedRoster(current: Student[], imported: Student[]) {
+  const unmatched = new Set(current);
+  const take = (matches: (student: Student) => boolean) => {
+    const found = [...unmatched].find(matches);
+    if (found) unmatched.delete(found);
+    return found;
+  };
+  const byEmail = imported.map((row) => take((student) => normalizeEmail(student.email) === row.email));
+  const students = imported.map((row, index) => {
+    const existing = byEmail[index] ?? take((student) => student.name.trim().toLowerCase() === row.name.toLowerCase());
+    return existing
+      ? {
+          ...existing,
+          email: row.email,
+          aliases: uniqueText([...(existing.aliases ?? []), ...(row.aliases ?? [])]),
+          // Same rule as the email input: a new email drops the old account link, so the old account loses access.
+          ...(existing.linkedAccountEmail && normalizeEmail(existing.linkedAccountEmail) !== row.email
+            ? { linkedAccountEmail: "" }
+            : {}),
+        }
+      : row;
+  });
+  return { students, removed: unmatched.size };
+}
+
+function csvImportMessage(fileName: string, imported: number, skipped: number, removed: number) {
+  const plural = (count: number, noun: string) => `${count} ${noun}${count === 1 ? "" : "s"}`;
+  return [
+    `Imported ${plural(imported, "student")} from ${fileName}.`,
+    skipped ? `Skipped ${plural(skipped, "row")} without a name and email.` : "",
+    removed ? `Removed ${plural(removed, "student")} not in the file.` : "",
+  ]
+    .filter(Boolean)
+    .join(" ");
 }
 
 function rosterToCsv(students: Student[]) {
@@ -2424,6 +2483,11 @@ function setStudentSubmission(
   };
 }
 
+// Latest check-in or review time in ms; 0 for a submission with neither.
+function submissionActivityAt(submission?: StudentSubmission) {
+  return Math.max(0, ...[submission?.submittedAt, submission?.reviewedAt].map((value) => Date.parse(value ?? "") || 0));
+}
+
 function makePublishAudit(session: Session): PublishAuditEntry[] {
   const createdAt = new Date().toISOString();
   const entries: PublishAuditEntry[] = [
@@ -2506,6 +2570,8 @@ function App() {
   const [templateLinks, setTemplateLinks] = useState<TemplateLinkManifest>({});
   const [celebrationMoment, setCelebrationMoment] = useState<CelebrationMoment | null>(null);
   const demoSessionRef = useRef(false);
+  const preDemoPrivacyRef = useRef<PrivacySettings>(defaultPrivacySettings);
+  const staleTabRef = useRef(false);
   const localAuthSecretRef = useRef<LocalAuthSecret | null>(null);
   const lastSharedJsonRef = useRef(
     sharedStateJson(persistableSharedState({
@@ -2545,7 +2611,10 @@ function App() {
     (
       state: Parameters<typeof persistableSharedState>[0],
       storageTarget: LocalStateReadResult["storage"] = localStorageTarget,
-    ) => {
+    ): Promise<void> => {
+      // Demo sessions never touch the real stored workspace, and a tab another tab has saved over
+      // must not write its older snapshot back.
+      if (publicDemoOnly || demoSessionRef.current || staleTabRef.current) return Promise.resolve();
       const persistableState = persistableSharedState(state);
       const nextJson = sharedStateJson(persistableState);
       if (nextJson === pendingSharedJsonRef.current) return localWriteQueueRef.current;
@@ -2578,8 +2647,18 @@ function App() {
       localWriteQueueRef.current = writeAttempt.catch(() => undefined);
       return writeAttempt;
     },
-    [localStorageTarget],
+    [localStorageTarget, publicDemoOnly],
   );
+
+  useEffect(() => {
+    const onStorage = (event: StorageEvent) => {
+      if (event.key !== null && !event.key.startsWith("classloop:secure:")) return;
+      staleTabRef.current = true;
+      setWorkspaceNotice(staleTabNotice);
+    };
+    window.addEventListener("storage", onStorage);
+    return () => window.removeEventListener("storage", onStorage);
+  }, []);
 
   useEffect(() => {
     const key = themePresets[theme.key] ? theme.key : defaultTheme.key;
@@ -2645,6 +2724,7 @@ function App() {
       .then((localResult) => {
         if (!active) return;
         const localState = localResult.state;
+        staleTabRef.current = false;
         setLocalStorageTarget(localResult.storage);
         setAccounts(localState.accounts);
         setSessions(localState.sessions);
@@ -3024,6 +3104,12 @@ function App() {
     });
   };
 
+  // There is one draft slot and unpublished drafts live only there, so replacing one loses its review edits.
+  const confirmReplaceDraft = (nextSessionId?: string) =>
+    visibleDraft?.status !== "draft" ||
+    visibleDraft.id === nextSessionId ||
+    window.confirm(`Replace the unpublished draft "${visibleDraft.title}"? Its review edits will be lost.`);
+
   const updateSessionById = (sessionId: string, updater: (session: Session) => Session) => {
     if (!auth || auth.role !== "teacher") return;
     const ownerEmail = normalizeEmail(auth.email);
@@ -3230,9 +3316,10 @@ function App() {
     setRosterTemplates((current) => current.filter((template) => normalizeEmail(template.ownerEmail) !== normalizeEmail(demoTeacherEmail)));
     setRosterPromptSession(null);
     setDemoLoaded(false);
+    // Privacy settings are device-wide: a demo user's changes must not reach real accounts.
+    setPrivacySettings(preDemoPrivacyRef.current);
     if (publicDemoOnly) {
       setAccounts(demoAccounts);
-      setPrivacySettings(defaultPrivacySettings);
       setAuditLog([]);
       setBillingProfile(defaultBillingProfile);
     }
@@ -3263,18 +3350,20 @@ function App() {
       navigate("review", { session: source.id });
       return;
     }
+    const savedSubmissions = sessions.find((session) => session.id === source.id)?.submissions ?? [];
     const published = {
       ...source,
       ownerEmail: auth.email,
       status: "published" as const,
-      submissions:
-        source.submissions ??
-        source.students.map((student) => ({
-          studentId: student.id,
-          sessionId: source.id,
-          status: "todo" as const,
-          note: "",
-        })),
+      // Task inputs allow a blank row mid-edit; students should never get an empty bullet.
+      followUps: source.followUps.map((followUp) => ({ ...followUp, tasks: followUp.tasks.filter((task) => task.trim()) })),
+      submissions: source.students.map((student) => {
+        const saved = savedSubmissions.find((submission) => submission.studentId === student.id);
+        const drafted = source.submissions?.find((submission) => submission.studentId === student.id);
+        // Newer record wins: a check-in on the live copy (stale draft) or a "Mark reviewed" made in Publish preview.
+        const newer = saved && submissionActivityAt(saved) > submissionActivityAt(drafted) ? saved : drafted ?? saved;
+        return newer ?? { studentId: student.id, sessionId: source.id, status: "todo" as const, note: "" };
+      }),
       publishAudit: makePublishAudit(source),
     };
     updateSession(published);
@@ -3293,25 +3382,24 @@ function App() {
   const markFollowUpComplete = (sessionId: string, studentId: string, note = "", attachmentUrl = "") => {
     if (!auth || auth.role === "individual") return;
     const ownerEmail = normalizeEmail(auth.email);
-    setSessions((current) =>
-      current.map((session) =>
-        session.id === sessionId &&
-        (auth.role === "teacher"
-          ? sessionOwnerEmail(session) === ownerEmail
-          : session.students.some(
-              (student) =>
-                student.id === studentId &&
-                studentMatchesEmail(student, ownerEmail),
-            ))
-          ? {
-              ...setStudentSubmission(session, studentId, "submitted", note || "Marked complete from the student portal.", attachmentUrl),
-              actionItems: session.actionItems.map((item) =>
-                item.ownerId === studentId ? { ...item, status: "submitted" } : item,
-              ),
-            }
-          : session,
+    const canMark = (session: Session) =>
+      session.id === sessionId &&
+      (auth.role === "teacher"
+        ? sessionOwnerEmail(session) === ownerEmail
+        : session.students.some(
+            (student) =>
+              student.id === studentId &&
+              studentMatchesEmail(student, ownerEmail),
+          ));
+    const mark = (session: Session): Session => ({
+      ...setStudentSubmission(session, studentId, "submitted", note || "Marked complete from the student portal.", attachmentUrl),
+      actionItems: session.actionItems.map((item) =>
+        item.ownerId === studentId ? { ...item, status: "submitted" } : item,
       ),
-    );
+    });
+    setSessions((current) => current.map((session) => (canMark(session) ? mark(session) : session)));
+    // The lingering draft copy must carry the check-in too, or republishing it reverts the student's work.
+    setDraft((current) => (current && canMark(current) ? mark(current) : current));
   };
 
   const submitProductFeedback: ProductFeedbackSubmitter = async (session, student, rating, note) => {
@@ -3420,7 +3508,10 @@ function App() {
         return { ok: false, message: "The web demo uses the sample accounts only. Download the app to create your own account." };
       }
 
-      if (account.demo) demoSessionRef.current = true;
+      if (account.demo) {
+        demoSessionRef.current = true;
+        preDemoPrivacyRef.current = privacySettings;
+      }
       const demoSession = account.demo ? ensureDemoSession() : undefined;
       const cloudPreparation = password
         ? await prepareCloudAccountForLocalLogin(account, password, "classloop_local_signin")
@@ -4057,6 +4148,7 @@ function App() {
           <ImportSession
             ownerEmail={auth.email}
             setDraft={setDraft}
+            confirmReplaceDraft={confirmReplaceDraft}
             onDraftCreated={(session) => {
               setPendingIntegrationImport(null);
               setIntegrationImportForm(emptyIntegrationImportForm);
@@ -4112,6 +4204,7 @@ function App() {
             sessions={teacherSessions}
             fallback={latestPublished}
             editSession={(session) => {
+              if (!confirmReplaceDraft(session.id)) return;
               setDraft({ ...session, ownerEmail: auth.email, status: "draft" });
               navigate("review");
             }}
@@ -9516,6 +9609,7 @@ function SupportSnapshotChart({ session }: { session?: Session }) {
 function ImportSession({
   ownerEmail,
   setDraft,
+  confirmReplaceDraft,
   onDraftCreated,
   onUseDemo,
   recordingConsentRequired,
@@ -9535,6 +9629,7 @@ function ImportSession({
 }: {
   ownerEmail: string;
   setDraft: (session: Session) => void;
+  confirmReplaceDraft: () => boolean;
   onDraftCreated: (session: Session) => void;
   onUseDemo: () => void;
   recordingConsentRequired: boolean;
@@ -10070,6 +10165,7 @@ function ImportSession({
       );
       return;
     }
+    if (!confirmReplaceDraft()) return;
     setPlanMessage("");
     const detailNotes = activeTemplateFields
       .map((field) => {
@@ -11023,7 +11119,7 @@ function ReviewDraft({
             </label>
             <div className="question-list">
               {draft.essentialQuestions.map((question, index) => (
-                <label key={question} className="field compact">
+                <label key={index} className="field compact">
                   <span>Essential question {index + 1}</span>
                   <input
                     value={question}
@@ -11192,6 +11288,35 @@ function ReviewDraft({
   );
 }
 
+// Keeps the typed text so commas and spaces survive while the parsed list is committed on every change.
+function AliasesInput({
+  aliases,
+  onChange,
+  placeholder,
+}: {
+  aliases: string[];
+  onChange: (aliases: string[]) => void;
+  placeholder: string;
+}) {
+  const [text, setText] = useState(aliases.join(", "));
+  const parse = (value: string) => uniqueText(value.split(","));
+  const committed = aliases.join(", ");
+  useEffect(() => {
+    // Resync only on outside changes (CSV import, speaker link), never mid-typing.
+    setText((current) => (parse(current).join(", ") === committed ? current : committed));
+  }, [committed]);
+  return (
+    <input
+      value={text}
+      onChange={(event) => {
+        setText(event.target.value);
+        onChange(parse(event.target.value));
+      }}
+      placeholder={placeholder}
+    />
+  );
+}
+
 function RosterManager({
   students,
   attendance,
@@ -11248,13 +11373,14 @@ function RosterManager({
     if (!file) return;
     setCsvMessage("");
     try {
-      const importedStudents = rosterStudentsFromCsv(await file.text());
+      const { students: importedStudents, skipped } = rosterStudentsFromCsv(await file.text());
       if (!importedStudents.length) {
         setCsvMessage("No students with valid names and email addresses were found in that CSV.");
         return;
       }
-      onStudentsChange(importedStudents);
-      setCsvMessage(`Imported ${importedStudents.length} student${importedStudents.length === 1 ? "" : "s"} from ${file.name}.`);
+      const merged = mergeImportedRoster(students, importedStudents);
+      onStudentsChange(merged.students);
+      setCsvMessage(csvImportMessage(file.name, merged.students.length, skipped, merged.removed));
     } catch {
       setCsvMessage(`ClassLoop could not read ${file.name}. Export it as a CSV and try again.`);
     } finally {
@@ -11312,7 +11438,14 @@ function RosterManager({
             <Avatar student={student} />
             <label className="field compact roster-name-field">
               <span>Name</span>
-              <input value={student.name} onChange={(event) => updateStudent(student.id, { name: event.target.value })} />
+              <input
+                value={student.name}
+                onChange={(event) => updateStudent(student.id, { name: event.target.value })}
+                onBlur={(event) => {
+                  const name = event.target.value.trim() || `Student ${index + 1}`;
+                  if (name !== student.name) updateStudent(student.id, { name });
+                }}
+              />
             </label>
             <label className="field compact roster-email-field">
               <span>Email</span>
@@ -11346,16 +11479,9 @@ function RosterManager({
             )}
             <label className="field compact roster-aliases-field">
               <span>Zoom names</span>
-              <input
-                value={(student.aliases ?? []).join(", ")}
-                onChange={(event) =>
-                  updateStudent(student.id, {
-                    aliases: event.target.value
-                      .split(",")
-                      .map((item) => item.trim())
-                      .filter(Boolean),
-                  })
-                }
+              <AliasesInput
+                aliases={student.aliases ?? []}
+                onChange={(aliases) => updateStudent(student.id, { aliases })}
                 placeholder={index === 0 ? "Maya C, Maya iPad" : "Optional aliases"}
               />
             </label>
@@ -11694,13 +11820,14 @@ function RosterTemplatesPage({
     if (!file || !activeTemplate) return;
     setCsvMessage("");
     try {
-      const students = rosterStudentsFromCsv(await file.text());
-      if (!students.length) {
+      const { students: importedStudents, skipped } = rosterStudentsFromCsv(await file.text());
+      if (!importedStudents.length) {
         setCsvMessage("No students with valid names and email addresses were found in that CSV.");
         return;
       }
-      onUpdate(activeTemplate.id, { students });
-      setCsvMessage(`Imported ${students.length} student${students.length === 1 ? "" : "s"} from ${file.name}.`);
+      const merged = mergeImportedRoster(activeTemplate.students, importedStudents);
+      onUpdate(activeTemplate.id, { students: merged.students });
+      setCsvMessage(csvImportMessage(file.name, merged.students.length, skipped, merged.removed));
     } catch {
       setCsvMessage(`ClassLoop could not read ${file.name}. Export it as a CSV and try again.`);
     } finally {
@@ -12549,8 +12676,8 @@ function PublishPreview({
             <strong>Personal next steps</strong>
             {followUp?.reminder && <p>{followUp.reminder}</p>}
             <ul>
-              {(followUp?.tasks ?? []).map((task) => (
-                <li key={task}>{task}</li>
+              {(followUp?.tasks ?? []).map((task, index) => (
+                <li key={index}>{task}</li>
               ))}
             </ul>
           </div>
@@ -13394,7 +13521,7 @@ function StudentVisibleEditor({
   const updateTask = (index: number, value: string) => {
     const tasks = [...followUp.tasks];
     tasks[index] = value;
-    updateFollowUp({ tasks: tasks.filter((task) => task.trim()) });
+    updateFollowUp({ tasks });
   };
   const addTask = () => updateFollowUp({ tasks: [...followUp.tasks, "New follow-up task"] });
   const removeTask = (index: number) => updateFollowUp({ tasks: followUp.tasks.filter((_, taskIndex) => taskIndex !== index) });
@@ -13498,7 +13625,7 @@ function StudentVisibleEditor({
             </button>
           </div>
           {followUp.tasks.map((task, index) => (
-            <div key={`${task}-${index}`} className="editable-line">
+            <div key={index} className="editable-line">
               <input
                 aria-label={`Task ${index + 1} for ${student.name}`}
                 value={task}

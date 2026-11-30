@@ -152,6 +152,27 @@ Danny Reyes,dreyes@cs4all.nyc,Danny R
 Malformed row with no email
 Jalen Thompson,jthompson@cs4all.nyc,Jalen T; JT Laptop`,
   },
+  {
+    name: "email-first rows",
+    roster: `Email, Name
+acarter@cs4all.nyc, Aaliyah Carter
+dreyes@cs4all.nyc, Danny Reyes
+jthompson@cs4all.nyc, Jalen Thompson`,
+  },
+  {
+    name: "email-first split name columns",
+    roster: `Email,First Name,Last Name
+acarter@cs4all.nyc,Aaliyah,Carter
+dreyes@cs4all.nyc,Danny,Reyes
+jthompson@cs4all.nyc,Jalen,Thompson`,
+  },
+  {
+    name: "last-name-first export",
+    roster: `Last Name,First Name,Email
+Carter,Aaliyah,acarter@cs4all.nyc
+Reyes,Danny,dreyes@cs4all.nyc
+Thompson,Jalen,jthompson@cs4all.nyc`,
+  },
 ];
 
 const speakerFormatTranscript = `Mr. Agrawal: Teacher instructions should not become a student.
@@ -1160,3 +1181,258 @@ assert(
   onlineMeetingCaptureSession.recap.length > 0 && onlineMeetingCaptureSession.actionItems.length > 0,
   "online meeting audio fallback should produce a teacher-reviewable draft instead of crashing",
 );
+
+assert(
+  !(session.importWarnings ?? []).some((warning) => warning.id === "roster-rows-skipped"),
+  "roster title and teacher lines should not be reported as skipped student rows",
+);
+assertEqual(
+  scratchStressSession.importWarnings?.find((warning) => warning.id === "roster-rows-skipped")?.source,
+  "2 roster rows skipped",
+  "the blank-name row and the row without an email should be reported as skipped",
+);
+
+const unicodeNameSession = createGeneratedSession({
+  title: "Unicode and keyword-like student names",
+  template: "General classroom",
+  transcript: `Maria Lopez: Is the lab report due Friday?
+Sofía Martínez Rodríguez: I think the control group needs more trials.
+李明: I can explain the second graph because the slope changes.
+Summer Johnson: I measured the dependent variable each minute.
+16:10:08 From Ai Tanaka To Everyone:
+The variable we changed was temperature, so it is independent.
+16:10:30 From Sun Li To Everyone:
+Should we graph the averages?`,
+  notes: "",
+  roster: `María López, maria@classloop.test
+Sofía Martínez Rodríguez, sofia.mr@classloop.test
+李明, liming@classloop.test
+Ai Tanaka, ai@classloop.test
+Sun Li, sunli@classloop.test
+Summer Johnson, summer@classloop.test`,
+  resources: "",
+});
+["María López", "Sofía Martínez Rodríguez", "李明", "Ai Tanaka", "Sun Li", "Summer Johnson"].forEach((name) => {
+  const student = unicodeNameSession.students.find((candidate) => candidate.name === name);
+  assert(Boolean(student), `${name} should be kept on the roster`);
+  assert(
+    unicodeNameSession.participationEvents.some((event) => event.studentId === student?.id),
+    `${name} should be credited for their transcript line`,
+  );
+});
+assertEqual(unicodeNameSession.students.length, 6, "accented, CJK and keyword-like names should all parse");
+assertEqual(unicodeNameSession.unmatchedParticipants?.length ?? 0, 0, "accent-folded speakers should match the roster");
+const aiBotSession = createGeneratedSession({
+  title: "AI notetaker labels",
+  template: "General classroom",
+  transcript: `Zoom AI Companion: Meeting summary is ready.
+Otter.ai: Recording started.
+Maya Chen: I can explain the first step.`,
+  notes: "",
+  roster: "Maya Chen, maya@classloop.test",
+  resources: "",
+});
+assertEqual(aiBotSession.unmatchedParticipants?.length ?? 0, 0, "AI assistant labels should still be filtered as bots");
+
+const reversedNameSession = createGeneratedSession({
+  title: "Headerless last-name-first cells",
+  template: "General classroom",
+  transcript: `Maya Chen: Is the essay due Friday?
+Jordan Lee: I think the thesis needs more evidence.`,
+  notes: "",
+  roster: `"Chen, Maya",maya@classloop.test
+"Lee, Jordan",jordan@classloop.test`,
+  resources: "",
+});
+assertEqual(reversedNameSession.unmatchedParticipants?.length ?? 0, 0, "a reversed two-word roster name should still match the speaker");
+assertEqual(reversedNameSession.participationEvents.length, 2, "both reversed-name students should be credited");
+
+const mixedRosterSession = createGeneratedSession({
+  title: "Mixed roster with name-only rows",
+  template: "General classroom",
+  transcript: "Jordan Lee: I can explain why the graph is linear.",
+  notes: "",
+  roster: `Maya Chen, maya@classloop.test
+Jordan Lee
+Priya Shah, priya@classloop.test
+Sam Park
+Malformed row with no email`,
+  resources: "",
+});
+const mixedJordan = mixedRosterSession.students.find((student) => student.name === "Jordan Lee");
+assertEqual(mixedRosterSession.students.length, 4, "name-only rows should be kept next to rows with emails");
+assertEqual(mixedJordan?.email, "", "a name-only row should keep a blank email");
+assert(
+  mixedRosterSession.students.some((student) => student.name === "Sam Park" && student.email === ""),
+  "two name-only rows must not be merged as one blank email",
+);
+assert(
+  mixedRosterSession.participationEvents.some((event) => event.studentId === mixedJordan?.id),
+  "a name-only roster student should still be credited",
+);
+assertEqual(
+  mixedRosterSession.importWarnings?.find((warning) => warning.id === "roster-rows-skipped")?.source,
+  "1 roster row skipped",
+  "a roster row that produced no student should be reported",
+);
+
+const sharedFirstNameSession = createGeneratedSession({
+  title: "Two students share a first name",
+  template: "Math review",
+  transcript: `Maya: I keep cross-multiplying wrong on problem 4.
+Jalen T: Is the worksheet due Friday?`,
+  notes: "",
+  roster: `Maya Chen, maya.chen@classloop.test
+Maya Patel, maya.patel@classloop.test
+Jalen Thompson, jalen@classloop.test`,
+  resources: "",
+});
+const mayaIds = sharedFirstNameSession.students.filter((student) => student.name.startsWith("Maya")).map((student) => student.id);
+assert(
+  !sharedFirstNameSession.participationEvents.some((event) => mayaIds.includes(event.studentId)),
+  "a shared first name should not be credited to either student",
+);
+assert(
+  !sharedFirstNameSession.followUps.some((followUp) => followUp.tasks.some((task) => /cross-multiplying/i.test(task))),
+  "neither Maya should get a follow-up task about a line she may not have said",
+);
+assertEqual(sharedFirstNameSession.unmatchedParticipants?.length ?? 0, 1, "the ambiguous label should wait for teacher linking");
+assertEqual(sharedFirstNameSession.unmatchedParticipants?.[0]?.name, "Maya", "the ambiguous label should be listed");
+assertEqual(sharedFirstNameSession.unmatchedParticipants?.[0]?.suggestedStudentId, undefined, "an ambiguous label gets no suggestion");
+assert(
+  sharedFirstNameSession.importWarnings?.some((warning) => warning.id === "ambiguous-speaker-labels") ?? false,
+  "ambiguous speaker labels should be reported",
+);
+assert(
+  sharedFirstNameSession.participationEvents.some(
+    (event) => event.studentId === sharedFirstNameSession.students.find((student) => student.name === "Jalen Thompson")?.id,
+  ),
+  "a unique first name plus initial should still match",
+);
+
+const aliasBreaksTieSession = createGeneratedSession({
+  title: "Alias wins over a shared first name",
+  template: "Math review",
+  transcript: "Maya: I keep cross-multiplying wrong on problem 4.",
+  notes: "",
+  roster: `Maya Chen, maya.chen@classloop.test, Maya
+Maya Patel, maya.patel@classloop.test`,
+  resources: "",
+});
+assertEqual(aliasBreaksTieSession.unmatchedParticipants?.length ?? 0, 0, "an exact alias should resolve a shared first name");
+assert(
+  aliasBreaksTieSession.participationEvents.every(
+    (event) => event.studentId === aliasBreaksTieSession.students.find((student) => student.name === "Maya Chen")?.id,
+  ) && aliasBreaksTieSession.participationEvents.length > 0,
+  "only the student whose alias matches should be credited",
+);
+
+const suggestionSession = createGeneratedSession({
+  title: "Unmatched speaker suggestions",
+  template: "General classroom",
+  transcript: `Unknown Guest: I am observing from the district team.
+Maya iPad: I can summarize the activity.`,
+  notes: "",
+  roster: `Uma Patel, uma@classloop.test
+Maya Chen, maya@classloop.test`,
+  resources: "",
+});
+const suggestionFor = (name: string) =>
+  suggestionSession.unmatchedParticipants?.find((participant) => participant.name === name)?.suggestedStudentId;
+assertEqual(suggestionFor("Unknown Guest"), undefined, "a shared first letter alone should not suggest a student");
+assertEqual(
+  suggestionFor("Maya iPad"),
+  suggestionSession.students.find((student) => student.name === "Maya Chen")?.id,
+  "a matching first name should still be suggested",
+);
+
+const privateMessageSession = createGeneratedSession({
+  title: "Biology: diffusion check-in",
+  template: "General classroom",
+  transcript: `16:10:08 From Maya Chen To Everyone:
+I think diffusion is faster when the water is warmer.
+16:11:00 From Priya Shah To Ms. Rivera:
+Can I turn in the homework late? My mom is in the hospital this week.
+Here is the doctor note https://example.org/private-doctor-note
+16:12:00 From Jordan Lee To Everyone:
+Osmosis moves water across the membrane.`,
+  notes: "",
+  roster: `Maya Chen, maya@classloop.test
+Jordan Lee, jordan@classloop.test
+Priya Shah, priya@classloop.test`,
+  resources: "",
+});
+const privateMessageQuality = evaluateParserOutput(privateMessageSession, {
+  forbiddenOutputPhrases: ["hospital", "turn in the homework late", "doctor note", "private-doctor-note"],
+});
+assert(privateMessageQuality.passed, `a multi-line Zoom DM should not leak: ${privateMessageQuality.failures.join("; ")}`);
+assert(
+  privateMessageSession.importWarnings?.some((warning) => warning.id === "private-chat-artifacts") ?? false,
+  "the ignored DM should still be reported",
+);
+assert(
+  privateMessageSession.participationEvents.some((event) => /osmosis moves water/i.test(event.text)),
+  "the public chat message after the DM should still count",
+);
+
+const mathRecapSession = createGeneratedSession({
+  title: "Algebra 2: Quadratic functions",
+  template: "Math review",
+  transcript: `Ms. Ortiz: Today we graphed each quadratic function and found the vertex.
+Maya Chen: Is the vertex always the minimum?
+Ms. Ortiz: Only when the parabola opens upward. Poll launched: which graph opens downward?
+Ms. Ortiz: Homework for Friday: finish problems 1-10 on the quadratic function worksheet.
+Jordan Lee: Here is the practice guide https://example.com/quadratic-practice`,
+  notes: "",
+  roster: `Maya Chen, maya@classloop.test
+Jordan Lee, jordan@classloop.test`,
+  resources: "",
+});
+assert(
+  !/decomposition|Nearpod|Python|video resource/i.test(mathRecapSession.recap),
+  `a math recap should not borrow CS4All demo sentences: ${mathRecapSession.recap}`,
+);
+assert(/Shared 1 resource for extra review/.test(mathRecapSession.recap), "the recap should count resources without calling them videos");
+assert(
+  !mathRecapSession.essentialQuestions.some((question) => /break a complex task|map is just a representation/i.test(question)),
+  "math essential questions should not include the CS4All decomposition or poll questions",
+);
+
+const originalTimeZone = process.env.TZ;
+try {
+  process.env.TZ = "America/Los_Angeles";
+  // Thursday 11:30pm in Los Angeles is already Friday in UTC.
+  const pacificEveningSession = createGeneratedSession({
+    title: "Evening import",
+    template: "General classroom",
+    transcript: "Maya Chen: I can explain the second example.",
+    notes: "",
+    roster: "Maya Chen, maya@classloop.test",
+    resources: "",
+    now: new Date("2026-05-01T06:30:00Z"),
+  });
+  assertEqual(pacificEveningSession.date, "2026-04-30", "the session date should be the teacher's local day");
+  assertEqual(pacificEveningSession.followUps[0]?.dueDate, "2026-05-01", "next Friday should be the local Friday, not Saturday");
+  const pacificMeeting = createPersonalMeetingDraft({
+    ownerEmail: "rushil@classloop.test",
+    title: "",
+    minutes: "Meeting title: Sync\nDate: 2026-05-27\nMinutes:\n- I need to send the notes.",
+  });
+  assertEqual(pacificMeeting.nextMeeting?.date, "2026-06-03", "a date-only meeting date should not shift a day west of UTC");
+
+  process.env.TZ = "Asia/Tokyo";
+  // Tuesday 8am in Tokyo is still Monday in UTC.
+  const tokyoMorningSession = createGeneratedSession({
+    title: "Morning import",
+    template: "General classroom",
+    transcript: "Maya Chen: I can explain the second example.",
+    notes: "",
+    roster: "Maya Chen, maya@classloop.test",
+    resources: "",
+    now: new Date("2026-04-27T23:00:00Z"),
+  });
+  assertEqual(tokyoMorningSession.date, "2026-04-28", "the session date should be the local day east of UTC");
+} finally {
+  if (originalTimeZone === undefined) delete process.env.TZ;
+  else process.env.TZ = originalTimeZone;
+}

@@ -1459,6 +1459,8 @@ function liveCaptureSpeakerLabel(segmentNumber: number) {
 }
 
 function localDayKey(dateInput?: string | Date) {
+  // Session dates are already the teacher's local calendar day; new Date("YYYY-MM-DD") would read them as UTC midnight.
+  if (typeof dateInput === "string" && /^\d{4}-\d{2}-\d{2}$/.test(dateInput)) return dateInput;
   const date = dateInput ? new Date(dateInput) : new Date();
   if (Number.isNaN(date.getTime())) return "";
   const month = `${date.getMonth() + 1}`.padStart(2, "0");
@@ -1737,7 +1739,7 @@ function formatRosterFromStudents(students: Student[]) {
 }
 
 function blankFollowUpForStudent(student: Student, session: Session): StudentFollowUp {
-  const dueDate = session.actionItems[0]?.dueDate ?? new Date().toISOString().slice(0, 10);
+  const dueDate = session.actionItems[0]?.dueDate ?? localDayKey();
   return {
     studentId: student.id,
     reminder: `Review ${session.title} and complete the assigned follow-up.`,
@@ -12011,8 +12013,9 @@ function ParticipantResolutionPanel({
     <Panel title="Resolve transcript speakers" icon={Link2}>
       <div className="participant-stack">
         {participants.map((participant) => {
-          const selectedStudentId =
-            selectedLinks[participant.name] ?? participant.suggestedStudentId ?? students[0]?.id ?? "";
+          // No fallback to the first roster student: one click must never link a stranger's lines to someone.
+          const preferredStudentId = selectedLinks[participant.name] ?? participant.suggestedStudentId ?? "";
+          const selectedStudentId = students.some((student) => student.id === preferredStudentId) ? preferredStudentId : "";
           return (
             <article key={participant.name} className="participant-card">
               <div>
@@ -12031,11 +12034,15 @@ function ParticipantResolutionPanel({
                 </button>
                 <div className="link-student-control">
                   <select
+                    aria-label={`Roster student to link with ${participant.name}`}
                     value={selectedStudentId}
                     onChange={(event) =>
                       setSelectedLinks((current) => ({ ...current, [participant.name]: event.target.value }))
                     }
                   >
+                    <option value="" disabled>
+                      Choose a student
+                    </option>
                     {students.map((student) => (
                       <option key={student.id} value={student.id}>
                         {student.name}

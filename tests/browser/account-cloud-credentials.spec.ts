@@ -177,6 +177,32 @@ test.describe("Cloud-linked account credentials", () => {
     await expect(page.getByText("Today in ClassLoop")).toBeVisible({ timeout: 15_000 });
   });
 
+  test("a linked account whose cloud password differs signs in locally without a second cloud sign-up", async ({ page }) => {
+    const email = `linked-mismatch-${Date.now().toString(36)}@classloop.test`;
+    await page.addInitScript(() => {
+      (window as Window & { __CLASSLOOP_TEST_AUTO_CLOUD__?: boolean }).__CLASSLOOP_TEST_AUTO_CLOUD__ = true;
+    });
+    const calls = await mockCloudPasswords(page, { [email]: "mismatch-cloud-pass" });
+    const signups: unknown[] = [];
+    await page.route("**/auth/v1/signup**", async (route) => {
+      signups.push(route.request().postDataJSON());
+      // An unconfirmed sign-up (no session) is what would mark the login pending.
+      await route.fulfill({
+        status: 200,
+        contentType: "application/json",
+        body: JSON.stringify({ id: "00000000-0000-4000-8000-000000000556", aud: "authenticated", email, identities: [] }),
+      });
+    });
+    await seedTeacher(page, { email, password: "mismatch-local-pass", cloudLinked: true });
+    await signIn(page, email, "mismatch-local-pass");
+
+    await expect(page.getByText("Today in ClassLoop")).toBeVisible({ timeout: 15_000 });
+    await expect(page.locator(".workspace-recovery-notice")).toContainText(/Cloud sync not connected/i);
+    expect(calls.map((call) => call.kind)).toEqual(["token"]);
+    expect(signups).toHaveLength(0);
+    await expect(page.getByText(/Check your email inbox for the ClassLoop confirmation link/i)).toHaveCount(0);
+  });
+
   test("a failed cloud password update leaves the local password unchanged", async ({ page }) => {
     const email = `linked-failure-${Date.now().toString(36)}@classloop.test`;
     await mockCloudPasswords(page, { [email]: "failure-current-pass" }, { failUpdate: true });

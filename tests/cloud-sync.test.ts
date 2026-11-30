@@ -316,6 +316,50 @@ assertEqual(
   "pasted transcripts must not keep the duplicated text field",
 );
 
+// Cloud schema contract: parser output with very long turns and a long homework line must pass the server validator.
+// The validators are plain JS outside tsconfig.test.json, so load them relative to the compiled .test-build file.
+const { validateCloudWorkspaceStatePayload } = (await import(
+  new URL("../../server/backend/api/validators.js", import.meta.url).href
+)) as { validateCloudWorkspaceStatePayload: (state: unknown, options: { ownerEmail: string }) => unknown };
+const longTurn = "We worked through the precision problem and ".repeat(220);
+const longHomework = `Homework for Thursday: ${"explain each step of your flowchart in full sentences and ".repeat(150)}`;
+assert(longTurn.length > 9_000 && longHomework.length > 8_000, "contract fixture should use over-long lines");
+validateCloudWorkspaceStatePayload(
+  {
+    sessions: [
+      {
+        ...createGeneratedSession({
+          title: "Long turns",
+          template: "CS workshop",
+          transcript: [
+            `[00:00:57] Student (Priya Mehta): ${longTurn}`,
+            `[00:01:30] Guest Speaker: ${longTurn}`,
+            `[00:13:35] Ms. Rivera: ${longHomework}`,
+          ].join("\n"),
+          notes: "",
+          roster: "Priya Mehta, priya@classloop.test",
+          resources: "",
+        }),
+        ownerEmail: "teacher@classloop.test",
+      },
+    ],
+    personalMeetings: [],
+    draft: null,
+    demoLoaded: false,
+    classGroups: [],
+    rosterTemplates: [],
+    privacySettings: {
+      retentionDays: 180,
+      recordingConsentRequired: true,
+      allowStudentExport: true,
+      auditLogEnabled: true,
+      noTrainingOnStudentData: true,
+    },
+    auditLog: [],
+  },
+  { ownerEmail: "teacher@classloop.test" },
+);
+
 assert(!shouldQueueCloudRequest("PUT"), "Sensitive cloud snapshots must not be persisted for silent replay");
 assert(!shouldQueueCloudRequest("PATCH"), "Sensitive cloud writes must require an explicit retry");
 assert(!shouldQueueCloudRequest("GET"), "GET cloud sync requests should not be queued as writes");

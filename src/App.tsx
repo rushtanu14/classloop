@@ -2943,7 +2943,9 @@ function App() {
   };
 
   // Hosted recap email reads the cloud copy, so put the published session there first.
-  const uploadSessionToCloud = (session: Session) => {
+  const uploadSessionToCloud = async (session: Session) => {
+    // Desktop sends recap email from the local data file, so the cloud copy is not read there.
+    if (localStorageTarget === "desktop") return;
     const ownerEmail = sessionOwnerEmail(session);
     return patchOwnerCloudState(ownerEmail, (remote) =>
       remote
@@ -3669,12 +3671,14 @@ function App() {
     session: NonNullable<CloudAuthResult["session"]>,
   ): Promise<AuthResult> => {
     const passwordHash = await hashSecret(password);
+    const pendingChangeAccount = accounts.find((item) => normalizeEmail(item.pendingCloudEmail ?? "") === email);
     const existingAccount =
       accounts.find((item) => normalizeEmail(item.email) === email) ??
       // A confirmed cloud email change: adopt the local account only when the password proves it is the same person.
-      accounts.find(
-        (item) => normalizeEmail(item.pendingCloudEmail ?? "") === email && item.passwordHash === passwordHash,
-      );
+      // Merge with batch 5: this compare becomes verifySecret(password, pendingChangeAccount.passwordHash).
+      (pendingChangeAccount && (await hashSecret(password)) === pendingChangeAccount.passwordHash
+        ? pendingChangeAccount
+        : undefined);
     if (existingAccount && normalizeEmail(existingAccount.email) !== email) {
       migrateOwnerEmail(existingAccount.email, email);
     }

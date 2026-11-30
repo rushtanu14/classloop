@@ -226,6 +226,18 @@ test.describe("security hardening", () => {
       await page.goto(`${origin}/#/dashboard`);
       await signInAs(page, "teacher", "teacher@classloop.demo", "classloop-teacher");
       await expect(page.getByText("Today in ClassLoop")).toBeVisible({ timeout: 15_000 });
+      // A teacher's https image backdrop must load under the enforced policy; CSP blocks it before page.route sees it.
+      const backdropUrl = "https://backdrop.classloop.test/classroom.png";
+      let backdropRequests = 0;
+      await page.route(backdropUrl, async (route) => {
+        backdropRequests += 1;
+        const onePixelPng = "iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAQAAAC1HAwCAAAAC0lEQVR42mNkYAAAAAYAAjCB0C8AAAAASUVORK5CYII=";
+        await route.fulfill({ status: 200, contentType: "image/png", body: Buffer.from(onePixelPng, "base64") });
+      });
+      await page.goto(`${origin}/#/appearance`);
+      await page.getByLabel(/image backdrop url/i).fill(backdropUrl);
+      await expect(page.locator(".live-theme-preview")).toHaveAttribute("style", /classroom\.png/);
+      await expect.poll(() => backdropRequests, { timeout: 10_000 }).toBeGreaterThan(0);
       await page.goto(`${origin}/#/student`);
       await expect(page.getByText(/follow-up dashboard/i).first()).toBeVisible();
       await page.waitForTimeout(500);

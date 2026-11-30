@@ -276,6 +276,7 @@ function verifyDesktopAndHostedSecurity() {
     ["hosted app permits same-origin display capture", vercelConfig, /display-capture=\(self\)/],
     ["hosted app enforces a script-src 'self' Content-Security-Policy", vercelConfig, /"Content-Security-Policy"[\s\S]*?script-src 'self';/],
     ["hosted app CSP forbids framing", vercelConfig, /"Content-Security-Policy"[\s\S]*?frame-ancestors 'none'/],
+    ["hosted app CSP allows https custom backdrop images", vercelConfig, /"Content-Security-Policy"[\s\S]*?img-src [^;]*https:[ ;]/],
     ["Stripe webhook grants Pro only for the configured price", webhook, /subscriptionHasPrice\(subscription, priceId\)/],
     ["Stripe webhook answers 5xx when a verified event fails", webhook, /Stripe webhook processing failed/],
     ["Composio routes stay dark without the internal flag", apiDispatcher, /CLASSLOOP_INTERNAL_INTEGRATIONS !== "1"/],

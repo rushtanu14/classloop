@@ -76,8 +76,8 @@ import {
 } from "./integration-imports";
 import {
   mergeOwnerCloudWorkspaceState,
-  parseCloudWorkspaceResponse,
   reassignOwnerEmailInWorkspace,
+  reownCloudWorkspaceState,
   toOwnerCloudWorkspaceState,
 } from "./cloudWorkspace";
 
@@ -91,17 +91,24 @@ import {
   getCloudPasswordRecoverySession,
   getCloudProfile,
   getCloudSession,
+  getCloudWorkspaceState,
+  isCloudConflictError,
+  isSameCloudVersion,
   isValidAccountEmail,
   isManualProBillingProfile,
   isPaidPlan,
   isStripeBillingPortalUrl,
   planCatalog,
+  putCloudWorkspaceState,
+  rememberSyncedCloudVersion,
   resendCloudConfirmation,
   requestCloudEmailChange,
   requestCloudPasswordReset,
   signIntoCloud,
   signOutCloud,
+  syncedCloudVersion,
   updateCloudPassword,
+  workspaceTooLargeMessage,
   type BillingProfile,
   type CloudAuthResult,
   type PlanTier,
@@ -291,6 +298,8 @@ type Account = {
   submittedProductFeedbackKeys?: string[];
   cloudVerificationPending?: boolean;
   pendingCloudEmail?: string;
+  /** Set after a successful cloud sign-in: the cloud account exists, so never sign up again for this email. */
+  cloudLinked?: boolean;
   demo?: boolean;
 };
 
@@ -316,10 +325,6 @@ type SharedState = {
 };
 
 type CloudWorkspaceState = Omit<SharedState, "accounts" | "billingProfile">;
-type CloudWorkspaceSnapshot = {
-  state: Partial<CloudWorkspaceState>;
-  updatedAt?: string;
-};
 
 type SyncStatus = "connecting" | "shared" | "local";
 
@@ -1099,6 +1104,12 @@ const desktopWriteFailureNotice: WorkspaceNotice = {
   message: "Your current workspace is still open in memory. Restore or export important work before closing ClassLoop.",
 };
 
+const workspaceTooLargeNotice: WorkspaceNotice = {
+  severity: "error",
+  title: "Workspace too large to save",
+  message: `${workspaceTooLargeMessage} Recent changes stay open in memory until then.`,
+};
+
 function workspaceBootSteps(phase: BootPhase, notice: WorkspaceNotice | null): BootStep[] {
   const localStatus: BootStepStatus =
     phase === "local" ? "active" : phase === "ready" ? (notice ? "warning" : "complete") : "pending";
@@ -1370,6 +1381,9 @@ function isDemoOnlyOverride() {
   return new URLSearchParams(window.location.search).get("demoOnly") === "1" || getParam("demoOnly") === "1";
 }
 
+const hostedLocalAccountMessage =
+  "This demo is sample-only. Open the full ClassLoop app to create your own account.";
+
 function isLocalWorkspaceHost() {
   const hostname = window.location.hostname;
   return !hostname || hostname === "localhost" || hostname === "127.0.0.1";
@@ -1516,14 +1530,34 @@ function studentsWithoutDeliverableEmail(session: Session) {
     .map((student) => student.name);
 }
 
+// Hosted save limits (server/backend/api/validators.js): 300,000 characters and 5,000 segments (one per line) per
+// transcript, and 20,000 characters for each line and the text derived from it; 10,000 leaves room for that.
+function transcriptTooLargeMessage(text: string) {
+  const lines = text.split(/\n+/).filter((line) => line.trim());
+  if (text.length > 300_000 || lines.length > 5_000) {
+    return `This transcript is too large to save (${text.length.toLocaleString()} characters, ${lines.length.toLocaleString()} lines). ClassLoop keeps up to 300,000 characters and 5,000 lines per session, so split it into shorter sessions or trim it, then try again.`;
+  }
+  if (lines.some((line) => line.length > 10_000)) {
+    return "One transcript line is longer than 10,000 characters. Add line breaks between speakers or paragraphs, then try again.";
+  }
+  return "";
+}
+
+function undeliveredEmailRecipients(session: Session) {
+  const delivered = new Set(session.emailDelivery?.recipients ?? []);
+  return studentEmailRecipients(session).filter((email) => !delivered.has(email));
+}
+
 function markSessionEmailsSent(session: Session, result: EmailDeliveryResult): Session {
+  // Recipients accumulate across sends; delivery is complete only when no deliverable student is left.
+  const recipients = uniqueText([...(session.emailDelivery?.recipients ?? []), ...result.recipients].map(normalizeEmail));
   return {
     ...session,
     emailDelivery: {
-      status: "sent",
+      status: studentEmailRecipients(session).every((email) => recipients.includes(email)) ? "sent" : "not_sent",
       sentAt: result.sentAt,
       provider: "email",
-      recipients: result.recipients,
+      recipients,
       skipped: result.skipped,
       failed: result.failed,
     },
@@ -2056,6 +2090,7 @@ async function writeDesktopState(
     body: sharedStateJson(state),
   });
   if (response.status === 404) return false;
+  if (response.status === 413) throw new Error(workspaceTooLargeMessage);
   if (!response.ok) {
     const data = await response.json().catch(() => ({}));
     throw new Error(data.error || `Desktop state save failed with status ${response.status}.`);
@@ -2128,6 +2163,13 @@ function clearClassLoopLocalPersistence() {
   });
 }
 
+// structuredTranscript.text repeated the segments; drop it from older saves so workspaces stay under the size caps.
+function withoutLegacyTranscriptText<T extends { structuredTranscript?: StructuredTranscript }>(record: T): T {
+  if (record.structuredTranscript?.text === undefined) return record;
+  const { text: _legacyText, ...structuredTranscript } = record.structuredTranscript;
+  return { ...record, structuredTranscript };
+}
+
 function persistableSharedState(
   state: Pick<SharedState, "accounts" | "sessions" | "personalMeetings" | "draft" | "demoLoaded" | "classGroups" | "rosterTemplates" | "privacySettings" | "auditLog" | "billingProfile">,
 ) {
@@ -2137,9 +2179,11 @@ function persistableSharedState(
 
   return {
     accounts: state.accounts.filter((account) => !account.demo && !isDemoEmail(account.email)),
-    sessions: state.sessions.filter((session) => !isDemoOwnedSession(session)),
-    personalMeetings: state.personalMeetings.filter((meeting) => !isDemoEmail(meeting.ownerEmail)),
-    draft: isDemoOwnedSession(state.draft) ? null : state.draft,
+    sessions: state.sessions.filter((session) => !isDemoOwnedSession(session)).map(withoutLegacyTranscriptText),
+    personalMeetings: state.personalMeetings
+      .filter((meeting) => !isDemoEmail(meeting.ownerEmail))
+      .map(withoutLegacyTranscriptText),
+    draft: !state.draft || isDemoOwnedSession(state.draft) ? null : withoutLegacyTranscriptText(state.draft),
     demoLoaded: false,
     classGroups: state.classGroups.filter((group) => normalizeEmail(group.ownerEmail) !== demoOwner),
     rosterTemplates: state.rosterTemplates.filter((template) => normalizeEmail(template.ownerEmail) !== demoOwner),
@@ -2552,14 +2596,22 @@ function App() {
           lastSharedJsonRef.current = nextJson;
           setSyncStatus("local");
           setWorkspaceNotice((notice) =>
-            notice === localWriteFailureNotice || notice === desktopWriteFailureNotice ? null : notice,
+            notice === localWriteFailureNotice || notice === desktopWriteFailureNotice || notice === workspaceTooLargeNotice
+              ? null
+              : notice,
           );
         })
         .catch((error) => {
           if (pendingSharedJsonRef.current === nextJson) {
             pendingSharedJsonRef.current = lastSharedJsonRef.current;
           }
-          setWorkspaceNotice(storageTarget === "desktop" ? desktopWriteFailureNotice : localWriteFailureNotice);
+          setWorkspaceNotice(
+            error instanceof Error && error.message === workspaceTooLargeMessage
+              ? workspaceTooLargeNotice
+              : storageTarget === "desktop"
+                ? desktopWriteFailureNotice
+                : localWriteFailureNotice,
+          );
           throw error;
         });
       localWriteQueueRef.current = writeAttempt.catch(() => undefined);
@@ -2839,30 +2891,65 @@ function App() {
     billingProfile: defaultBillingProfile,
   });
 
+  const migrateOwnerEmail = (previousEmail: string, nextEmail: string) => {
+    const migratedWorkspace = reassignOwnerEmailInWorkspace(
+      currentState(),
+      normalizeEmail(previousEmail),
+      normalizeEmail(nextEmail),
+    );
+    setSessions(migratedWorkspace.sessions);
+    setPersonalMeetings(migratedWorkspace.personalMeetings);
+    setDraft(migratedWorkspace.draft);
+    setClassGroups(migratedWorkspace.classGroups);
+    setRosterTemplates(migratedWorkspace.rosterTemplates);
+    setAuditLog(migratedWorkspace.auditLog);
+  };
+
+  // Read-modify-write: edit the cloud copy itself so this device never replaces records it has not downloaded.
+  // patch returns null to leave the cloud copy alone. Throws on failure.
+  const patchOwnerCloudState = async (
+    ownerEmail: string,
+    patch: (remote: Partial<CloudWorkspaceState> | null) => Partial<CloudWorkspaceState> | null,
+  ) => {
+    const snapshot = await getCloudWorkspaceState<CloudWorkspaceState>(ownerEmail);
+    const next = patch(snapshot ? reownCloudWorkspaceState(snapshot.state, ownerEmail) : null);
+    if (!next) return;
+    const updatedAt = await putCloudWorkspaceState(ownerEmail, next, snapshot?.updatedAt);
+    // Only a device that was already in step with the cloud copy stays in step after a partial edit.
+    if (isSameCloudVersion(syncedCloudVersion(ownerEmail), snapshot?.updatedAt)) {
+      rememberSyncedCloudVersion(ownerEmail, updatedAt);
+    }
+  };
+
   const syncOwnerStateToCloud = async (
-    nextState: SharedState,
     ownerEmail: string,
     failureTitle: string,
+    patch: (remote: Partial<CloudWorkspaceState>) => Partial<CloudWorkspaceState>,
   ) => {
     const cloudSession = await getCloudSession().catch(() => null);
     if (normalizeEmail(cloudSession?.user.email ?? "") !== normalizeEmail(ownerEmail)) return;
     try {
-      await cloudRequest(
-        "/api/cloud-state",
-        {
-          method: "PUT",
-          body: JSON.stringify(toOwnerCloudWorkspaceState(nextState, ownerEmail)),
-        },
-        ownerEmail,
-      );
-    } catch {
+      await patchOwnerCloudState(ownerEmail, (remote) => (remote ? patch(remote) : null));
+    } catch (error) {
       setWorkspaceNotice({
         severity: "warning",
         title: failureTitle,
         message:
-          "ClassLoop could not update the cloud copy. Reconnect cloud sync and upload this device before using another device.",
+          error instanceof Error && error.message === workspaceTooLargeMessage
+            ? error.message
+            : "ClassLoop could not update the cloud copy. Reconnect cloud sync, then download or upload from Plan options before using another device.",
       });
     }
+  };
+
+  // Hosted recap email reads the cloud copy, so put the published session there first.
+  const uploadSessionToCloud = (session: Session) => {
+    const ownerEmail = sessionOwnerEmail(session);
+    return patchOwnerCloudState(ownerEmail, (remote) =>
+      remote
+        ? { ...remote, sessions: [session, ...(remote.sessions ?? []).filter((item) => item.id !== session.id)] }
+        : toOwnerCloudWorkspaceState(currentState(), ownerEmail),
+    );
   };
 
   const applyCloudState = async (state: Partial<CloudWorkspaceState>) => {
@@ -3071,15 +3158,10 @@ function App() {
     setSessions(nextSessions);
     setDraft(nextDraft);
     setAuditLog(nextAuditLog);
-    try {
-      await enqueueLocalStateWrite(nextState);
-    } catch {
-      setWorkspaceNotice(
-        localStorageTarget === "desktop" ? desktopWriteFailureNotice : localWriteFailureNotice,
-      );
-    }
+    // enqueueLocalStateWrite already shows the matching save-failure notice.
+    await enqueueLocalStateWrite(nextState).catch(() => undefined);
     navigate("dashboard");
-    void syncOwnerStateToCloud(nextState, ownerEmail, "Session deleted on this device");
+    void syncOwnerStateToCloud(ownerEmail, "Session deleted on this device", withoutCloudSessions(new Set([session.id])));
   };
 
   const saveRosterTemplateFromSession = (session: Session, name: string) => {
@@ -3363,10 +3445,14 @@ function App() {
       name: account.name,
       demo: account.demo,
     };
+    const pendingEmailChange =
+      Boolean(account.pendingCloudEmail) && normalizeEmail(account.pendingCloudEmail ?? "") !== normalizeEmail(account.email);
     const result = await ensureCloudAccount(account.email, password, {
       role: account.role,
       name: account.name,
       source,
+      // Never sign up a second cloud user for a linked account, or for an address it is moving away from.
+      createIfMissing: !account.cloudLinked && !pendingEmailChange,
     });
     if (result.code === "email_confirmation_required") {
       const pendingEmail = normalizeEmail(result.email ?? account.email);
@@ -3384,11 +3470,27 @@ function App() {
       setAccounts((current) =>
         current.map((item) =>
           item.id === account.id
-            ? { ...item, cloudVerificationPending: false, pendingCloudEmail: undefined }
+            ? {
+                ...item,
+                cloudLinked: true,
+                cloudVerificationPending: pendingEmailChange,
+                pendingCloudEmail: pendingEmailChange ? item.pendingCloudEmail : undefined,
+              }
             : item,
         ),
       );
       appendAudit("cloud_account_ready", "Cloud account prepared for this local login.", actor);
+      return pendingEmailChange ? { pending: true, pendingEmail: account.pendingCloudEmail } : { pending: false };
+    }
+    if (result.code === "invalid_credentials") {
+      // A linked account whose cloud password differs: keep the local login usable instead of marking it unconfirmed.
+      setWorkspaceNotice({
+        severity: "warning",
+        title: "Cloud sync not connected",
+        message:
+          "The cloud password for this account is different from the one used on this device. Sign in with your cloud password, or reset it, to reconnect cloud sync.",
+      });
+      appendAudit("cloud_account_pending", result.message, actor);
       return { pending: false };
     }
     if (result.code !== "not_configured") {
@@ -3566,12 +3668,29 @@ function App() {
     password: string,
     session: NonNullable<CloudAuthResult["session"]>,
   ): Promise<AuthResult> => {
-    const existingAccount = accounts.find((item) => normalizeEmail(item.email) === email);
+    const passwordHash = await hashSecret(password);
+    const existingAccount =
+      accounts.find((item) => normalizeEmail(item.email) === email) ??
+      // A confirmed cloud email change: adopt the local account only when the password proves it is the same person.
+      accounts.find(
+        (item) => normalizeEmail(item.pendingCloudEmail ?? "") === email && item.passwordHash === passwordHash,
+      );
+    if (existingAccount && normalizeEmail(existingAccount.email) !== email) {
+      migrateOwnerEmail(existingAccount.email, email);
+    }
     const role = existingAccount?.role ?? roleFromCloudSession(session, requestedRole);
     const name = existingAccount?.name ?? nameFromCloudSession(session, email);
-    const passwordHash = await hashSecret(password);
     const account: Account = existingAccount
-      ? { ...existingAccount, role, name, passwordHash, cloudVerificationPending: false, pendingCloudEmail: undefined }
+      ? {
+          ...existingAccount,
+          email,
+          role,
+          name,
+          passwordHash,
+          cloudVerificationPending: false,
+          pendingCloudEmail: undefined,
+          cloudLinked: true,
+        }
       : {
           id: makeAccountId(role),
           role,
@@ -3582,6 +3701,7 @@ function App() {
           theme: defaultTheme,
           cloudVerificationPending: false,
           pendingCloudEmail: undefined,
+          cloudLinked: true,
         };
     setAccounts((current) =>
       mergeAccounts([
@@ -3723,6 +3843,8 @@ function App() {
           }
           return { ok: false, message: cloudResult.message };
         }
+    } else if (!isLocalWorkspaceHost()) {
+      return { ok: false, message: hostedLocalAccountMessage };
     }
     return finishLocalAccountCreation(role, trimmedName, normalizedEmail, password, {
       startWalkthrough: false,
@@ -3733,6 +3855,8 @@ function App() {
     if (publicDemoOnly) {
       return { ok: false, message: "This demo is sample-only. Open the full ClassLoop app to create your own account." };
     }
+    // Hosted pages keep only cloud-confirmed accounts; local-only accounts belong in the downloaded app.
+    if (!isLocalWorkspaceHost()) return { ok: false, message: hostedLocalAccountMessage };
 
     const normalizedEmail = normalizeEmail(email);
     const trimmedName = name.trim();
@@ -3800,9 +3924,27 @@ function App() {
         return { ok: false, message: "Current password is incorrect." };
       }
     }
+    let cloudPasswordMessage = "";
     if (settings.newPassword) {
       if (settings.newPassword.length < 8) {
         return { ok: false, message: "Use at least 8 characters for the new password." };
+      }
+      const cloudSession = getBackendStatus().supabaseConfigured ? await getCloudSession().catch(() => null) : null;
+      const sessionMatches = normalizeEmail(cloudSession?.user.email ?? "") === normalizeEmail(account.email);
+      // Cloud first, so a failed cloud update never leaves the cloud and local passwords out of step.
+      if (!account.demo && !account.cloudVerificationPending && (account.cloudLinked || sessionMatches)) {
+        const signIn = sessionMatches ? null : await signIntoCloud(account.email, settings.currentPassword);
+        if (signIn?.code === "invalid_credentials") {
+          cloudPasswordMessage = " Your cloud password was different and was not changed.";
+        } else if (signIn && !signIn.ok) {
+          return { ok: false, message: "ClassLoop could not reach cloud sync, so your password was not changed. Try again." };
+        } else {
+          const cloudUpdate = await updateCloudPassword(settings.newPassword);
+          if (!cloudUpdate.ok) {
+            return { ok: false, message: "ClassLoop could not update your cloud password, so nothing was changed. Try again." };
+          }
+          cloudPasswordMessage = " Your cloud password was updated too.";
+        }
       }
       passwordHash = await hashSecret(settings.newPassword);
     }
@@ -3831,19 +3973,7 @@ function App() {
       pendingCloudEmail: pendingCloudEmail || account.pendingCloudEmail,
     };
     const appliedEmailChanged = normalizeEmail(nextAccount.email) !== normalizeEmail(account.email);
-    if (appliedEmailChanged) {
-      const migratedWorkspace = reassignOwnerEmailInWorkspace(
-        currentState(),
-        normalizeEmail(account.email),
-        normalizeEmail(nextAccount.email),
-      );
-      setSessions(migratedWorkspace.sessions);
-      setPersonalMeetings(migratedWorkspace.personalMeetings);
-      setDraft(migratedWorkspace.draft);
-      setClassGroups(migratedWorkspace.classGroups);
-      setRosterTemplates(migratedWorkspace.rosterTemplates);
-      setAuditLog(migratedWorkspace.auditLog);
-    }
+    if (appliedEmailChanged) migrateOwnerEmail(account.email, nextAccount.email);
     setAccounts((current) => current.map((item) => (item.id === account.id ? nextAccount : item)));
     if (localAuthSecretRef.current?.accountId === account.id) {
       localAuthSecretRef.current = {
@@ -3869,7 +3999,7 @@ function App() {
       message:
         emailChangeMessage ||
         (settings.newPassword
-          ? "Password updated on this device. No email confirmation is needed."
+          ? `Password updated on this device. No email confirmation is needed.${cloudPasswordMessage}`
           : "Settings saved."),
     };
   };
@@ -4093,6 +4223,8 @@ function App() {
             selectedStudentId={selectedStudentId}
             setSelectedStudentId={setSelectedStudentId}
             setDraft={setDraft}
+            updateSession={updateSessionById}
+            uploadSessionToCloud={uploadSessionToCloud}
             publishDraft={publishDraft}
           />
         )}
@@ -4202,7 +4334,7 @@ function App() {
               await enqueueLocalStateWrite(nextState);
               setSessions(nextSessions);
               setDraft(nextDraft);
-              void syncOwnerStateToCloud(nextState, ownerEmail, "Retention applied on this device");
+              void syncOwnerStateToCloud(ownerEmail, "Retention applied on this device", withoutCloudSessions(expiredIds));
               return result.expired.length;
             }}
             clearClassData={async () => {
@@ -4235,7 +4367,14 @@ function App() {
               setClassGroups(nextClassGroups);
               setRosterTemplates(nextRosterTemplates);
               setAuditLog(nextAuditLog);
-              void syncOwnerStateToCloud(nextState, ownerEmail, "Class data deleted on this device");
+              void syncOwnerStateToCloud(ownerEmail, "Class data deleted on this device", (remote) => ({
+                ...remote,
+                sessions: [],
+                draft: null,
+                classGroups: [],
+                rosterTemplates: [],
+                auditLog: [],
+              }));
             }}
           />
         )}
@@ -5878,7 +6017,9 @@ function LoginPage({
             actionLabel="Back to sign in"
             onClose={closeCloudConfirmation}
             onAction={backToSignInFromCloudConfirmation}
-            secondaryActionLabel={pendingLocalAccount ? (isSubmitting ? "Continuing..." : "Continue on this device") : undefined}
+            secondaryActionLabel={
+              pendingLocalAccount && isLocalWorkspaceHost() ? (isSubmitting ? "Continuing..." : "Continue on this device") : undefined
+            }
             secondaryActionHelper="You can use ClassLoop locally now. Multi-device sync stays unavailable until this email is confirmed."
             onSecondaryAction={continueOnThisDevice}
             onResend={() => resendCloudConfirmation(cloudConfirmation.email, cloudConfirmation.redirectUrl)}
@@ -6077,7 +6218,9 @@ function LoginPage({
             actionLabel="Back to sign in"
             onClose={closeCloudConfirmation}
             onAction={backToSignInFromCloudConfirmation}
-            secondaryActionLabel={pendingLocalAccount ? (isSubmitting ? "Continuing..." : "Continue on this device") : undefined}
+            secondaryActionLabel={
+              pendingLocalAccount && isLocalWorkspaceHost() ? (isSubmitting ? "Continuing..." : "Continue on this device") : undefined
+            }
             secondaryActionHelper="You can use ClassLoop locally now. Multi-device sync stays unavailable until this email is confirmed."
             onSecondaryAction={continueOnThisDevice}
             onResend={() => resendCloudConfirmation(cloudConfirmation.email, cloudConfirmation.redirectUrl)}
@@ -7591,6 +7734,11 @@ function NewPersonalMeeting({
       setError("Paste the meeting minutes before generating your personal recap.");
       return;
     }
+    const tooLargeMessage = transcriptTooLargeMessage(minutes);
+    if (tooLargeMessage) {
+      setError(tooLargeMessage);
+      return;
+    }
     setError("");
     onCreate(
       title,
@@ -8977,6 +9125,24 @@ function IntegrationsPage({
   );
 }
 
+function hasOwnerWorkspaceData(workspace: Pick<CloudWorkspaceState, "sessions" | "personalMeetings" | "draft" | "classGroups" | "rosterTemplates">) {
+  return (
+    workspace.sessions.length > 0 ||
+    workspace.personalMeetings.length > 0 ||
+    Boolean(workspace.draft) ||
+    workspace.classGroups.length > 0 ||
+    workspace.rosterTemplates.length > 0
+  );
+}
+
+function withoutCloudSessions(ids: Set<string>) {
+  return (remote: Partial<CloudWorkspaceState>): Partial<CloudWorkspaceState> => ({
+    ...remote,
+    sessions: (remote.sessions ?? []).filter((session) => !ids.has(session.id)),
+    draft: remote.draft && ids.has(remote.draft.id) ? null : remote.draft ?? null,
+  });
+}
+
 function SyncBillingPage({
   auth,
   billingProfile,
@@ -9130,10 +9296,33 @@ function SyncBillingPage({
 
   const uploadCloud = async () => {
     try {
-      await cloudRequest("/api/cloud-state", {
-        method: "PUT",
-        body: JSON.stringify(toOwnerCloudWorkspaceState(currentState(), auth.email)),
-      }, auth.email);
+      const local = toOwnerCloudWorkspaceState(currentState(), auth.email);
+      if (
+        !hasOwnerWorkspaceData(local) &&
+        !window.confirm(
+          "This device has no sessions, classes, or rosters for this account. Uploading replaces the cloud copy with an empty workspace. Continue?",
+        )
+      ) {
+        setSyncMessage("Upload canceled. The cloud copy was not changed.");
+        return;
+      }
+      let updatedAt: string | undefined;
+      try {
+        updatedAt = await putCloudWorkspaceState(auth.email, local, syncedCloudVersion(auth.email));
+      } catch (error) {
+        if (!isCloudConflictError(error)) throw error;
+        const remote = await getCloudWorkspaceState<CloudWorkspaceState>(auth.email);
+        if (
+          !window.confirm(
+            `The cloud copy${remote?.updatedAt ? ` saved ${new Date(remote.updatedAt).toLocaleString()}` : ""} may have changes this device has not downloaded. Replace it with this device's workspace? Choose Cancel, then Download cloud copy, to keep those changes.`,
+          )
+        ) {
+          setSyncMessage("Upload canceled. Download the cloud copy first to keep changes from other devices.");
+          return;
+        }
+        updatedAt = await putCloudWorkspaceState(auth.email, local, remote?.updatedAt);
+      }
+      rememberSyncedCloudVersion(auth.email, updatedAt);
       setSyncMessage("Uploaded this account's workspace to cloud sync.");
       appendAudit("cloud_upload", "Uploaded this account's workspace to cloud sync.");
     } catch (error) {
@@ -9143,25 +9332,13 @@ function SyncBillingPage({
 
   const downloadCloud = async () => {
     try {
-      const response = await cloudRequest<CloudWorkspaceState | CloudWorkspaceSnapshot | null>(
-        "/api/cloud-state",
-        {},
-        auth.email,
-      );
-      const snapshot = parseCloudWorkspaceResponse<CloudWorkspaceState>(response);
+      const snapshot = await getCloudWorkspaceState<CloudWorkspaceState>(auth.email);
       if (!snapshot) {
         setSyncMessage("No cloud workspace has been saved yet.");
         return;
       }
-      const local = toOwnerCloudWorkspaceState(currentState(), auth.email);
-      const hasLocalWorkspace =
-        local.sessions.length > 0 ||
-        local.personalMeetings.length > 0 ||
-        Boolean(local.draft) ||
-        local.classGroups.length > 0 ||
-        local.rosterTemplates.length > 0;
       if (
-        hasLocalWorkspace &&
+        hasOwnerWorkspaceData(toOwnerCloudWorkspaceState(currentState(), auth.email)) &&
         !window.confirm(
           `Replace this account's local workspace with the cloud copy${snapshot.updatedAt ? ` saved ${new Date(snapshot.updatedAt).toLocaleString()}` : ""}? Other local accounts and billing access stay on this device.`,
         )
@@ -9170,6 +9347,7 @@ function SyncBillingPage({
         return;
       }
       await applyCloudState(snapshot.state);
+      rememberSyncedCloudVersion(auth.email, snapshot.updatedAt);
       setSyncMessage("Downloaded this account's cloud workspace to this device.");
       appendAudit("cloud_download", "Downloaded this account's workspace from cloud sync.");
     } catch (error) {
@@ -10048,6 +10226,11 @@ function ImportSession({
   const generateDraft = () => {
     if (!hasSessionContext) {
       setPlanMessage("Add transcript text, meeting notes, or template details before generating a draft.");
+      return;
+    }
+    const tooLargeMessage = transcriptTooLargeMessage(transcript);
+    if (tooLargeMessage) {
+      setPlanMessage(tooLargeMessage);
       return;
     }
     if (!canCreateSession) {
@@ -12124,6 +12307,8 @@ function PublishPreview({
   selectedStudentId,
   setSelectedStudentId,
   setDraft,
+  updateSession,
+  uploadSessionToCloud,
   publishDraft,
 }: {
   draft: Session | null;
@@ -12131,6 +12316,8 @@ function PublishPreview({
   selectedStudentId: string;
   setSelectedStudentId: (id: string) => void;
   setDraft: (session: Session | null) => void;
+  updateSession: (sessionId: string, updater: (session: Session) => Session) => void;
+  uploadSessionToCloud: (session: Session) => Promise<void>;
   publishDraft: (sessionOverride?: Session) => void;
 }) {
   const [integrationStatus, setIntegrationStatus] = useState<IntegrationStatus | null>(null);
@@ -12160,7 +12347,7 @@ function PublishPreview({
 
   useEffect(() => {
     if (!draft) return;
-    setSelectedEmailRecipients(studentEmailRecipients(draft));
+    setSelectedEmailRecipients(undeliveredEmailRecipients(draft));
     setClassroomPostType("announcement");
     setClassroomPostTitle(defaultClassroomPostTitle(draft));
     setClassroomPostBody(defaultClassroomPostBody(draft));
@@ -12187,14 +12374,16 @@ function PublishPreview({
   const followUp = draft.followUps.find((item) => item.studentId === activeStudentId);
   const selectedPreviewDiff = previewDiffForStudent(draft, student);
   const delivery = draft.emailDelivery ?? { status: "not_sent" as const, recipients: [], skipped: [] };
-  const emailSent = delivery.status === "sent";
+  const undeliveredEmails = undeliveredEmailRecipients(draft);
+  // Sent only when every deliverable student has it, so subset sends and partial failures can be finished later.
+  const emailSent = delivery.recipients.length > 0 && undeliveredEmails.length === 0;
   const isPublished = draft.status === "published";
   const emailRecipientOptions = draft.students
     .map((studentItem) => ({
       student: studentItem,
       email: studentAccessEmails(studentItem)[0] ?? "",
     }))
-    .filter((option) => option.email && !option.email.endsWith("@classloop.local"));
+    .filter((option) => undeliveredEmails.includes(option.email));
   const recipientCount = selectedEmailRecipients.length;
   const classroomToolkit = integrationStatus?.composio?.toolkits.find((toolkit) => toolkit.id === "google_classroom");
   const classroomComposioContextReady = Boolean(
@@ -12204,9 +12393,6 @@ function PublishPreview({
   );
   const currentPublishAudit = draft.publishAudit ?? makePublishAudit(draft);
   const blockingImportWarnings = unresolvedBlockingImportWarnings(draft);
-  const updatePreviewSession = (sessionId: string, updater: (session: Session) => Session) => {
-    if (sessionId === draft.id) setDraft(updater(draft));
-  };
   const updateDraft = (updater: (session: Session) => Session) => setDraft(updater(draft));
   const toggleEmailRecipient = (email: string, enabled: boolean) => {
     setSelectedEmailRecipients((current) =>
@@ -12241,12 +12427,25 @@ function PublishPreview({
       const matchingCloudSession =
         cloudSession &&
         normalizeEmail(cloudSession.user.email ?? "") === normalizeEmail(ownerEmail);
+      if (matchingCloudSession) {
+        try {
+          await uploadSessionToCloud(draft);
+        } catch (error) {
+          setDeliveryMessage(
+            `No recap emails were sent: this session could not be saved to cloud sync first. ${error instanceof Error ? error.message : ""}`.trim(),
+          );
+          return;
+        }
+      }
       const result = matchingCloudSession
         ? await cloudRequest<EmailDeliveryResult>("/api/email/send-recaps", request, ownerEmail)
         : await apiJson<EmailDeliveryResult>("/api/email/send-recaps", request);
-      updateDraft((current) => markSessionEmailsSent(current, result));
+      updateSession(draft.id, (current) => markSessionEmailsSent(current, result));
+      setSelectedEmailRecipients((current) => current.filter((email) => !result.recipients.includes(email)));
       setDeliveryMessage(
-        `Sent recap emails to ${result.recipients.length} student${result.recipients.length === 1 ? "" : "s"}.`,
+        `Sent recap emails to ${result.recipients.length} student${result.recipients.length === 1 ? "" : "s"}.${
+          result.failed.length ? ` ${result.failed.length} failed and stay selected so you can retry.` : ""
+        }`,
       );
     } catch (error) {
       setDeliveryMessage(error instanceof Error ? error.message : "Unable to send recap emails.");
@@ -12344,6 +12543,11 @@ function PublishPreview({
                       : "Email delivery is not available right now, so this is a preview."}
                   </small>
                 </div>
+              )}
+              {!emailSent && delivery.recipients.length > 0 && (
+                <small>
+                  Already sent to {delivery.recipients.length} student{delivery.recipients.length === 1 ? "" : "s"}.
+                </small>
               )}
               {delivery.skipped.length > 0 && <small>Skipped: {delivery.skipped.join(", ")}</small>}
               {delivery.failed?.length ? <small>Failed: {delivery.failed.join("; ")}</small> : null}
@@ -12469,7 +12673,7 @@ function PublishPreview({
             ))}
           </div>
         </Panel>
-        <StudentVisibleEditor session={draft} studentId={activeStudentId} updateSession={updatePreviewSession} />
+        <StudentVisibleEditor session={draft} studentId={activeStudentId} updateSession={updateSession} />
         <div className="wide">
           <Panel title="Per-student preview differences" icon={SlidersHorizontal}>
             <div className="preview-diff-list">

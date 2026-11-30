@@ -2,7 +2,6 @@ import {
   cloudAuthStateFromSession,
   enqueueCloudOperation,
   flushCloudOperationQueue,
-  resolveCloudStateConflict,
   shouldQueueCloudRequest,
   transitionCloudAuthState,
   type QueuedCloudOperation,
@@ -17,15 +16,23 @@ import {
   getCloudAuthState,
   getCloudPasswordRecoveryRedirectUrl,
   getCloudSession,
+  getCloudWorkspaceState,
+  isCloudConflictError,
+  isSameCloudVersion,
   isStripeBillingPortalUrl,
+  putCloudWorkspaceState,
+  rememberSyncedCloudVersion,
   requestCloudPasswordReset,
   requestCloudEmailChange,
   resendCloudConfirmation,
   signIntoCloud,
   signOutCloud,
+  syncedCloudVersion,
   updateCloudPassword,
 } from "../src/cloud.js";
+import { createGeneratedSession } from "../src/data.js";
 import { partitionSessionsAndDraftByRetention, partitionSessionsByRetention } from "../src/retention.js";
+import { createStructuredTranscriptFromText } from "../src/transcript.js";
 import {
   mergeOwnerCloudWorkspaceState,
   parseCloudWorkspaceResponse,
@@ -108,30 +115,6 @@ assertEqual(
   transitionCloudAuthState(loggedIn, { type: "token_expired", nowMs: futureExpiry * 1000 + 1_000 }).status,
   "expired",
   "token-expired transition should move signed-in sessions to expired",
-);
-
-const localState = { sessions: [{ id: "local-session" }] };
-const remoteState = { sessions: [{ id: "remote-session" }] };
-assertEqual(
-  resolveCloudStateConflict(
-    { state: localState, updatedAt: "2026-05-12T12:00:00.000Z" },
-    { state: remoteState, updatedAt: "2026-05-12T12:05:00.000Z" },
-  ).winner,
-  "remote",
-  "newer remote cloud state should win conflict resolution",
-);
-assertEqual(
-  resolveCloudStateConflict(
-    { state: localState, updatedAt: "2026-05-12T12:10:00.000Z" },
-    { state: remoteState, updatedAt: "2026-05-12T12:05:00.000Z" },
-  ).winner,
-  "local",
-  "newer local state should win conflict resolution",
-);
-assertEqual(
-  resolveCloudStateConflict({ state: localState }, { state: remoteState }).reason,
-  "same_timestamp",
-  "missing timestamps should preserve local edits instead of silently overwriting",
 );
 
 const retentionResult = partitionSessionsByRetention(
@@ -260,6 +243,34 @@ assertEqual(
 );
 assertEqual(mergedWorkspace.draft, null, "cloud download should clear only the current owner's missing cloud draft");
 
+// The cloud row belongs to one auth user, so records saved before a confirmed email change must survive download.
+const afterEmailChange = mergeOwnerCloudWorkspaceState(
+  localWorkspace,
+  {
+    ...cloudWorkspace,
+    sessions: [{ id: "saved-under-old-email", ownerEmail: "teacher-a-old@classloop.test" }],
+    draft: { id: "old-email-draft", ownerEmail: "teacher-a-old@classloop.test" },
+    auditLog: [{ id: "old-email-audit", actorEmail: "teacher-a-old@classloop.test" }],
+  },
+  "teacher-a@classloop.test",
+);
+assertEqual(
+  afterEmailChange.sessions.find((session) => session.id === "saved-under-old-email")?.ownerEmail,
+  "teacher-a@classloop.test",
+  "cloud download must re-own sessions saved under the account's previous email instead of dropping them",
+);
+assertEqual(afterEmailChange.draft?.ownerEmail, "teacher-a@classloop.test", "cloud download must re-own the cloud draft");
+assertEqual(
+  afterEmailChange.auditLog.find((entry) => entry.id === "old-email-audit")?.actorEmail,
+  "teacher-a@classloop.test",
+  "cloud download must re-own audit history saved under the previous email",
+);
+assertEqual(
+  afterEmailChange.sessions.some((session) => session.id === "teacher-b-session"),
+  true,
+  "re-owning cloud records must not touch another local account's records",
+);
+
 const rawCloudResponse = parseCloudWorkspaceResponse<typeof cloudWorkspace>(cloudWorkspace);
 assertEqual(rawCloudResponse?.state.sessions?.length, 1, "raw legacy cloud snapshots should remain readable");
 const wrappedCloudResponse = parseCloudWorkspaceResponse<typeof cloudWorkspace>({
@@ -271,6 +282,38 @@ assertEqual(
   wrappedCloudResponse?.updatedAt,
   "2026-07-27T12:00:00.000Z",
   "wrapped cloud snapshot timestamps should remain available",
+);
+
+// Workspace size: the structured transcript no longer repeats the segments as one more text copy.
+const sizedTranscript = Array.from(
+  { length: 600 },
+  (_, index) =>
+    `[00:${String(Math.floor(index / 60)).padStart(2, "0")}:${String(index % 60).padStart(2, "0")}] ${
+      index % 2 ? "Ms. Rivera" : "Student (Priya Mehta)"
+    }: We compared two algorithms for sorting the class library and timed each step carefully.`,
+).join("\n");
+const sizedSession = createGeneratedSession({
+  title: "Sorting algorithms",
+  template: "CS workshop",
+  transcript: sizedTranscript,
+  notes: "",
+  roster: "Priya Mehta, priya@classloop.test",
+  resources: "",
+});
+assertEqual(
+  sizedSession.structuredTranscript ? "text" in sizedSession.structuredTranscript : true,
+  false,
+  "generated structured transcripts must not store a third copy of the transcript text",
+);
+assertEqual(sizedSession.structuredTranscript?.segments.length, 600, "segments must still carry every transcript line");
+assert(
+  JSON.stringify(sizedSession).length < sizedTranscript.length * 3,
+  "a saved session should cost well under three copies of its transcript",
+);
+assertEqual(
+  "text" in createStructuredTranscriptFromText("Rushil: hello there", { source: "paste" }),
+  false,
+  "pasted transcripts must not keep the duplicated text field",
 );
 
 assert(!shouldQueueCloudRequest("PUT"), "Sensitive cloud snapshots must not be persisted for silent replay");
@@ -414,8 +457,13 @@ let signOutCalledWith: unknown = null;
 let failSignOut = false;
 let failUpdateUser = false;
 let signupIdentityMode: "confirmed_existing" | "new_unconfirmed" = "confirmed_existing";
+let signUpCalls = 0;
 __setSupabaseClientForTests({
   auth: {
+    signInWithPassword: async () => ({
+      data: { session: null },
+      error: { code: "invalid_credentials", message: "Invalid login credentials" },
+    }),
     getSession: async () => ({
       data: {
         session: {
@@ -429,16 +477,19 @@ __setSupabaseClientForTests({
       resetPasswordRequests.push({ email, redirectTo: options.redirectTo });
       return { data: {}, error: null };
     },
-    signUp: async ({ email }: { email: string }) => ({
-      data: {
-        session: null,
-        user: {
-          email,
-          identities: signupIdentityMode === "confirmed_existing" ? [] : [{ id: "new-email-identity" }],
+    signUp: async ({ email }: { email: string }) => {
+      signUpCalls += 1;
+      return {
+        data: {
+          session: null,
+          user: {
+            email,
+            identities: signupIdentityMode === "confirmed_existing" ? [] : [{ id: "new-email-identity" }],
+          },
         },
-      },
-      error: null,
-    }),
+        error: null,
+      };
+    },
     updateUser: async (payload: { password?: string }) => {
       updateUserRequests.push(payload);
       if (failUpdateUser) return { data: { user: null }, error: new Error("expired recovery session") };
@@ -537,6 +588,66 @@ await assertRejects(
 assertEqual(fetchCalls, 0, "cloud request email mismatch must fail before sending the API request");
 await cloudRequest("/api/cloud-state", { method: "GET" }, "teacher@classloop.test");
 assertEqual(fetchCalls, 1, "cloud request should continue when the session email matches the expected email");
+
+const signUpsBeforeLinkedLogin = signUpCalls;
+const linkedLogin = await ensureCloudAccount("linked@classloop.test", "password-changed-elsewhere", {
+  createIfMissing: false,
+});
+assertEqual(linkedLogin.code, "invalid_credentials", "a linked account with a different cloud password should report it");
+assertEqual(signUpCalls, signUpsBeforeLinkedLogin, "a linked account must never sign up a second cloud user");
+await ensureCloudAccount("unlinked@classloop.test", "local-password");
+assertEqual(signUpCalls, signUpsBeforeLinkedLogin + 1, "unlinked local accounts still get a cloud account on first login");
+
+// Versioned cloud-state reads and writes travel in the JSON body and query string, which the desktop proxies forward.
+const cloudStateRequests: Array<{ url: string; method: string }> = [];
+let cloudStateStatus = 200;
+globalThis.fetch = async (input: RequestInfo | URL, init?: RequestInit) => {
+  const method = init?.method ?? "GET";
+  cloudStateRequests.push({ url: String(input), method });
+  if (cloudStateStatus === 413) return new Response("Request Entity Too Large", { status: 413 });
+  if (cloudStateStatus === 409) {
+    return new Response(JSON.stringify({ error: "The cloud copy changed since this device last synced." }), { status: 409 });
+  }
+  return new Response(
+    JSON.stringify(
+      method === "GET"
+        ? { state: { sessions: [], classGroups: [] }, updatedAt: "2026-11-30T12:00:00.123+00:00" }
+        : { ok: true, updatedAt: "2026-11-30T12:05:00.000Z" },
+    ),
+    { status: 200, headers: { "Content-Type": "application/json" } },
+  );
+};
+const cloudSnapshot = await getCloudWorkspaceState<{ sessions: unknown[]; classGroups: unknown[] }>("teacher@classloop.test");
+assertEqual(cloudSnapshot?.updatedAt, "2026-11-30T12:00:00.123+00:00", "GET should expose the cloud copy's version");
+const writtenVersion = await putCloudWorkspaceState("teacher@classloop.test", { sessions: [] }, cloudSnapshot?.updatedAt);
+assertEqual(writtenVersion, "2026-11-30T12:05:00.000Z", "PUT should return the new cloud version");
+assertEqual(
+  new URL(cloudStateRequests[1].url, "https://classloop.test").searchParams.get("expectedUpdatedAt"),
+  "2026-11-30T12:00:00.123+00:00",
+  "PUT must send the version it is replacing",
+);
+await putCloudWorkspaceState("teacher@classloop.test", { sessions: [] });
+assertEqual(cloudStateRequests[2].url, "/api/cloud-state", "a first upload sends no version, so the server only inserts");
+assert(
+  isSameCloudVersion("2026-11-30T12:00:00.123+00:00", "2026-11-30T12:00:00.123Z"),
+  "PostgREST and JavaScript timestamps for the same instant are the same version",
+);
+assert(!isSameCloudVersion(undefined, "2026-11-30T12:00:00.123Z"), "an unknown version never matches a real one");
+rememberSyncedCloudVersion("Teacher@ClassLoop.test", writtenVersion);
+assertEqual(syncedCloudVersion("teacher@classloop.test"), writtenVersion, "synced versions are kept per owner email");
+cloudStateStatus = 409;
+try {
+  await putCloudWorkspaceState("teacher@classloop.test", { sessions: [] }, writtenVersion);
+  throw new Error("a stale cloud write should be rejected");
+} catch (error) {
+  assert(isCloudConflictError(error), "a 409 from cloud-state should surface as a conflict the UI can offer to resolve");
+}
+cloudStateStatus = 413;
+await assertRejects(
+  putCloudWorkspaceState("teacher@classloop.test", { sessions: [] }, writtenVersion),
+  /too large to save\. Export or delete old sessions/,
+  "a non-JSON 413 should become the export-or-delete notice",
+);
 
 storage.set("classloop:cloud-offline-queue:v1", JSON.stringify([{ body: "legacy-sensitive-data" }]));
 failSignOut = true;

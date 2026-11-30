@@ -21,6 +21,8 @@ import {
 } from "../server/backend/api/billing/manual-pro.js";
 import { billingProfileFromRow, profilePatchColumns, profileSelectColumns } from "../server/backend/api/profile.js";
 import { isPaidPlan, manualProBillingProfileForEmail } from "../.test-build/src/cloud.js";
+import { createGeneratedSession } from "../.test-build/src/data.js";
+import { validateCloudWorkspaceStatePayload } from "../server/backend/api/validators.js";
 
 function fakeSupabase() {
   const calls = [];
@@ -275,4 +277,47 @@ assert.deepEqual(
     currentPeriodEnd: undefined,
   },
   "Hosted profile responses should expose manual Pro for Rushil's email",
+);
+
+// Cloud schema contract (kept here because this script already builds .test-build and stays out of the
+// import/cloud coverage gate): parser output with very long turns and a long homework line must sync.
+const longTurn = "We worked through the precision problem and ".repeat(220);
+const longHomework = `Homework for Thursday: ${"explain each step of your flowchart in full sentences and ".repeat(150)}`;
+assert.ok(longTurn.length > 9_000 && longHomework.length > 8_000, "contract fixture should use over-long lines");
+assert.doesNotThrow(() =>
+  validateCloudWorkspaceStatePayload(
+    {
+      sessions: [
+        {
+          ...createGeneratedSession({
+            title: "Long turns",
+            template: "CS workshop",
+            transcript: [
+              `[00:00:57] Student (Priya Mehta): ${longTurn}`,
+              `[00:01:30] Guest Speaker: ${longTurn}`,
+              `[00:13:35] Ms. Rivera: ${longHomework}`,
+            ].join("\n"),
+            notes: "",
+            roster: "Priya Mehta, priya@classloop.test",
+            resources: "",
+          }),
+          ownerEmail: "teacher@classloop.test",
+        },
+      ],
+      personalMeetings: [],
+      draft: null,
+      demoLoaded: false,
+      classGroups: [],
+      rosterTemplates: [],
+      privacySettings: {
+        retentionDays: 180,
+        recordingConsentRequired: true,
+        allowStudentExport: true,
+        auditLogEnabled: true,
+        noTrainingOnStudentData: true,
+      },
+      auditLog: [],
+    },
+    { ownerEmail: "teacher@classloop.test" },
+  ),
 );

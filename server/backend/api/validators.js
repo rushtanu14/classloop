@@ -32,6 +32,9 @@ const metadataValue = (value, name) => {
   throw httpError(400, `${name} must be a string, number, or boolean.`);
 };
 
+// One pasted transcript line can be a long ASR paragraph; the body cap in cloud-state.js still bounds total size.
+const transcriptLineMax = 20_000;
+
 const optionalIsoDate = field.string({ max: 40, optional: true, pattern: isoDatePattern });
 const requiredIsoDate = field.string({ max: 40, pattern: isoDatePattern });
 const requiredText = (max) => field.string({ max, trim: false });
@@ -68,7 +71,7 @@ const resourceSchema = {
 const actionItemSchema = {
   id: requiredTrimmed(160, looseIdPattern),
   title: requiredTrimmed(220),
-  description: optionalText(2_000, undefined),
+  description: optionalText(transcriptLineMax, undefined),
   ownerId: optionalTrimmed(160, undefined, looseIdPattern),
   dueDate: field.string({ max: 80 }),
   status: field.enum(taskStatuses),
@@ -79,10 +82,10 @@ const participationEventSchema = {
   id: requiredTrimmed(160, looseIdPattern),
   studentId: requiredTrimmed(160, looseIdPattern),
   type: field.enum(participationTypes),
-  text: optionalText(4_000, ""),
+  text: optionalText(transcriptLineMax, ""),
   confidence: field.number({ min: 0, max: 1 }),
   approved: field.boolean({ optional: true, defaultValue: false }),
-  sourceLine: optionalText(4_000),
+  sourceLine: optionalText(transcriptLineMax),
   reviewRequired: field.boolean({ optional: true }),
 };
 
@@ -90,7 +93,7 @@ const followUpSchema = {
   studentId: requiredTrimmed(160, looseIdPattern),
   reminder: optionalText(4_000, ""),
   catchUp: optionalText(4_000, ""),
-  tasks: field.array(requiredTrimmed(300), { max: 50 }),
+  tasks: field.array(requiredTrimmed(transcriptLineMax), { max: 50 }),
   dueDate: field.string({ max: 80 }),
   status: field.enum(taskStatuses),
   score: field.number({ min: 0, max: 100 }),
@@ -98,7 +101,7 @@ const followUpSchema = {
 
 const unmatchedParticipantSchema = {
   name: requiredTrimmed(160),
-  lines: field.array(requiredText(2_000), { max: 50 }),
+  lines: field.array(requiredText(transcriptLineMax), { max: 50 }),
   suggestedStudentId: optionalTrimmed(160, undefined, looseIdPattern),
 };
 
@@ -162,7 +165,7 @@ const submissionSchema = {
 const transcriptSegmentSchema = {
   id: requiredTrimmed(160, looseIdPattern),
   speaker: requiredTrimmed(160),
-  text: requiredText(4_000),
+  text: requiredText(transcriptLineMax),
   startSeconds: field.number({ min: 0, max: 24 * 60 * 60, optional: true }),
   endSeconds: field.number({ min: 0, max: 24 * 60 * 60, optional: true }),
 };
@@ -174,7 +177,8 @@ const structuredTranscriptSchema = {
   language: optionalTrimmed(40),
   durationSeconds: field.number({ min: 0, max: 24 * 60 * 60, optional: true }),
   generatedAt: requiredIsoDate,
-  text: optionalText(300_000, ""),
+  // Legacy duplicate of the segments; clients no longer send it, so do not add an empty one.
+  text: optionalText(300_000),
   segments: field.array(field.object(transcriptSegmentSchema), { max: 5_000 }),
 };
 

@@ -3,6 +3,7 @@ import {
   cloudAuthStateFromSession,
   shouldQueueCloudRequest,
 } from "./cloudSync.js";
+import { parseCloudWorkspaceResponse } from "./cloudWorkspace.js";
 
 export type PlanTier = "free" | "pro";
 
@@ -59,7 +60,12 @@ export type CloudAccountOptions = {
   name?: string;
   redirectRoute?: string;
   source?: string;
+  /** false: report invalid_credentials instead of signing up a second cloud user for this email. */
+  createIfMissing?: boolean;
 };
+
+export const workspaceTooLargeMessage =
+  "This workspace is too large to save. Export or delete old sessions, then try again.";
 
 export const planCatalog = [
   {
@@ -617,7 +623,7 @@ export async function ensureCloudAccount(email: string, password: string, option
   if (signInResult.code === "not_configured" || signInResult.code === "email_confirmation_required") {
     return signInResult;
   }
-  if (signInResult.code !== "invalid_credentials") {
+  if (signInResult.code !== "invalid_credentials" || options.createIfMissing === false) {
     return signInResult;
   }
 
@@ -660,11 +666,53 @@ export async function cloudRequest<T>(path: string, options: RequestInit = {}, e
   }
   const data = await response.json().catch(() => ({}));
   if (!response.ok) {
-    throw new Error(data.error || "Cloud request failed. Try again later.");
+    // Vercel answers an oversized body with a non-JSON 413, so map the status rather than the message.
+    const message = response.status === 413 ? workspaceTooLargeMessage : data.error || "Cloud request failed. Try again later.";
+    throw Object.assign(new Error(message), { status: response.status });
   }
   return data as T;
 }
 
+export function isCloudConflictError(error: unknown) {
+  return (error as { status?: unknown } | null)?.status === 409;
+}
+
 export async function getCloudProfile(expectedEmail?: string) {
   return cloudRequest<CloudProfile>("/api/profile", {}, expectedEmail);
+}
+
+// Last cloud-state version this device downloaded or uploaded, per owner. Kept in memory only, so after a
+// reload the first upload asks before replacing the cloud copy.
+const syncedCloudVersions = new Map<string, string>();
+
+export function syncedCloudVersion(email: string) {
+  return syncedCloudVersions.get(normalizeCloudEmail(email));
+}
+
+export function rememberSyncedCloudVersion(email: string, updatedAt?: string | null) {
+  if (updatedAt) syncedCloudVersions.set(normalizeCloudEmail(email), updatedAt);
+  else syncedCloudVersions.delete(normalizeCloudEmail(email));
+}
+
+// PostgREST returns +00:00 timestamps while the PUT reply uses Z, so compare instants.
+export function isSameCloudVersion(left?: string | null, right?: string | null) {
+  if (!left || !right) return !left && !right;
+  return left === right || Date.parse(left) === Date.parse(right);
+}
+
+export async function getCloudWorkspaceState<T extends object>(ownerEmail: string) {
+  return parseCloudWorkspaceResponse<T>(
+    await cloudRequest<{ state: Partial<T>; updatedAt?: string } | null>("/api/cloud-state", {}, ownerEmail),
+  );
+}
+
+/** Conditional write: the server answers 409 unless the cloud copy is still at expectedUpdatedAt (or absent when omitted). */
+export async function putCloudWorkspaceState(ownerEmail: string, state: object, expectedUpdatedAt?: string | null) {
+  const query = expectedUpdatedAt ? `?expectedUpdatedAt=${encodeURIComponent(expectedUpdatedAt)}` : "";
+  const result = await cloudRequest<{ updatedAt?: string }>(
+    `/api/cloud-state${query}`,
+    { method: "PUT", body: JSON.stringify(state) },
+    ownerEmail,
+  );
+  return result.updatedAt;
 }

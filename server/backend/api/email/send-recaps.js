@@ -8,6 +8,7 @@ import {
   requireUser,
   sendApiError,
 } from "../_shared.js";
+import { writeWorkspaceState } from "../cloud-state.js";
 import { validateCloudWorkspaceStatePayload, validateEmailRecapPayload } from "../validators.js";
 
 const EMAIL_RATE_LIMIT = { endpoint: "email-send-recaps", limit: 30, windowMs: 10 * 60 * 1000 };
@@ -191,14 +192,17 @@ async function sendRecapEmails(session, onlyRecipients, includeAccessInstruction
   };
 }
 
-function markSessionEmailsSent(session, result) {
+export function markSessionEmailsSent(session, result) {
+  // Recipients accumulate across sends; delivery is complete only when no deliverable student is left.
+  const recipients = [...new Set([...(session.emailDelivery?.recipients ?? []), ...result.recipients].map(normalizeEmail))];
+  const remaining = deliverableStudents(session).filter((student) => !recipients.includes(studentEmail(student)));
   return {
     ...session,
     emailDelivery: {
-      status: "sent",
+      status: remaining.length ? "not_sent" : "sent",
       provider: result.provider,
       sentAt: result.sentAt,
-      recipients: result.recipients,
+      recipients,
       skipped: result.skipped,
       failed: result.failed,
       lastError: result.failed.length ? result.failed[0] : undefined,
@@ -223,12 +227,12 @@ function markSessionEmailsSent(session, result) {
 async function loadWorkspaceState(supabase, userId) {
   const { data, error } = await supabase
     .from("classloop_workspace_state")
-    .select("state")
+    .select("state, updated_at")
     .eq("owner_id", userId)
     .maybeSingle();
   if (error) throw error;
   if (!data?.state) throw httpError(404, "Hosted workspace state was not found.");
-  return data.state;
+  return { state: data.state, updatedAt: data.updated_at };
 }
 
 async function loadEmailDeliveryProfile(supabase, userId) {
@@ -242,14 +246,18 @@ async function loadEmailDeliveryProfile(supabase, userId) {
   return data;
 }
 
-export async function saveWorkspaceState(supabase, userId, ownerEmail, state) {
+export async function saveWorkspaceState(supabase, userId, ownerEmail, state, expectedUpdatedAt) {
   const payload = validateCloudWorkspaceStatePayload(state, { ownerEmail });
-  const { error } = await supabase.from("classloop_workspace_state").upsert({
-    owner_id: userId,
-    state: payload,
-    updated_at: new Date().toISOString(),
-  });
-  if (error) throw error;
+  return writeWorkspaceState(supabase, userId, payload, expectedUpdatedAt);
+}
+
+function withSessionEmailsSent(state, sessionId, result) {
+  const sessions = Array.isArray(state.sessions) ? state.sessions : [];
+  if (!sessions.some((item) => item.id === sessionId)) return null;
+  return {
+    ...state,
+    sessions: sessions.map((item) => (item.id === sessionId ? markSessionEmailsSent(item, result) : item)),
+  };
 }
 
 export default async function handler(request, response) {
@@ -265,21 +273,24 @@ export default async function handler(request, response) {
       }),
     );
 
-    const state = await loadWorkspaceState(supabase, user.id);
+    const { state, updatedAt } = await loadWorkspaceState(supabase, user.id);
     const profile = await loadEmailDeliveryProfile(supabase, user.id);
     const sessions = Array.isArray(state.sessions) ? state.sessions : [];
-    const sessionIndex = sessions.findIndex((item) => item.id === body.sessionId);
-    const session = sessions[sessionIndex];
+    const session = sessions.find((item) => item.id === body.sessionId);
     if (!session) throw httpError(404, "Published session was not found.");
     if (session.status !== "published") throw httpError(409, "Publish the session before sending recap emails.");
     assertRecapEmailAuthorization({ user, profile, session });
 
     const result = await sendRecapEmails(session, body.recipients, body.includeAccessInstructions);
-    const nextState = {
-      ...state,
-      sessions: sessions.map((item, index) => (index === sessionIndex ? markSessionEmailsSent(item, result) : item)),
-    };
-    await saveWorkspaceState(supabase, user.id, user.email, nextState);
+    try {
+      await saveWorkspaceState(supabase, user.id, user.email, withSessionEmailsSent(state, body.sessionId, result), updatedAt);
+    } catch (error) {
+      if (error?.statusCode !== 409) throw error;
+      // Another device saved while mail was going out: record delivery on that copy instead of restoring ours.
+      const fresh = await loadWorkspaceState(supabase, user.id);
+      const freshState = withSessionEmailsSent(fresh.state, body.sessionId, result);
+      if (freshState) await saveWorkspaceState(supabase, user.id, user.email, freshState, fresh.updatedAt);
+    }
 
     return json(response, 200, result);
   } catch (error) {

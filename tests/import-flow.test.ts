@@ -1047,9 +1047,10 @@ assertEqual(fileSession.students.length, 18, "file transcript path should preser
 assert(fileSession.participationEvents.length > 0, "file transcript path should generate participation events");
 assertEqual(fileSession.resources.length, 2, "file transcript path should preserve resource extraction");
 
+const whisperTranscriptText = `Unknown speaker: We should schedule a follow-up sync next week.
+Rushil: I will send the product notes to teammate@classloop.test by Friday.`;
 const whisperStructuredTranscript = createStructuredTranscriptFromText(
-  `Unknown speaker: We should schedule a follow-up sync next week.
-Rushil: I will send the product notes to teammate@classloop.test by Friday.`,
+  whisperTranscriptText,
   {
     title: "Whisper recording transcript",
     source: "whisper_transcription",
@@ -1060,7 +1061,7 @@ Rushil: I will send the product notes to teammate@classloop.test by Friday.`,
 const whisperSession = createGeneratedSession({
   title: "Whisper class recording",
   template: "General classroom",
-  transcript: whisperStructuredTranscript.text,
+  transcript: whisperTranscriptText,
   notes: "",
   roster: "Rushil Agrawal, rushil@classloop.test",
   resources: "",
@@ -1074,9 +1075,10 @@ assert(
   "class sessions should keep cleaned speaker labels for the transcript panel",
 );
 
+const personalTranscriptText = `Rushil: We need a next planning call with teammate@classloop.test.
+Alex: Please create the docs summary and send the follow-up email after review.`;
 const personalStructuredTranscript = createStructuredTranscriptFromText(
-  `Rushil: We need a next planning call with teammate@classloop.test.
-Alex: Please create the docs summary and send the follow-up email after review.`,
+  personalTranscriptText,
   {
     title: "Individual meeting transcript",
     source: "screen_recording",
@@ -1086,7 +1088,7 @@ Alex: Please create the docs summary and send the follow-up email after review.`
 const personalWhisperMeeting = createPersonalMeetingDraft({
   ownerEmail: "individual@classloop.test",
   title: "Individual launch sync",
-  minutes: personalStructuredTranscript.text,
+  minutes: personalTranscriptText,
   structuredTranscript: personalStructuredTranscript,
 });
 assertEqual(personalWhisperMeeting.structuredTranscript?.source, "screen_recording", "individual meetings should preserve recording transcript source");

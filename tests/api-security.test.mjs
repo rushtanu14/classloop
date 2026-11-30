@@ -4,7 +4,12 @@ import fs from "node:fs";
 import vm from "node:vm";
 import { assertCronAuthorization } from "../server/backend/api/ops/supabase-keepalive.js";
 import { assertIpRateLimit, httpError, readJsonBody, sendApiError } from "../server/backend/api/_shared.js";
-import { cloudStateReadResponse } from "../server/backend/api/cloud-state.js";
+import {
+  cloudStateReadResponse,
+  expectedUpdatedAtFromRequest,
+  writeWorkspaceState,
+} from "../server/backend/api/cloud-state.js";
+import { ensureProfile } from "../server/backend/api/profile.js";
 import {
   validateBillingAccountPayload,
   validateCheckoutPayload,
@@ -18,6 +23,7 @@ import { billingPortalSessionOptions } from "../server/backend/api/billing/porta
 import { applyManualProGrantToRow } from "../server/backend/api/billing/manual-pro.js";
 import {
   assertRecapEmailAuthorization,
+  markSessionEmailsSent,
   saveWorkspaceState,
   studentEmail,
 } from "../server/backend/api/email/send-recaps.js";
@@ -744,40 +750,166 @@ assertThrowsStatus(
   400,
   /must not include local identity or billing fields/i,
 );
-let savedWorkspaceRow = null;
-await saveWorkspaceState(
-  {
-    from: (table) => {
-      assert.equal(table, "classloop_workspace_state");
+// Fake classloop_workspace_state table that applies update().eq().eq() and insert() like PostgREST.
+function fakeWorkspaceTable(row = null) {
+  const table = { row, writes: [] };
+  const client = {
+    from: (name) => {
+      assert.equal(name, "classloop_workspace_state");
       return {
-        upsert: async (row) => {
-          savedWorkspaceRow = row;
-          return { error: null };
+        update: (values) => {
+          const filters = {};
+          const chain = {
+            eq: (column, value) => {
+              filters[column] = value;
+              return chain;
+            },
+            select: async () => {
+              const matches =
+                table.row &&
+                table.row.owner_id === filters.owner_id &&
+                Date.parse(table.row.updated_at) === Date.parse(filters.updated_at);
+              if (!matches) return { data: [], error: null };
+              table.row = { ...table.row, ...values };
+              table.writes.push({ kind: "update", values, filters });
+              return { data: [{ owner_id: table.row.owner_id }], error: null };
+            },
+          };
+          return chain;
         },
+        insert: (values) => ({
+          select: async () => {
+            if (table.row) return { data: null, error: { code: "23505", message: "duplicate key" } };
+            table.row = values;
+            table.writes.push({ kind: "insert", values });
+            return { data: [{ owner_id: values.owner_id }], error: null };
+          },
+        }),
       };
     },
-  },
-  "teacher-user-id",
-  authenticatedOwnerEmail,
-  validWorkspaceState,
-);
-assert.equal(savedWorkspaceRow.owner_id, "teacher-user-id");
+  };
+  return { table, client };
+}
+
+const firstSave = fakeWorkspaceTable();
+const firstVersion = await saveWorkspaceState(firstSave.client, "teacher-user-id", authenticatedOwnerEmail, validWorkspaceState);
+assert.equal(firstSave.table.row.owner_id, "teacher-user-id");
 assert.deepEqual(
-  savedWorkspaceRow.state,
+  firstSave.table.row.state,
   validWorkspaceState,
   "Post-send delivery state must pass authenticated-owner validation before persistence.",
 );
+assert.equal(firstSave.table.row.updated_at, firstVersion, "The stored and returned cloud versions must be the same timestamp.");
+
+const existingCloud = fakeWorkspaceTable({
+  owner_id: "teacher-user-id",
+  state: ownedWorkspaceState,
+  updated_at: "2026-07-27T12:00:00.123+00:00",
+});
+await assert.rejects(
+  writeWorkspaceState(existingCloud.client, "teacher-user-id", validWorkspaceState, null),
+  (error) => error.statusCode === 409,
+  "A device that never read the cloud copy must not replace an existing one.",
+);
+await assert.rejects(
+  writeWorkspaceState(existingCloud.client, "teacher-user-id", validWorkspaceState, "2026-07-27T11:00:00.000Z"),
+  (error) => error.statusCode === 409 && /changed since this device last synced/i.test(error.message),
+  "A stale device must get 409 instead of overwriting newer cloud work.",
+);
+assert.equal(existingCloud.table.row.state, ownedWorkspaceState, "Rejected writes must leave the cloud copy untouched.");
+const nextVersion = await writeWorkspaceState(
+  existingCloud.client,
+  "teacher-user-id",
+  validWorkspaceState,
+  "2026-07-27T12:00:00.123Z",
+);
+assert.equal(existingCloud.table.row.updated_at, nextVersion, "A current device's write stores the returned version.");
+assert.deepEqual(existingCloud.table.writes[0].filters, {
+  owner_id: "teacher-user-id",
+  updated_at: "2026-07-27T12:00:00.123Z",
+});
+
+assert.equal(expectedUpdatedAtFromRequest({ url: "/api/cloud-state" }), null);
+assert.equal(
+  expectedUpdatedAtFromRequest({ url: "/api/cloud-state?expectedUpdatedAt=2026-07-27T12%3A00%3A00.123%2B00%3A00" }),
+  "2026-07-27T12:00:00.123+00:00",
+);
+assert.equal(
+  expectedUpdatedAtFromRequest({ query: { route: "cloud-state", expectedUpdatedAt: "2026-07-27T12:00:00.123Z" } }),
+  "2026-07-27T12:00:00.123Z",
+);
+assertThrowsStatus(() => expectedUpdatedAtFromRequest({ url: "/api/cloud-state?expectedUpdatedAt=yesterday" }), 400);
+
 const cloudRead = cloudStateReadResponse({
   state: validWorkspaceState,
   updated_at: "2026-07-27T12:00:00.000Z",
 });
-assert.equal(cloudRead.payload, validWorkspaceState, "Cloud GET should preserve the legacy raw workspace response.");
-assert.equal(cloudRead.headers["X-ClassLoop-Updated-At"], "2026-07-27T12:00:00.000Z");
-assert.equal(
-  Object.hasOwn(cloudRead.payload, "state"),
-  false,
-  "Cloud GET must not wrap workspace data in a state property that legacy clients ignore.",
+assert.deepEqual(
+  cloudRead,
+  { state: validWorkspaceState, updatedAt: "2026-07-27T12:00:00.000Z" },
+  "Cloud GET returns the version in the body because the desktop proxies drop custom response headers.",
 );
+assert.deepEqual(cloudStateReadResponse(null), { state: null, updatedAt: null });
+
+const deliverySession = validCloudSession({
+  students: [
+    { id: "maya", name: "Maya", email: "maya@classloop.test", avatarColor: "#10b981", aliases: [] },
+    { id: "jordan", name: "Jordan", email: "jordan@classloop.test", avatarColor: "#10b981", aliases: [] },
+  ],
+});
+const partialDelivery = markSessionEmailsSent(deliverySession, {
+  provider: "SMTP",
+  sentAt: "2026-07-27T12:00:00.000Z",
+  recipients: ["maya@classloop.test"],
+  skipped: [],
+  failed: ["jordan@classloop.test: mailbox unavailable"],
+});
+assert.equal(partialDelivery.emailDelivery.status, "not_sent", "A partial send must leave the failed student retryable.");
+const completedDelivery = markSessionEmailsSent(partialDelivery, {
+  provider: "SMTP",
+  sentAt: "2026-07-27T12:05:00.000Z",
+  recipients: ["jordan@classloop.test"],
+  skipped: [],
+  failed: [],
+});
+assert.deepEqual(completedDelivery.emailDelivery.recipients, ["maya@classloop.test", "jordan@classloop.test"]);
+assert.equal(completedDelivery.emailDelivery.status, "sent", "Delivery is complete once every deliverable student has it.");
+assert.equal(completedDelivery.deliveryLogs.length, 2, "Each send attempt keeps its own delivery log.");
+
+function fakeProfileTable(row) {
+  const updates = [];
+  return {
+    updates,
+    client: {
+      from: (name) => {
+        assert.equal(name, "classloop_profiles");
+        return {
+          select: () => ({ eq: () => ({ maybeSingle: async () => ({ data: row, error: null }) }) }),
+          update: (values) => {
+            updates.push(values);
+            return { eq: () => ({ select: () => ({ single: async () => ({ data: { ...row, ...values }, error: null }) }) }) };
+          },
+        };
+      },
+    },
+  };
+}
+const unchangedProfile = fakeProfileTable({ email: "teacher@classloop.test", role: "teacher", plan_tier: "free" });
+await ensureProfile(unchangedProfile.client, { id: "teacher-1", email: " Teacher@ClassLoop.test " });
+assert.equal(unchangedProfile.updates.length, 0, "Normal profile reads must not write.");
+const renamedProfile = fakeProfileTable({ email: "old-teacher@classloop.test", role: "teacher", plan_tier: "free" });
+const refreshedProfile = await ensureProfile(renamedProfile.client, { id: "teacher-1", email: "new-teacher@classloop.test" });
+assert.equal(refreshedProfile.email, "new-teacher@classloop.test", "A confirmed auth email change must refresh the profile email.");
+const movedOwnerProfile = fakeProfileTable({
+  email: "rushilcpm02@gmail.com",
+  role: "teacher",
+  plan_tier: "pro",
+  subscription_status: "active",
+  stripe_customer_id: "manual_pro_rushilcpm02_gmail_com",
+  subscription_id: "manual_pro_owner_grant",
+});
+const movedProfile = await ensureProfile(movedOwnerProfile.client, { id: "owner-1", email: "someone-else@classloop.test" });
+assert.equal(movedProfile.plan_tier, "free", "The included owner grant must not follow the account to another email.");
 assertThrowsStatus(
   () =>
     validateCloudWorkspaceStatePayload(

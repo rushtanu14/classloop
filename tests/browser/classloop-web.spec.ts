@@ -35,6 +35,48 @@ test("public root opens the download landing page instead of the upgrade screen"
   expect(new URL(page.url()).hash).toBe("");
 });
 
+test("hosted dashboard keeps cloud sign-up but never creates a local-only account", async ({ page, baseURL }) => {
+  // A non-loopback hostname makes a local dev server behave like the hosted site (*.localhost still resolves here).
+  const hostedUrl = new URL("/#/dashboard", baseURL ?? "https://classloop-followup.vercel.app/");
+  if (["127.0.0.1", "localhost"].includes(hostedUrl.hostname)) hostedUrl.hostname = "classloop-hosted.localhost";
+  const email = `hosted-signup-${Date.now().toString(36)}@classloop.test`;
+  // Never create a real cloud user from a smoke test: answer sign-up as "confirm your email first".
+  await page.route("**/auth/v1/signup**", async (route) => {
+    await route.fulfill({
+      status: 200,
+      contentType: "application/json",
+      body: JSON.stringify({
+        user: {
+          id: "00000000-0000-4000-8000-000000000999",
+          aud: "authenticated",
+          email,
+          email_confirmed_at: null,
+          identities: [{ id: "00000000-0000-4000-8000-000000000999", provider: "email" }],
+        },
+      }),
+    });
+  });
+
+  await gotoHostedRoute(page, hostedUrl.toString());
+  const entryCreate = page.locator(".auth-entry-actions").getByRole("button", { name: /^create account$/i });
+  await entryCreate.or(page.locator(".auth-mode-link")).first().click();
+  await expect(page.getByText(/Create your ClassLoop account/i)).toBeVisible();
+  await page.getByRole("tab", { name: /^class$/i }).click();
+  await page.getByRole("tab", { name: /^teacher$/i }).click();
+  await page.getByPlaceholder("Your name").fill("Hosted Signup Teacher");
+  await page.getByPlaceholder("name@example.com").fill(email);
+  await page.getByPlaceholder("Enter password", { exact: true }).fill("hosted-signup-password");
+  await page.getByPlaceholder("Re-enter password").fill("hosted-signup-password");
+  await page.locator("form.login-form button[type='submit']").click();
+
+  // Cloud builds wait for email confirmation; builds without cloud refuse. Neither keeps a local-only account.
+  await expect(
+    page.getByText(/check your inbox|confirm your email|sample-only/i).first(),
+  ).toBeVisible();
+  await expect(page.getByRole("button", { name: /continue on this device/i })).toHaveCount(0);
+  await expect(page.getByText("Today in ClassLoop")).toHaveCount(0);
+});
+
 test("hosted web landing and sample-only demo are usable", async ({ page }) => {
   await gotoHostedRoute(page, "/?demoOnly=1");
   await expect(page.getByRole("heading", { name: /download classloop/i })).toBeVisible();

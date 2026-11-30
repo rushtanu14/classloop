@@ -8,13 +8,70 @@ type CloudStateCall = {
   method: string;
   authorization: string;
   body: Record<string, unknown> | null;
+  expectedUpdatedAt: string | null;
+  status: number;
 };
+
+type CloudCopy = { state: Record<string, unknown>; updatedAt: string };
 
 type CloudMock = {
   tokenRequests: number;
   cloudStateCalls: CloudStateCall[];
   logoutShouldFail: boolean;
+  remote: CloudCopy | null;
 };
+
+function remoteWorkspace(
+  email: string,
+  { classes = [] as string[], sessions = [] as Record<string, unknown>[] } = {},
+): Record<string, unknown> {
+  return {
+    sessions,
+    personalMeetings: [],
+    draft: null,
+    demoLoaded: false,
+    classGroups: classes.map((name, index) => classGroup(`remote-cloud-controls-class-${index}`, email, name)),
+    rosterTemplates: [],
+    privacySettings: {
+      retentionDays: 180,
+      recordingConsentRequired: true,
+      allowStudentExport: true,
+      auditLogEnabled: false,
+      noTrainingOnStudentData: true,
+    },
+    auditLog: [],
+  };
+}
+
+function minimalSession(id: string, ownerEmail: string, title: string) {
+  return {
+    id,
+    ownerEmail,
+    isDemo: false,
+    title,
+    type: "General classroom",
+    date: "2026-07-28",
+    status: "published",
+    students: [],
+    transcript: "Ms. Rivera: Today we reviewed loops.",
+    notes: "",
+    structuredTranscript: {
+      title: `${title} transcript`,
+      source: "paste",
+      generatedAt: "2026-07-28T12:00:00.000Z",
+      text: "Ms. Rivera: Today we reviewed loops.",
+      segments: [{ id: "transcript-loops", speaker: "Ms. Rivera", text: "Today we reviewed loops." }],
+    },
+    recap: `${title} recap`,
+    essentialQuestions: [],
+    attendance: {},
+    resources: [],
+    actionItems: [],
+    participationEvents: [],
+    followUps: [],
+    unmatchedParticipants: [],
+  };
+}
 
 function classGroup(id: string, ownerEmail: string, name: string) {
   const timestamp = "2026-07-28T12:00:00.000Z";
@@ -56,10 +113,12 @@ async function resetAndSeedLocalTeacher(
     email,
     password,
     localClassName,
+    localSessions = [],
   }: {
     email: string;
     password: string;
-    localClassName: string;
+    localClassName?: string;
+    localSessions?: Record<string, unknown>[];
   },
 ) {
   await page.goto("/#/dashboard");
@@ -71,7 +130,7 @@ async function resetAndSeedLocalTeacher(
   await openSignInForm(page);
 
   await page.evaluate(
-    async ({ email: accountEmail, password: accountPassword, localClassName: className }) => {
+    async ({ email: accountEmail, password: accountPassword, localClassName: className, localSessions: sessions }) => {
       const passwordBytes = new TextEncoder().encode(accountPassword);
       const digest = await crypto.subtle.digest("SHA-256", passwordBytes);
       const passwordHash = Array.from(new Uint8Array(digest))
@@ -93,21 +152,24 @@ async function resetAndSeedLocalTeacher(
           },
         ]),
       );
-      localStorage.setItem(
-        "classloop:class-groups:v1",
-        JSON.stringify([
-          {
-            id: "local-cloud-controls-class",
-            ownerEmail: accountEmail,
-            name: className,
-            description: `${className} browser fixture`,
-            defaultSessionType: "General classroom",
-            students: [],
-            createdAt: timestamp,
-            updatedAt: timestamp,
-          },
-        ]),
-      );
+      if (className) {
+        localStorage.setItem(
+          "classloop:class-groups:v1",
+          JSON.stringify([
+            {
+              id: "local-cloud-controls-class",
+              ownerEmail: accountEmail,
+              name: className,
+              description: `${className} browser fixture`,
+              defaultSessionType: "General classroom",
+              students: [],
+              createdAt: timestamp,
+              updatedAt: timestamp,
+            },
+          ]),
+        );
+      }
+      if (sessions.length) localStorage.setItem("classloop:sessions:v3", JSON.stringify(sessions));
       localStorage.setItem(
         "classloop:privacy:v1",
         JSON.stringify({
@@ -119,7 +181,7 @@ async function resetAndSeedLocalTeacher(
         }),
       );
     },
-    { email, password, localClassName },
+    { email, password, localClassName, localSessions },
   );
 
   await page.reload();
@@ -181,12 +243,16 @@ async function fulfillJson(route: Route, body: unknown, status = 200) {
   });
 }
 
-async function mockCloudBackend(page: Page, email: string, remoteClassName: string): Promise<CloudMock> {
+// Mirrors server/backend/api/cloud-state.js: GET returns { state, updatedAt }; PUT is a compare-and-swap on
+// ?expectedUpdatedAt and answers 409 when the cloud copy moved on (or exists when no version was sent).
+async function mockCloudBackend(page: Page, email: string, remote: CloudCopy | null): Promise<CloudMock> {
   const mock: CloudMock = {
     tokenRequests: 0,
     cloudStateCalls: [],
     logoutShouldFail: false,
+    remote,
   };
+  let writes = 0;
   const fakeUser = {
     id: "00000000-0000-4000-8000-000000000789",
     aud: "authenticated",
@@ -241,37 +307,39 @@ async function mockCloudBackend(page: Page, email: string, remoteClassName: stri
   await page.route("**/api/integrations/status", async (route) => {
     await fulfillJson(route, {});
   });
-  await page.route("**/api/cloud-state", async (route) => {
+  await page.route("**/api/cloud-state**", async (route) => {
     const request = route.request();
     const method = request.method();
-    mock.cloudStateCalls.push({
+    const expectedUpdatedAt = new URL(request.url()).searchParams.get("expectedUpdatedAt");
+    const call: CloudStateCall = {
       method,
       authorization: request.headers().authorization ?? "",
       body:
         method === "PUT"
           ? (JSON.parse(request.postData() ?? "{}") as Record<string, unknown>)
           : null,
-    });
+      expectedUpdatedAt,
+      status: 200,
+    };
+    mock.cloudStateCalls.push(call);
 
     if (method === "GET") {
-      await fulfillJson(route, {
-        state: {
-          sessions: [],
-          personalMeetings: [],
-          draft: null,
-          demoLoaded: false,
-          classGroups: [
-            classGroup("remote-cloud-controls-class", email, remoteClassName),
-          ],
-          rosterTemplates: [],
-          auditLog: [],
-        },
-        updatedAt: "2026-07-28T18:30:00.000Z",
-      });
+      await fulfillJson(route, { state: mock.remote?.state ?? null, updatedAt: mock.remote?.updatedAt ?? null });
       return;
     }
 
-    await fulfillJson(route, { ok: true, updatedAt: "2026-07-28T18:31:00.000Z" });
+    const stale = mock.remote
+      ? !expectedUpdatedAt || Date.parse(expectedUpdatedAt) !== Date.parse(mock.remote.updatedAt)
+      : Boolean(expectedUpdatedAt);
+    if (stale) {
+      call.status = 409;
+      await fulfillJson(route, { error: "The cloud copy changed since this device last synced." }, 409);
+      return;
+    }
+    writes += 1;
+    const updatedAt = new Date(Date.UTC(2026, 6, 29, 9, writes)).toISOString();
+    mock.remote = { state: call.body ?? {}, updatedAt };
+    await fulfillJson(route, { ok: true, updatedAt });
   });
 
   return mock;
@@ -293,9 +361,17 @@ test.describe("Cloud workspace controls", () => {
     await page.addInitScript(() => {
       (window as Window & { __CLASSLOOP_TEST_AUTO_CLOUD__?: boolean }).__CLASSLOOP_TEST_AUTO_CLOUD__ = true;
     });
-    const cloud = await mockCloudBackend(page, email, remoteClassName);
+    const cloud = await mockCloudBackend(page, email, {
+      state: remoteWorkspace(email, { classes: [`Earlier cloud class ${runId}`] }),
+      updatedAt: "2026-07-28T18:30:00.000+00:00",
+    });
 
-    await resetAndSeedLocalTeacher(page, { email, password, localClassName });
+    await resetAndSeedLocalTeacher(page, {
+      email,
+      password,
+      localClassName,
+      localSessions: [minimalSession("legacy-text-session", email, `Legacy transcript ${runId}`)],
+    });
     await openPlanOptions(page);
     await expect(page.getByText(`Connected as ${email}`)).toBeVisible({ timeout: 15_000 });
     await expect(page.getByLabel("Cloud email", { exact: true })).toHaveCount(0);
@@ -311,12 +387,17 @@ test.describe("Cloud workspace controls", () => {
       })
       .toBeGreaterThan(0);
 
+    // This device never synced, so the cloud copy wins unless the teacher explicitly replaces it.
     let controls = await openCloudControls(page);
+    const overwriteConfirm = handleNextConfirm(page, "accept");
     await controls.getByRole("button", { name: /Upload this device/i }).click();
+    await expect(overwriteConfirm).resolves.toMatch(/may have changes this device has not downloaded/i);
     await expect(page.getByText("Uploaded this account's workspace to cloud sync.")).toBeVisible();
-    await expect.poll(() => cloud.cloudStateCalls.filter((call) => call.method === "PUT").length).toBe(1);
+    await expect.poll(() => cloud.cloudStateCalls.filter((call) => call.method === "PUT").length).toBe(2);
 
-    const upload = cloud.cloudStateCalls.find((call) => call.method === "PUT");
+    const [rejectedUpload, upload] = cloud.cloudStateCalls.filter((call) => call.method === "PUT");
+    expect(rejectedUpload).toMatchObject({ status: 409, expectedUpdatedAt: null });
+    expect(upload).toMatchObject({ status: 200, expectedUpdatedAt: "2026-07-28T18:30:00.000+00:00" });
     expect(upload?.authorization).toBe(`Bearer ${supabaseAccessToken}`);
     expect(upload?.body).not.toHaveProperty("accounts");
     expect(upload?.body).not.toHaveProperty("billingProfile");
@@ -326,14 +407,24 @@ test.describe("Cloud workspace controls", () => {
         name: localClassName,
       }),
     ]);
+    const uploadedSessions = upload?.body?.sessions as Array<{ structuredTranscript?: Record<string, unknown> }>;
+    expect(uploadedSessions).toHaveLength(1);
+    expect(uploadedSessions[0].structuredTranscript?.segments).toHaveLength(1);
+    expect(uploadedSessions[0].structuredTranscript).not.toHaveProperty("text");
+
+    // Another device uploads newer work.
+    cloud.remote = {
+      state: remoteWorkspace(email, { classes: [remoteClassName] }),
+      updatedAt: "2026-07-28T19:00:00.000Z",
+    };
 
     const dismissedConfirm = handleNextConfirm(page, "dismiss");
     await controls.getByRole("button", { name: /Download cloud copy/i }).click();
     await expect(dismissedConfirm).resolves.toMatch(
-      /Replace this account's local workspace with the cloud copy/i,
+      /Replace this account's local workspace with the cloud copy saved /i,
     );
     await expect(page.getByText("Cloud download canceled. Local work was not changed.")).toBeVisible();
-    await expect.poll(() => cloud.cloudStateCalls.filter((call) => call.method === "GET").length).toBe(1);
+    await expect.poll(() => cloud.cloudStateCalls.filter((call) => call.method === "GET").length).toBe(2);
 
     await page.getByRole("button", { name: /^classes$/i }).click();
     await expect(page.getByText(localClassName, { exact: true })).toBeVisible();
@@ -348,13 +439,23 @@ test.describe("Cloud workspace controls", () => {
       /Replace this account's local workspace with the cloud copy/i,
     );
     await expect(page.getByText("Downloaded this account's cloud workspace to this device.")).toBeVisible();
-    await expect.poll(() => cloud.cloudStateCalls.filter((call) => call.method === "GET").length).toBe(2);
+    await expect.poll(() => cloud.cloudStateCalls.filter((call) => call.method === "GET").length).toBe(3);
 
     const downloads = cloud.cloudStateCalls.filter((call) => call.method === "GET");
     expect(downloads.every((call) => call.authorization === `Bearer ${supabaseAccessToken}`)).toBe(true);
     await page.getByRole("button", { name: /^classes$/i }).click();
     await expect(page.getByText(remoteClassName, { exact: true })).toBeVisible();
     await expect(page.getByText(localClassName, { exact: true })).toHaveCount(0);
+
+    // After downloading, this device is in step, so its next upload replaces the cloud copy without a prompt.
+    await openPlanOptions(page);
+    controls = await openCloudControls(page);
+    await controls.getByRole("button", { name: /Upload this device/i }).click();
+    await expect.poll(() => cloud.cloudStateCalls.filter((call) => call.method === "PUT").length).toBe(3);
+    expect(cloud.cloudStateCalls.filter((call) => call.method === "PUT")[2]).toMatchObject({
+      status: 200,
+      expectedUpdatedAt: "2026-07-28T19:00:00.000Z",
+    });
 
     await page.reload();
     await page.goto("/#/dashboard");
@@ -385,12 +486,105 @@ test.describe("Cloud workspace controls", () => {
     await expect.poll(() => supabaseSessionStorageKeys(page)).toEqual({ local: [], session: [] });
   });
 
+  test("a stale device cannot overwrite newer cloud work, and an empty device asks before uploading", async ({
+    page,
+  }) => {
+    const runId = Date.now().toString(36);
+    const email = `cloud-stale-${runId}@classloop.test`;
+    const password = `cloud-stale-password-${runId}`;
+    const newerClassName = `Newer cloud class ${runId}`;
+    await page.addInitScript(() => {
+      (window as Window & { __CLASSLOOP_TEST_AUTO_CLOUD__?: boolean }).__CLASSLOOP_TEST_AUTO_CLOUD__ = true;
+    });
+    const cloud = await mockCloudBackend(page, email, {
+      state: remoteWorkspace(email, { classes: [`First cloud class ${runId}`] }),
+      updatedAt: "2026-07-28T18:30:00.000Z",
+    });
+    await resetAndSeedLocalTeacher(page, { email, password });
+    await openPlanOptions(page);
+    await expect(page.getByText(`Connected as ${email}`)).toBeVisible({ timeout: 15_000 });
+
+    const controls = await openCloudControls(page);
+    const emptyConfirm = handleNextConfirm(page, "dismiss");
+    await controls.getByRole("button", { name: /Upload this device/i }).click();
+    await expect(emptyConfirm).resolves.toMatch(/replaces the cloud copy with an empty workspace/i);
+    await expect(page.getByText("Upload canceled. The cloud copy was not changed.")).toBeVisible();
+    expect(cloud.cloudStateCalls.filter((call) => call.method === "PUT")).toHaveLength(0);
+
+    // Sync this empty device with the cloud copy, then let another device save newer work.
+    await controls.getByRole("button", { name: /Download cloud copy/i }).click();
+    await expect(page.getByText("Downloaded this account's cloud workspace to this device.")).toBeVisible();
+    const newerCopy = {
+      state: remoteWorkspace(email, { classes: [newerClassName] }),
+      updatedAt: "2026-07-28T20:00:00.000Z",
+    };
+    cloud.remote = newerCopy;
+
+    const conflictConfirm = handleNextConfirm(page, "dismiss");
+    await controls.getByRole("button", { name: /Upload this device/i }).click();
+    await expect(conflictConfirm).resolves.toMatch(/cloud copy saved .* may have changes this device has not downloaded/i);
+    await expect(
+      page.getByText("Upload canceled. Download the cloud copy first to keep changes from other devices."),
+    ).toBeVisible();
+    const puts = cloud.cloudStateCalls.filter((call) => call.method === "PUT");
+    expect(puts).toHaveLength(1);
+    expect(puts[0]).toMatchObject({ status: 409, expectedUpdatedAt: "2026-07-28T18:30:00.000Z" });
+    expect(cloud.remote).toBe(newerCopy);
+  });
+
+  test("deleting a session edits the cloud copy instead of replacing it with this device's workspace", async ({
+    page,
+  }) => {
+    const runId = Date.now().toString(36);
+    const email = `cloud-delete-${runId}@classloop.test`;
+    const password = `cloud-delete-password-${runId}`;
+    const localSession = minimalSession("session-delete-me", email, `Delete me ${runId}`);
+    const otherDeviceSession = minimalSession("session-other-device", email, `Other device ${runId}`);
+    await page.addInitScript(() => {
+      (window as Window & { __CLASSLOOP_TEST_AUTO_CLOUD__?: boolean }).__CLASSLOOP_TEST_AUTO_CLOUD__ = true;
+    });
+    const cloud = await mockCloudBackend(page, email, {
+      state: remoteWorkspace(email, {
+        classes: [`Other device class ${runId}`],
+        sessions: [localSession, otherDeviceSession],
+      }),
+      updatedAt: "2026-07-28T18:30:00.000+00:00",
+    });
+    await resetAndSeedLocalTeacher(page, {
+      email,
+      password,
+      localClassName: `Local only class ${runId}`,
+      localSessions: [localSession],
+    });
+    await openPlanOptions(page);
+    await expect(page.getByText(`Connected as ${email}`)).toBeVisible({ timeout: 15_000 });
+
+    await page.goto(`/#/report?session=${localSession.id}`);
+    await expect(page.getByRole("heading", { name: localSession.title })).toBeVisible();
+    const deleteConfirm = handleNextConfirm(page, "accept");
+    await page.getByRole("button", { name: /^delete session$/i }).click();
+    await expect(deleteConfirm).resolves.toMatch(/Delete "Delete me/);
+
+    await expect.poll(() => cloud.cloudStateCalls.filter((call) => call.method === "PUT").length).toBe(1);
+    const write = cloud.cloudStateCalls.find((call) => call.method === "PUT");
+    expect(write).toMatchObject({ status: 200, expectedUpdatedAt: "2026-07-28T18:30:00.000+00:00" });
+    expect((write?.body?.sessions as Array<{ id: string }>).map((session) => session.id)).toEqual([
+      otherDeviceSession.id,
+    ]);
+    expect(write?.body?.classGroups).toEqual([
+      expect.objectContaining({ name: `Other device class ${runId}` }),
+    ]);
+  });
+
   test("disconnected users can only start cloud login from the main sign-in page", async ({ page }) => {
     const runId = Date.now().toString(36);
     const email = `cloud-owner-${runId}@classloop.test`;
     const differentEmail = `different-cloud-${runId}@classloop.test`;
     const password = `cloud-owner-password-${runId}`;
-    const cloud = await mockCloudBackend(page, differentEmail, `Unused cloud class ${runId}`);
+    const cloud = await mockCloudBackend(page, differentEmail, {
+      state: remoteWorkspace(differentEmail, { classes: [`Unused cloud class ${runId}`] }),
+      updatedAt: "2026-07-28T18:30:00.000Z",
+    });
 
     await resetAndSeedLocalTeacher(page, {
       email,

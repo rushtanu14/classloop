@@ -73,7 +73,6 @@ export function createStructuredTranscriptFromSegments(
     language: options.language,
     durationSeconds: options.durationSeconds,
     generatedAt: new Date().toISOString(),
-    text: normalizedSegments.map((segment) => `${segment.speaker}: ${segment.text}`).join("\n"),
     segments: normalizedSegments,
   };
 }

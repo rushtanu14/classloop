@@ -1,15 +1,44 @@
-import { assertIpRateLimit, json, methodNotAllowed, readJsonBody, requireUser, sendApiError } from "./_shared.js";
+import { assertIpRateLimit, httpError, json, methodNotAllowed, readJsonBody, requireUser, sendApiError } from "./_shared.js";
 import { validateCloudWorkspaceStatePayload } from "./validators.js";
 
 const CLOUD_STATE_RATE_LIMIT = { endpoint: "cloud-state", limit: 120, windowMs: 60 * 1000 };
 const CLOUD_STATE_BODY_MAX_BYTES = 3_500_000;
 
+// The version travels in the body and query string because the desktop proxies drop custom headers.
 export function cloudStateReadResponse(row) {
-  const updatedAt = typeof row?.updated_at === "string" ? row.updated_at : "";
   return {
-    payload: row?.state ?? null,
-    headers: updatedAt ? { "X-ClassLoop-Updated-At": updatedAt } : {},
+    state: row?.state ?? null,
+    updatedAt: typeof row?.updated_at === "string" ? row.updated_at : null,
   };
+}
+
+export function expectedUpdatedAtFromRequest(request) {
+  const value =
+    request.query?.expectedUpdatedAt ??
+    new URL(request.url || "/", "https://classloop.local").searchParams.get("expectedUpdatedAt");
+  if (value === undefined || value === null || value === "") return null;
+  if (typeof value !== "string" || value.length > 40 || !Number.isFinite(Date.parse(value))) {
+    throw httpError(400, "expectedUpdatedAt must be the updatedAt value from the last cloud read or write.");
+  }
+  return value;
+}
+
+// Compare-and-swap: update only the version the client last saw, insert only when it saw no row.
+export async function writeWorkspaceState(supabase, ownerId, state, expectedUpdatedAt) {
+  const updatedAt = new Date().toISOString();
+  const table = supabase.from("classloop_workspace_state");
+  const { data, error } = expectedUpdatedAt
+    ? await table
+        .update({ state, updated_at: updatedAt })
+        .eq("owner_id", ownerId)
+        .eq("updated_at", expectedUpdatedAt)
+        .select("owner_id")
+    : await table.insert({ owner_id: ownerId, state, updated_at: updatedAt }).select("owner_id");
+  if (error?.code === "23505" || (!error && !data?.length)) {
+    throw httpError(409, "The cloud copy changed since this device last synced. Download it first, or confirm the overwrite.");
+  }
+  if (error) throw error;
+  return updatedAt;
 }
 
 export default async function handler(request, response) {
@@ -25,11 +54,11 @@ export default async function handler(request, response) {
         .eq("owner_id", user.id)
         .maybeSingle();
       if (error) throw error;
-      const readResponse = cloudStateReadResponse(data);
-      return json(response, 200, readResponse.payload, readResponse.headers);
+      return json(response, 200, cloudStateReadResponse(data));
     }
 
     if (request.method === "PUT") {
+      const expectedUpdatedAt = expectedUpdatedAtFromRequest(request);
       const payload = validateCloudWorkspaceStatePayload(
         await readJsonBody(request, {
           maxBytes: CLOUD_STATE_BODY_MAX_BYTES,
@@ -37,13 +66,8 @@ export default async function handler(request, response) {
         }),
         { ownerEmail: user.email },
       );
-      const { error } = await supabase.from("classloop_workspace_state").upsert({
-        owner_id: user.id,
-        state: payload,
-        updated_at: new Date().toISOString(),
-      });
-      if (error) throw error;
-      return json(response, 200, { ok: true, updatedAt: new Date().toISOString() });
+      const updatedAt = await writeWorkspaceState(supabase, user.id, payload, expectedUpdatedAt);
+      return json(response, 200, { ok: true, updatedAt });
     }
 
     return methodNotAllowed(response, ["GET", "PUT"]);

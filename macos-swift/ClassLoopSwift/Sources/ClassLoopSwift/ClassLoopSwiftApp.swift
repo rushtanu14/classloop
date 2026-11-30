@@ -634,7 +634,8 @@ final class LocalDistServer {
         return httpResponse(status: "405 Method Not Allowed", contentType: "application/json", body: body ?? jsonData(["error": "Method not allowed."]))
       }
       // This shell has no local SMTP, so the hosted status (which reports hosted email) is the truth when reachable.
-      let hostedStatus = hostedApiProxyResponse(for: request, bodyOverride: body)
+      // The server handles connections serially and pages poll this on mount, so cap it like Electron's 5s.
+      let hostedStatus = hostedApiProxyResponse(for: request, bodyOverride: body, timeoutSeconds: 5)
       if hostedStatus.starts(with: Data("HTTP/1.1 200".utf8)) {
         return hostedStatus
       }
@@ -689,7 +690,7 @@ final class LocalDistServer {
     }
   }
 
-  private func hostedApiProxyResponse(for request: LocalHttpRequest, bodyOverride: Data?) -> Data {
+  private func hostedApiProxyResponse(for request: LocalHttpRequest, bodyOverride: Data?, timeoutSeconds: TimeInterval? = nil) -> Data {
     let allowedMethods: Set<String> = ["GET", "HEAD", "POST", "PUT", "PATCH", "DELETE"]
     guard allowedMethods.contains(request.method) else {
       return httpResponse(
@@ -761,7 +762,7 @@ final class LocalDistServer {
     }
     task.resume()
 
-    if semaphore.wait(timeout: .now() + .seconds(Int(hostedProxyTimeoutSeconds))) == .timedOut {
+    if semaphore.wait(timeout: .now() + (timeoutSeconds ?? hostedProxyTimeoutSeconds)) == .timedOut {
       task.cancel()
       return httpResponse(
         status: "504 Gateway Timeout",

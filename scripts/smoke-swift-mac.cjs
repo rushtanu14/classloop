@@ -76,10 +76,12 @@ async function main() {
   assertNoForbiddenAppStrings();
 
   const userDataDir = fs.mkdtempSync(path.join(os.tmpdir(), "classloop-swift-state-"));
+  const hosted = await startStubHostedApi();
   const child = spawn(appExecutable, [], {
     cwd: rootDir,
     env: {
       ...process.env,
+      CLASSLOOP_PUBLIC_URL: hosted.url,
       CLASSLOOP_USER_DATA_DIR: userDataDir,
       CLASSLOOP_SWIFT_RESET_WEB_STORAGE: "1",
     },
@@ -94,6 +96,7 @@ async function main() {
     } catch {
       // The app may already be closed.
     }
+    hosted.close();
     fs.rmSync(userDataDir, { recursive: true, force: true });
   };
   process.on("exit", cleanup);
@@ -113,6 +116,7 @@ async function main() {
     await page.getByRole("button", { name: /create account/i }).waitFor({ timeout: 10_000 });
     await page.getByRole("button", { name: /log in/i }).waitFor({ timeout: 10_000 });
     await assertSwiftStateApi(page, url, userDataDir);
+    await assertIntegrationStatusIsBounded(port, hosted);
     await assertPackagedDashboardChrome(page);
     assertStandardMenuCommands();
     assertNoSwiftWrapperChrome();
@@ -152,6 +156,51 @@ function assertStandardMenuCommands() {
     if (!labels.includes(requiredCommand)) {
       fail(`Swift macOS app menu bar is missing the standard app command: ${requiredCommand}`);
     }
+  }
+}
+
+// Stand-in hosted API: answers 404 at once, except it never answers a status request marked ?smoke-stall=1.
+function startStubHostedApi() {
+  const hosted = { stalledRequests: 0, held: [] };
+  const server = http.createServer((request, response) => {
+    if (request.url.startsWith("/api/integrations/status?smoke-stall=1")) {
+      hosted.stalledRequests += 1;
+      hosted.held.push(response);
+      return;
+    }
+    response.writeHead(404, { "Content-Type": "application/json" });
+    response.end(JSON.stringify({ error: "Stub hosted API." }));
+  });
+  return new Promise((resolve) => {
+    server.listen(0, "127.0.0.1", () => {
+      hosted.url = `http://127.0.0.1:${server.address().port}`;
+      hosted.close = () => {
+        for (const response of hosted.held) response.destroy();
+        server.close();
+      };
+      resolve(hosted);
+    });
+  });
+}
+
+// The Swift local server is serial, so a stalled hosted status call must give up at 5s, not the 30s proxy default.
+async function assertIntegrationStatusIsBounded(port, hosted) {
+  const startedAt = Date.now();
+  const { status, body } = await new Promise((resolve, reject) => {
+    const request = http.get({ host: "127.0.0.1", port, path: "/api/integrations/status?smoke-stall=1", timeout: 20_000 }, (response) => {
+      let text = "";
+      response.setEncoding("utf8");
+      response.on("data", (chunk) => (text += chunk));
+      response.on("end", () => resolve({ status: response.statusCode, body: text }));
+    });
+    request.on("timeout", () => request.destroy(new Error("no answer within 20s")));
+    request.on("error", reject);
+  });
+  const elapsedMs = Date.now() - startedAt;
+  if (hosted.stalledRequests !== 1) fail(`Swift /api/integrations/status did not reach the stub hosted API (${hosted.stalledRequests} stalled requests).`);
+  if (elapsedMs > 9_000) fail(`Swift /api/integrations/status held the local server for ${elapsedMs}ms; the hosted status proxy must stop at 5s.`);
+  if (status !== 200 || JSON.parse(body).email?.provider !== "not_configured") {
+    fail(`Swift /api/integrations/status should fall back to local not_configured after a hosted timeout, got ${status}: ${body}`);
   }
 }
 

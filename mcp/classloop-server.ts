@@ -130,7 +130,8 @@ server.registerResource(
   }),
   {
     title: "ClassLoop Student Follow-ups",
-    description: "Redacted follow-up summaries for one student id across sessions.",
+    description:
+      "Redacted follow-up summaries for one student id across sessions. Outside local mode the ids are pseudonyms that change when the MCP server restarts.",
     mimeType: "application/json",
   },
   (uri, variables) => jsonResource(uri, studentFollowUps(workspace(), String(variables.studentId), { mode, statePath })),
@@ -196,8 +197,9 @@ server.registerTool(
 server.registerTool(
   "classloop_prepare_classroom_post",
   {
-    title: "Prepare Classroom Post",
-    description: "Build a class-wide Google Classroom post draft from an existing ClassLoop session. Does not post externally.",
+    title: "Prepare Class Post",
+    description:
+      "Build a class-wide post draft (announcement, assignment, or material) from an existing ClassLoop session for the teacher to copy. Does not post externally.",
     inputSchema: {
       sessionId: z.string().min(1),
       postType: z.enum(["announcement", "assignment", "material"]).optional(),

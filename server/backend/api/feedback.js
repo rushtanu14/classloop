@@ -15,6 +15,8 @@ const FEEDBACK_RATE_LIMIT_MAX = 20;
 const MAX_FEEDBACK_BODY_CHARS = 90_000;
 const MAX_STORED_TRANSCRIPT_CHARS = 4_000;
 const MAX_EMAIL_TRANSCRIPT_CHARS = 12_000;
+const ANONYMOUS_NOTIFY_MAX = 10;
+const ANONYMOUS_NOTIFY_WINDOW_MS = 60 * 60 * 1000;
 
 function allowProductFeedbackCors(request, response) {
   const origin = request.headers.origin || "";
@@ -118,64 +120,81 @@ async function notifyCreator(feedback) {
   return true;
 }
 
-export default async function handler(request, response) {
-  allowProductFeedbackCors(request, response);
-  if (request.method === "OPTIONS") return response.status(204).end();
-  if (request.method !== "POST") return json(response, 405, { error: "Method not allowed." }, { Allow: "POST, OPTIONS" });
+export function createFeedbackHandler({ getSupabase = getSupabaseAdmin, notify = notifyCreator } = {}) {
+  // shortcut: per-instance soft cap on anonymous notification emails (rows are still saved); move to a shared counter if abuse spans instances.
+  const anonymousNotifications = { count: 0, resetAt: 0 };
+  function anonymousNotificationAllowed() {
+    const now = Date.now();
+    if (now >= anonymousNotifications.resetAt) Object.assign(anonymousNotifications, { count: 0, resetAt: now + ANONYMOUS_NOTIFY_WINDOW_MS });
+    anonymousNotifications.count += 1;
+    return anonymousNotifications.count <= ANONYMOUS_NOTIFY_MAX;
+  }
 
-  try {
-    assertIpRateLimit(request, response, {
-      endpoint: "feedback",
-      limit: FEEDBACK_RATE_LIMIT_MAX,
-      windowMs: FEEDBACK_RATE_LIMIT_WINDOW_MS,
-    });
-    assertHostedFeedbackConfigured();
-    const payload = validateFeedbackPayload(
-      await readJsonBody(request, {
-        maxBytes: MAX_FEEDBACK_BODY_CHARS,
-        name: "Feedback payload",
-      }),
-    );
-    const supabase = getSupabaseAdmin();
-    const auth = request.headers.authorization || "";
-    const token = auth.startsWith("Bearer ") ? auth.slice("Bearer ".length) : "";
-    let user = null;
-    if (token) {
-      const { data, error } = await supabase.auth.getUser(token);
-      if (error) throw httpError(401, "Invalid or expired session.");
-      user = data.user ?? null;
-      assertUserRateLimit(request, response, user, {
+  return async function handler(request, response) {
+    allowProductFeedbackCors(request, response);
+    if (request.method === "OPTIONS") return response.status(204).end();
+    if (request.method !== "POST") return json(response, 405, { error: "Method not allowed." }, { Allow: "POST, OPTIONS" });
+
+    try {
+      assertIpRateLimit(request, response, {
         endpoint: "feedback",
         limit: FEEDBACK_RATE_LIMIT_MAX,
         windowMs: FEEDBACK_RATE_LIMIT_WINDOW_MS,
       });
-    }
-    const feedback = {
-      owner_id: user?.id ?? null,
-      rating: payload.rating,
-      note: payload.note,
-      role: payload.role,
-      source: payload.source,
-      transcript: storedTranscriptContext(payload.transcript),
-      metadata: payload.metadata,
-      created_at: new Date().toISOString(),
-    };
-    const { error } = await supabase.from("classloop_pilot_feedback").insert({
-      ...feedback,
-    });
-    if (error) throw error;
-    const notified = await notifyCreator(feedback).catch((error) => {
-      console.warn("[classloop-feedback] notification delivery failed", {
-        name: error?.name,
-        code: error?.code,
-        command: error?.command,
-        responseCode: error?.responseCode,
-        message: error?.message,
+      assertHostedFeedbackConfigured();
+      const payload = validateFeedbackPayload(
+        await readJsonBody(request, {
+          maxBytes: MAX_FEEDBACK_BODY_CHARS,
+          name: "Feedback payload",
+        }),
+      );
+      const supabase = getSupabase();
+      const auth = request.headers.authorization || "";
+      const token = auth.startsWith("Bearer ") ? auth.slice("Bearer ".length) : "";
+      let user = null;
+      if (token) {
+        const { data, error } = await supabase.auth.getUser(token);
+        if (error) throw httpError(401, "Invalid or expired session.");
+        user = data.user ?? null;
+        assertUserRateLimit(request, response, user, {
+          endpoint: "feedback",
+          limit: FEEDBACK_RATE_LIMIT_MAX,
+          windowMs: FEEDBACK_RATE_LIMIT_WINDOW_MS,
+        });
+      }
+      const feedback = {
+        owner_id: user?.id ?? null,
+        rating: payload.rating,
+        note: payload.note,
+        role: payload.role,
+        source: payload.source,
+        transcript: storedTranscriptContext(payload.transcript),
+        metadata: payload.metadata,
+        created_at: new Date().toISOString(),
+      };
+      const { error } = await supabase.from("classloop_pilot_feedback").insert({
+        ...feedback,
       });
-      return false;
-    });
-    return json(response, 200, { ok: true, notified });
-  } catch (error) {
-    return sendApiError(response, error, "Unable to save feedback.");
-  }
+      if (error) throw error;
+      // Each notification is an SMTP send from the shared mailbox, so anonymous posts get a capped share.
+      const mayNotify = Boolean(user) || anonymousNotificationAllowed();
+      const notified = mayNotify
+        ? await notify(feedback).catch((error) => {
+            console.warn("[classloop-feedback] notification delivery failed", {
+              name: error?.name,
+              code: error?.code,
+              command: error?.command,
+              responseCode: error?.responseCode,
+              message: error?.message,
+            });
+            return false;
+          })
+        : false;
+      return json(response, 200, { ok: true, notified });
+    } catch (error) {
+      return sendApiError(response, error, "Unable to save feedback.");
+    }
+  };
 }
+
+export default createFeedbackHandler();

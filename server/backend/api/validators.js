@@ -149,12 +149,18 @@ const publishAuditSchema = {
   createdAt: requiredIsoDate,
 };
 
+const attachmentText = field.string({ max: 2_048, optional: true, defaultValue: "" });
+
 const submissionSchema = {
   studentId: requiredTrimmed(160, looseIdPattern),
   sessionId: requiredTrimmed(160, looseIdPattern),
   status: field.enum(studentSubmissionStatuses),
   note: optionalText(2_000, ""),
-  attachmentUrl: field.string({ max: 2_048, optional: true, defaultValue: "" }),
+  // Older saves hold free text here; blank non-http(s) values instead of failing the whole workspace sync.
+  attachmentUrl: (value, name) => {
+    const text = attachmentText(value, name);
+    return /^https?:\/\/\S+$/i.test(text) ? text : "";
+  },
   submittedAt: optionalIsoDate,
   reviewedAt: optionalIsoDate,
 };

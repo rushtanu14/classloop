@@ -60,13 +60,14 @@ export default async function handler(request, response) {
         })
       ).id;
 
-    await supabase.from("classloop_profiles").upsert({
+    const { error: profileError } = await supabase.from("classloop_profiles").upsert({
       id: user.id,
       email: user.email || "",
       role: "teacher",
       stripe_customer_id: customerId,
       updated_at: new Date().toISOString(),
     });
+    if (profileError) throw profileError;
 
     const checkout = await stripe.checkout.sessions.create({
       mode: "subscription",

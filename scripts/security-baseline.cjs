@@ -69,7 +69,7 @@ function verifyNoHighConfidenceSecrets(files) {
     {
       name: "non-empty server secret env assignment",
       pattern:
-        /^(?:SUPABASE_SERVICE_ROLE_KEY|SUPABASE_KEEPALIVE_PASSWORD|STRIPE_SECRET_KEY|STRIPE_WEBHOOK_SECRET|CLASSLOOP_GMAIL_APP_PASSWORD|CLASSLOOP_SMTP_PASS|COMPOSIO_API_KEY|CLASSLOOP_INTEGRATION_SELECTION_SECRET|CRON_SECRET)[^\S\r\n]*=[^\S\r\n]*(?!(?:replace-me|replace-me-with-a-long-random-password|your-16-character-app-password)?[^\S\r\n]*$)[^\r\n]+/im,
+        /^(?:SUPABASE_SERVICE_ROLE_KEY|SUPABASE_KEEPALIVE_PASSWORD|STRIPE_SECRET_KEY|STRIPE_WEBHOOK_SECRET|CLASSLOOP_GMAIL_APP_PASSWORD|CLASSLOOP_SMTP_PASS|COMPOSIO_API_KEY|CLASSLOOP_INTEGRATION_SELECTION_SECRET|CRON_SECRET|SCANNER_AUTH_TOKEN|CLASSLOOP_MALWARE_SCANNER_TOKEN|FILESTACK_APP_SECRET)[^\S\r\n]*=[^\S\r\n]*(?!(?:replace-me[a-z0-9-]*|replace-with-[a-z0-9-]+|your-16-character-app-password|the-same-private-random-token)?[^\S\r\n]*$)[^\r\n]+/im,
     },
   ];
 
@@ -274,6 +274,13 @@ function verifyDesktopAndHostedSecurity() {
     ["published follow-ups use normalized records", schema, /create table if not exists public\.classloop_publications/i],
     ["hosted app permits same-origin microphone capture", vercelConfig, /microphone=\(self\)/],
     ["hosted app permits same-origin display capture", vercelConfig, /display-capture=\(self\)/],
+    ["hosted app enforces a script-src 'self' Content-Security-Policy", vercelConfig, /"Content-Security-Policy"[\s\S]*?script-src 'self';/],
+    ["hosted app CSP forbids framing", vercelConfig, /"Content-Security-Policy"[\s\S]*?frame-ancestors 'none'/],
+    ["Stripe webhook grants Pro only for the configured price", webhook, /subscriptionHasPrice\(subscription, priceId\)/],
+    ["Stripe webhook answers 5xx when a verified event fails", webhook, /Stripe webhook processing failed/],
+    ["Composio routes stay dark without the internal flag", apiDispatcher, /CLASSLOOP_INTERNAL_INTEGRATIONS !== "1"/],
+    ["local passwords use salted PBKDF2", appSource, /name: "PBKDF2", hash: "SHA-256", salt, iterations/],
+    ["API errors expose only httpError messages", shared, /error\?\.expose === true/],
   ];
 
   if (/route === "transcribe"/.test(apiDispatcher)) {
@@ -412,7 +419,14 @@ function verifyLegalBaseline() {
 
 function main() {
   const files = trackedFiles();
-  verifyIgnoredLocalFiles([".env.local", ".env.test.local", ".classloop-data.json", ".classloop-storage-key", ".classloop-data.json"]);
+  verifyIgnoredLocalFiles([
+    ".env",
+    ".env.local",
+    ".env.test.local",
+    "services/clamav-scanner/.env.scanner",
+    ".classloop-data.json",
+    ".classloop-storage-key",
+  ]);
   verifyNoHighConfidenceSecrets(trackedTextFiles(files));
   verifyVercelFunctionBudget(files);
   verifyLocalStorageSecurity();

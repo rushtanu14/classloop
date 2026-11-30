@@ -36,6 +36,15 @@
           "value": "accelerometer=(), ambient-light-sensor=(), autoplay=(), camera=(), display-capture=(self), geolocation=(), gyroscope=(), microphone=(self), payment=(), usb=(), xr-spatial-tracking=()"
         }
       ]
+    },
+    {
+      "source": "/((?!api/).*)",
+      "headers": [
+        {
+          "key": "Content-Security-Policy",
+          "value": "default-src 'self'; script-src 'self'; style-src 'self' 'unsafe-inline'; img-src 'self' data: blob:; media-src 'self' blob:; font-src 'self' data:; connect-src 'self' https://*.supabase.co wss://*.supabase.co https://www.filestackapi.com; worker-src 'self'; manifest-src 'self'; frame-src 'none'; frame-ancestors 'none'; base-uri 'self'; object-src 'none'; form-action 'self'"
+        }
+      ]
     }
   ]
 }

@@ -53,10 +53,19 @@ function routeFromRequest(request) {
   return requestUrl.pathname.replace(/^\/api\/?/, "").replace(/^\/+|\/+$/g, "");
 }
 
+// Composio provider routes are unfinished internal tooling; keep them dark unless the operator opts in.
+const internalIntegrationRoutes = new Set([
+  "integrations/connect",
+  "integrations/connections",
+  "integrations/import-preview",
+  "integrations/records",
+]);
+
 export default function handler(request, response) {
   const route = routeFromRequest(request);
   const routeHandler = handlers.get(route);
-  if (!routeHandler) {
+  const integrationsDisabled = internalIntegrationRoutes.has(route) && process.env.CLASSLOOP_INTERNAL_INTEGRATIONS !== "1";
+  if (!routeHandler || integrationsDisabled) {
     return json(response, 404, { error: "API route not found." });
   }
   return routeHandler(request, response);

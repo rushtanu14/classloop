@@ -42,6 +42,13 @@ alter table public.classloop_profiles add column if not exists email_delivery_en
 alter table public.classloop_profiles drop constraint if exists classloop_profiles_role_check;
 alter table public.classloop_profiles
   add constraint classloop_profiles_role_check check (role in ('teacher', 'student', 'individual'));
+-- The no-training promise cannot be switched off, even through the column grant below.
+update public.classloop_profiles
+set no_training_on_student_data = true
+where not no_training_on_student_data;
+alter table public.classloop_profiles drop constraint if exists classloop_profiles_no_training_check;
+alter table public.classloop_profiles
+  add constraint classloop_profiles_no_training_check check (no_training_on_student_data);
 update public.classloop_workspace_state
 set state = state - 'accounts' - 'billingProfile'
 where state ? 'accounts' or state ? 'billingProfile';
@@ -202,9 +209,10 @@ revoke insert (owner_id, state, updated_at)
 revoke update (owner_id, state, updated_at)
   on public.classloop_workspace_state from anon, authenticated;
 
--- Submission identity stays immutable. Both students and teachers may change
--- workflow fields, while the row policies below decide which status/review
--- transitions each authenticated user is allowed to make.
+-- No API or client uses the class, publication, and submission tables yet, so
+-- direct writes stay closed: otherwise any signed-up user could fill the
+-- database with unbounded jsonb rows through the public anon key. The row
+-- policies below stay in place so these tables can be reopened through an API.
 revoke update on table public.classloop_submissions from anon, authenticated;
 revoke update (
   id,
@@ -216,8 +224,16 @@ revoke update (
   reviewed_at,
   updated_at
 ) on public.classloop_submissions from anon, authenticated;
-grant update (status, note, submitted_at, reviewed_at)
-  on public.classloop_submissions to authenticated;
+revoke insert, update, delete on table
+  public.classloop_classes,
+  public.classloop_class_memberships,
+  public.classloop_publications,
+  public.classloop_publication_versions,
+  public.classloop_submissions
+  from anon, authenticated;
+
+-- Feedback is written by /api/feedback with the service role.
+revoke insert on table public.classloop_pilot_feedback from anon, authenticated;
 
 drop policy if exists "profiles_select_own" on public.classloop_profiles;
 create policy "profiles_select_own"

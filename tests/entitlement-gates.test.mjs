@@ -10,7 +10,9 @@ import { checkoutReturnUrls, embeddedCheckoutReturnUrl } from "../server/backend
 import {
   checkoutSessionPaymentAccepted,
   checkoutSessionUserId,
+  createWebhookHandler,
   subscriptionEntitlementStatus,
+  subscriptionHasPrice,
   subscriptionIdFromInvoice,
 } from "../server/backend/api/billing/webhook.js";
 import {
@@ -22,19 +24,33 @@ import {
 import { billingProfileFromRow, profilePatchColumns, profileSelectColumns } from "../server/backend/api/profile.js";
 import { isPaidPlan, manualProBillingProfileForEmail } from "../.test-build/src/cloud.js";
 
-function fakeSupabase() {
+function fakeSupabase({ matchedRows = 1, error = null } = {}) {
   const calls = [];
   return {
     calls,
     from(table) {
       return {
         update(payload) {
-          return {
-            async eq(column, value) {
-              calls.push({ table, payload, column, value });
-              return { error: null };
+          const call = { table, payload, filters: [] };
+          calls.push(call);
+          const builder = {
+            eq(column, value) {
+              call.filters.push(["eq", column, value]);
+              call.column ??= column;
+              call.value ??= value;
+              return builder;
+            },
+            or(expression) {
+              call.filters.push(["or", expression]);
+              return builder;
+            },
+            async select(columns) {
+              call.select = columns;
+              if (error) return { data: null, error };
+              return { data: Array.from({ length: matchedRows }, (_, index) => ({ id: `profile-${index}` })), error: null };
             },
           };
+          return builder;
         },
       };
     },
@@ -86,6 +102,11 @@ assert.equal(
   "2026-05-12T00:00:00.000Z",
   "Stripe subscription period seconds should be stored as ISO time",
 );
+assert.equal(
+  currentPeriodEnd({ items: { data: [{ current_period_end: 1_778_544_000 }] } }),
+  "2026-05-12T00:00:00.000Z",
+  "Stripe API 2025-03-31+ subscriptions carry the period end on their items",
+);
 assert.equal(currentPeriodEnd({}), null, "missing Stripe subscription period should stay null");
 assert.equal(stripeApiVersion, "2026-04-22.dahlia", "Stripe SDK should use the current pinned API version");
 assert.equal(subscriptionIdFromInvoice({ subscription: "sub_legacy" }), "sub_legacy", "legacy invoice subscription ids should be supported");
@@ -117,19 +138,29 @@ assert.equal(
   "https://classloop-followup.vercel.app/#/checkout?billing=success",
   "Hidden checkout verifier route should still resolve to the billing success flow",
 );
+const paymentLinkUserId = "00000000-0000-4000-8000-000000000123";
+const metadataUserId = "00000000-0000-4000-8000-000000000456";
 assert.equal(
-  checkoutSessionUserId({ client_reference_id: "supabase-user-from-payment-link" }),
-  "supabase-user-from-payment-link",
+  checkoutSessionUserId({ client_reference_id: paymentLinkUserId }),
+  paymentLinkUserId,
   "Stripe Payment Link checkout sessions should map client_reference_id to the Supabase profile",
 );
 assert.equal(
   checkoutSessionUserId({
-    client_reference_id: "fallback-client-ref",
-    metadata: { supabaseUserId: "metadata-user-id" },
+    client_reference_id: paymentLinkUserId,
+    metadata: { supabaseUserId: metadataUserId },
   }),
-  "metadata-user-id",
+  metadataUserId,
   "Explicit Checkout metadata should win over Payment Link client_reference_id",
 );
+assert.equal(
+  checkoutSessionUserId({ client_reference_id: "not-a-supabase-user-id" }),
+  "",
+  "Non-UUID references must not reach the profiles query",
+);
+assert.equal(subscriptionHasPrice({ items: { data: [{ price: { id: "price_pro" } }] } }, "price_pro"), true);
+assert.equal(subscriptionHasPrice({ items: { data: [{ price: { id: "price_other" } }] } }, "price_pro"), false);
+assert.equal(subscriptionHasPrice({ items: { data: [{ price: { id: "price_pro" } }] } }, ""), false);
 assert.equal(checkoutSessionPaymentAccepted({ payment_status: "paid" }), true, "paid Checkout sessions may update entitlements");
 assert.equal(
   checkoutSessionPaymentAccepted({ payment_status: "no_payment_required" }),
@@ -171,7 +202,7 @@ assert.equal(canceledPayload.plan_tier, "free", "Webhook cancellation should dow
 assert.equal(canceledPayload.subscription_status, "canceled");
 
 const userTargetSupabase = fakeSupabase();
-await applySubscriptionProfileUpdate(userTargetSupabase, {
+const userTargetResult = await applySubscriptionProfileUpdate(userTargetSupabase, {
   customerId: "cus_user",
   userId: "supabase-user-1",
   tier: "pro",
@@ -184,6 +215,13 @@ assert.equal(userTargetSupabase.calls[0].table, "classloop_profiles");
 assert.equal(userTargetSupabase.calls[0].column, "id", "checkout webhook should update entitlement by Supabase user id when metadata exists");
 assert.equal(userTargetSupabase.calls[0].value, "supabase-user-1");
 assert.equal(userTargetSupabase.calls[0].payload.plan_tier, "pro");
+assert.equal(userTargetResult.matched, 1, "the update must report how many profiles it changed");
+assert.equal(userTargetSupabase.calls[0].select, "id");
+assert.deepEqual(
+  userTargetSupabase.calls[0].filters.find(([kind]) => kind === "or"),
+  ["or", "stripe_customer_id.is.null,stripe_customer_id.eq.cus_user,subscription_status.not.in.(active,canceling)"],
+  "a payer-supplied user id must not take over a profile another customer pays for",
+);
 
 const customerTargetSupabase = fakeSupabase();
 await applySubscriptionProfileUpdate(customerTargetSupabase, {
@@ -197,6 +235,17 @@ await applySubscriptionProfileUpdate(customerTargetSupabase, {
 assert.equal(customerTargetSupabase.calls[0].column, "stripe_customer_id", "subscription update without user metadata should target the Stripe customer");
 assert.equal(customerTargetSupabase.calls[0].value, "cus_existing");
 assert.equal(customerTargetSupabase.calls[0].payload.plan_tier, "free");
+assert.equal(
+  customerTargetSupabase.calls[0].filters.some(([kind]) => kind === "or"),
+  false,
+  "customer-targeted updates come from Stripe itself and need no takeover guard",
+);
+const unmatchedResult = await applySubscriptionProfileUpdate(fakeSupabase({ matchedRows: 0 }), {
+  customerId: "cus_missing",
+  tier: "pro",
+  status: "active",
+});
+assert.equal(unmatchedResult.matched, 0, "zero matched profiles must be visible to the webhook");
 
 const maliciousPatch = profilePatchColumns({
   role: "teacher",
@@ -276,3 +325,220 @@ assert.deepEqual(
   },
   "Hosted profile responses should expose manual Pro for Rushil's email",
 );
+
+// Webhook flow: run the real handler with stubbed Stripe and Supabase clients.
+function webhookRequest({ signature = "t=1,v1=test", body = "{}" } = {}) {
+  return {
+    method: "POST",
+    headers: {
+      host: "classloop.test",
+      "x-forwarded-for": `198.51.100.${Math.floor(Math.random() * 200) + 1}`,
+      ...(signature ? { "stripe-signature": signature } : {}),
+    },
+    body,
+  };
+}
+
+function webhookResponse() {
+  return {
+    statusCode: 200,
+    headers: {},
+    status(code) {
+      this.statusCode = code;
+      return this;
+    },
+    setHeader(name, value) {
+      this.headers[name.toLowerCase()] = value;
+      return this;
+    },
+    end(payload = "") {
+      this.body = String(payload);
+      return this;
+    },
+    json() {
+      return this.body ? JSON.parse(this.body) : {};
+    },
+  };
+}
+
+function fakeStripe({ event, subscriptions = {}, verify = true } = {}) {
+  return {
+    webhooks: {
+      constructEvent(rawBody, signature, secret) {
+        assert.equal(secret, "test-webhook-secret");
+        if (!verify) throw new Error("No signatures found matching the expected signature for payload.");
+        return event;
+      },
+    },
+    subscriptions: {
+      async retrieve(id) {
+        if (!(id in subscriptions)) throw Object.assign(new Error(`No such subscription: '${id}'`), { code: "resource_missing" });
+        return subscriptions[id];
+      },
+    },
+  };
+}
+
+function proSubscription(overrides = {}) {
+  return {
+    id: "sub_pro",
+    customer: "cus_pro",
+    status: "active",
+    cancel_at_period_end: false,
+    metadata: {},
+    items: { data: [{ price: { id: "price_pro" }, current_period_end: 1_778_544_000 }] },
+    ...overrides,
+  };
+}
+
+function checkoutEvent(sessionOverrides = {}) {
+  return {
+    id: "evt_checkout",
+    type: "checkout.session.completed",
+    data: {
+      object: {
+        id: "cs_test",
+        mode: "subscription",
+        payment_status: "paid",
+        subscription: "sub_pro",
+        customer: "cus_pro",
+        client_reference_id: paymentLinkUserId,
+        ...sessionOverrides,
+      },
+    },
+  };
+}
+
+async function runWebhook({ event, subscriptions = { sub_pro: proSubscription() }, verify, supabase = fakeSupabase(), request } = {}) {
+  const response = webhookResponse();
+  await createWebhookHandler({ stripe: fakeStripe({ event, subscriptions, verify }), supabase })(request ?? webhookRequest(), response);
+  return { response, supabase };
+}
+
+const preservedWebhookEnv = {
+  STRIPE_WEBHOOK_SECRET: process.env.STRIPE_WEBHOOK_SECRET,
+  STRIPE_PRO_PRICE_ID: process.env.STRIPE_PRO_PRICE_ID,
+};
+const originalConsoleError = console.error;
+const loggedErrors = [];
+console.error = (...args) => loggedErrors.push(args.join(" "));
+process.env.STRIPE_WEBHOOK_SECRET = "test-webhook-secret";
+process.env.STRIPE_PRO_PRICE_ID = "price_pro";
+try {
+  {
+    const { response, supabase } = await runWebhook({ event: checkoutEvent(), request: webhookRequest({ signature: "" }) });
+    assert.equal(response.statusCode, 400, "unsigned webhooks are rejected");
+    assert.equal(supabase.calls.length, 0);
+  }
+  {
+    const { response, supabase } = await runWebhook({ event: checkoutEvent(), verify: false });
+    assert.equal(response.statusCode, 400, "bad signatures are rejected");
+    assert.deepEqual(response.json(), { error: "Invalid Stripe webhook." });
+    assert.equal(supabase.calls.length, 0, "bad signatures never reach the database");
+  }
+  {
+    const { response, supabase } = await runWebhook({ event: checkoutEvent({ payment_status: "unpaid" }) });
+    assert.equal(response.statusCode, 200);
+    assert.equal(response.json().ignored, "payment_not_accepted");
+    assert.equal(supabase.calls.length, 0);
+  }
+  {
+    const { response, supabase } = await runWebhook({ event: checkoutEvent({ mode: "payment", subscription: null }) });
+    assert.equal(response.statusCode, 200);
+    assert.equal(response.json().ignored, "not_a_subscription", "one-time payments on the same Stripe account never grant Pro");
+    assert.equal(supabase.calls.length, 0);
+  }
+  {
+    const { response, supabase } = await runWebhook({
+      event: checkoutEvent(),
+      subscriptions: { sub_pro: proSubscription({ items: { data: [{ price: { id: "price_other_product" } }] } }) },
+    });
+    assert.equal(response.statusCode, 200);
+    assert.equal(response.json().ignored, "not_classloop_pro", "subscriptions to other prices never grant Pro");
+    assert.equal(supabase.calls.length, 0);
+  }
+  {
+    const { response, supabase } = await runWebhook({ event: checkoutEvent() });
+    assert.equal(response.statusCode, 200);
+    assert.equal(supabase.calls.length, 1);
+    assert.equal(supabase.calls[0].column, "id");
+    assert.equal(supabase.calls[0].value, paymentLinkUserId);
+    assert.equal(supabase.calls[0].payload.plan_tier, "pro");
+    assert.equal(supabase.calls[0].payload.current_period_end, "2026-05-12T00:00:00.000Z", "paid-through date comes from the item");
+  }
+  {
+    loggedErrors.length = 0;
+    const { response } = await runWebhook({ event: checkoutEvent(), supabase: fakeSupabase({ matchedRows: 0 }) });
+    assert.equal(response.statusCode, 500, "an unmatched paid checkout must fail so Stripe retries it");
+    assert.ok(loggedErrors.some((line) => line.includes("cs_test")), "the unmatched checkout is logged by id");
+  }
+  {
+    delete process.env.STRIPE_PRO_PRICE_ID;
+    loggedErrors.length = 0;
+    const { response, supabase } = await runWebhook({ event: checkoutEvent() });
+    assert.equal(response.statusCode, 503, "a missing price id must not silently ignore real purchases");
+    assert.equal(supabase.calls.length, 0);
+    assert.ok(loggedErrors.some((line) => line.includes("STRIPE_PRO_PRICE_ID")));
+    process.env.STRIPE_PRO_PRICE_ID = "price_pro";
+  }
+  {
+    const { response } = await runWebhook({
+      event: checkoutEvent(),
+      supabase: fakeSupabase({ error: Object.assign(new Error("connection reset"), { code: "08006" }) }),
+    });
+    assert.equal(response.statusCode, 500, "processing failures after verification are 500, not 'Invalid Stripe webhook'");
+    assert.deepEqual(response.json(), { error: "Stripe webhook processing failed." });
+  }
+  {
+    const staleUpdate = {
+      id: "evt_stale",
+      type: "customer.subscription.updated",
+      data: { object: proSubscription({ status: "active" }) },
+    };
+    const { response, supabase } = await runWebhook({
+      event: staleUpdate,
+      subscriptions: { sub_pro: proSubscription({ status: "canceled" }) },
+    });
+    assert.equal(response.statusCode, 200);
+    assert.equal(supabase.calls[0].payload.plan_tier, "free", "a stale 'active' snapshot retried after cancellation must not restore Pro");
+    assert.equal(supabase.calls[0].payload.subscription_status, "canceled");
+  }
+  {
+    const { response, supabase } = await runWebhook({
+      event: { id: "evt_gone", type: "customer.subscription.deleted", data: { object: proSubscription({ id: "sub_gone" }) } },
+      subscriptions: {},
+    });
+    assert.equal(response.statusCode, 200);
+    assert.equal(supabase.calls[0].payload.plan_tier, "free", "a subscription Stripe no longer has is treated as canceled");
+  }
+  {
+    const { response } = await runWebhook({
+      event: { id: "evt_unmapped", type: "customer.subscription.updated", data: { object: proSubscription() } },
+      supabase: fakeSupabase({ matchedRows: 0 }),
+    });
+    assert.equal(response.statusCode, 200, "subscription events for not-yet-mapped customers must not cause retry storms");
+  }
+  {
+    const { response, supabase } = await runWebhook({
+      event: { id: "evt_invoice", type: "invoice.payment_failed", data: { object: { subscription: "sub_pro" } } },
+      subscriptions: { sub_pro: proSubscription({ status: "past_due" }) },
+    });
+    assert.equal(response.statusCode, 200);
+    assert.equal(supabase.calls[0].payload.plan_tier, "free");
+    assert.equal(supabase.calls[0].payload.subscription_status, "past_due");
+  }
+  {
+    const { response, supabase } = await runWebhook({
+      event: { id: "evt_other_invoice", type: "invoice.paid", data: { object: { subscription: "sub_other" } } },
+      subscriptions: { sub_other: proSubscription({ id: "sub_other", items: { data: [{ price: { id: "price_other_product" } }] } }) },
+    });
+    assert.equal(response.statusCode, 200);
+    assert.equal(supabase.calls.length, 0, "invoices for other products never touch ClassLoop entitlements");
+  }
+} finally {
+  console.error = originalConsoleError;
+  for (const [key, value] of Object.entries(preservedWebhookEnv)) {
+    if (value === undefined) delete process.env[key];
+    else process.env[key] = value;
+  }
+}

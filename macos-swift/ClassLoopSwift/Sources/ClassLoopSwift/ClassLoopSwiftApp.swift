@@ -632,16 +632,19 @@ final class LocalDistServer {
       guard method == "GET" || method == "HEAD" else {
         return httpResponse(status: "405 Method Not Allowed", contentType: "application/json", body: body ?? jsonData(["error": "Method not allowed."]))
       }
-      // This shell has no local SMTP, so the hosted status (which reports hosted email) is the truth when reachable.
-      // The server handles connections serially and pages poll this on mount, so cap it like Electron's 5s.
-      let hostedStatus = hostedApiProxyResponse(for: request, bodyOverride: body, timeoutSeconds: 5)
-      if hostedStatus.starts(with: Data("HTTP/1.1 200".utf8)) {
-        return hostedStatus
+      // This shell has no local SMTP: only a send carrying a cloud bearer token reaches hosted delivery, so only then
+      // is the hosted status the truth. Pages poll this on mount, so cap it like Electron's 5s.
+      if request.headers["authorization"] != nil {
+        let hostedStatus = hostedApiProxyResponse(for: request, bodyOverride: body, timeoutSeconds: 5)
+        if hostedStatus.starts(with: Data("HTTP/1.1 200".utf8)) {
+          return hostedStatus
+        }
       }
       let data = jsonData([
         "email": [
           "configured": false,
           "provider": "not_configured",
+          "reason": "Sign in to cloud sync to send recap emails from the desktop app.",
         ],
       ])
       return httpResponse(status: "200 OK", contentType: "application/json", body: body ?? data, declaredLength: data.count)
@@ -1103,7 +1106,7 @@ final class LocalDistServer {
       "X-Frame-Options: DENY",
       "Referrer-Policy: no-referrer",
       "Permissions-Policy: camera=(), geolocation=(), microphone=(self), display-capture=(self)",
-      "Content-Security-Policy: default-src 'self'; script-src 'self' https://js.stripe.com; style-src 'self' 'unsafe-inline'; img-src 'self' data: blob: https:; connect-src 'self' https:; frame-src 'self' https://js.stripe.com https://checkout.stripe.com https://hooks.stripe.com https://buy.stripe.com; child-src 'self' https://js.stripe.com https://checkout.stripe.com https://hooks.stripe.com https://buy.stripe.com; frame-ancestors 'none'; base-uri 'self'; form-action 'none'",
+      "Content-Security-Policy: default-src 'self'; script-src 'self' https://js.stripe.com; style-src 'self' 'unsafe-inline'; img-src 'self' data: blob: https:; media-src 'self' blob:; connect-src 'self' https:; frame-src 'self' https://js.stripe.com https://checkout.stripe.com https://hooks.stripe.com https://buy.stripe.com; child-src 'self' https://js.stripe.com https://checkout.stripe.com https://hooks.stripe.com https://buy.stripe.com; frame-ancestors 'none'; base-uri 'self'; form-action 'none'",
       "Connection: close",
       "",
       "",

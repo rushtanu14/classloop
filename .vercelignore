@@ -11,5 +11,6 @@ coverage
 .env.*
 !.env.example
 .classloop-data.json
+.classloop-data.json.tmp
 .classloop-storage-key
 .classloop-integrations.json

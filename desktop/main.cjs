@@ -52,7 +52,7 @@ const securityHeaders = {
   "Referrer-Policy": "no-referrer",
   "X-Frame-Options": "DENY",
   "Content-Security-Policy":
-    "default-src 'self'; script-src 'self' https://js.stripe.com; style-src 'self' 'unsafe-inline'; img-src 'self' data: blob: https:; connect-src 'self' https:; frame-src 'self' https://js.stripe.com https://checkout.stripe.com https://hooks.stripe.com https://buy.stripe.com; child-src 'self' https://js.stripe.com https://checkout.stripe.com https://hooks.stripe.com https://buy.stripe.com; frame-ancestors 'none'; base-uri 'self'; form-action 'none'",
+    "default-src 'self'; script-src 'self' https://js.stripe.com; style-src 'self' 'unsafe-inline'; img-src 'self' data: blob: https:; media-src 'self' blob:; connect-src 'self' https:; frame-src 'self' https://js.stripe.com https://checkout.stripe.com https://hooks.stripe.com https://buy.stripe.com; child-src 'self' https://js.stripe.com https://checkout.stripe.com https://hooks.stripe.com https://buy.stripe.com; frame-ancestors 'none'; base-uri 'self'; form-action 'none'",
   "Permissions-Policy": "camera=(), geolocation=(), microphone=(self), display-capture=(self)",
 };
 
@@ -714,8 +714,10 @@ async function handleIntegrationStatusApi(request, response) {
     return true;
   }
   const config = emailConfig();
+  // Only a send carrying a cloud bearer token is forwarded to hosted delivery; any other send uses local SMTP.
+  const proxiesSends = !config.configured && Boolean(request.headers.authorization);
   let hostedStatus = {};
-  if (typeof fetch === "function") {
+  if (proxiesSends && typeof fetch === "function") {
     try {
       const upstream = await fetch(new URL("/api/integrations/status", `${hostedApiBaseUrl}/`), {
         headers: { Accept: "application/json" },
@@ -733,8 +735,11 @@ async function handleIntegrationStatusApi(request, response) {
       hostedStatus = {};
     }
   }
-  // Without local SMTP, cloud-signed-in sends are forwarded to the hosted API, so report its email status.
-  const hostedEmail = isPlainObject(hostedStatus.email) ? hostedStatus.email : { configured: false, provider: config.provider };
+  const hostedEmail = !proxiesSends
+    ? { configured: false, provider: config.provider, reason: "Sign in to cloud sync to send recap emails from the desktop app." }
+    : isPlainObject(hostedStatus.email)
+      ? hostedStatus.email
+      : { configured: false, provider: config.provider };
   sendJson(response, 200, {
     ...hostedStatus,
     email: config.configured

@@ -58,6 +58,7 @@ type IntegrationStatus = {
   email: {
     configured: boolean;
     provider: string;
+    reason?: string;
   };
 };
 
@@ -867,7 +868,12 @@ export function PublishPreview({
   const [magicLinksEnabled, setMagicLinksEnabled] = useState(false);
   const loadIntegrationStatus = async () => {
     try {
-      const status = await apiJson<IntegrationStatus>("/api/integrations/status");
+      // Desktop shells report hosted email as ready only for requests that carry the token a send would carry.
+      const cloudSession = await getCloudSession();
+      const status =
+        cloudSession && normalizeEmail(cloudSession.user.email ?? "") === normalizeEmail(ownerEmail)
+          ? await cloudRequest<IntegrationStatus>("/api/integrations/status", {}, ownerEmail)
+          : await apiJson<IntegrationStatus>("/api/integrations/status");
       setIntegrationStatus(status);
       setIntegrationMessage("");
     } catch (error) {
@@ -1021,7 +1027,8 @@ export function PublishPreview({
               )}
               {!emailSent && integrationStatus && !integrationStatus.email?.configured && (
                 <small>
-                  Email delivery is not available right now. Export or print the recap instead.
+                  {integrationStatus.email?.reason ?? "Email delivery is not available right now."} Export or print the
+                  recap instead.
                 </small>
               )}
               {!emailSent && (

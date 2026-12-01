@@ -589,6 +589,46 @@ test.describe("Cloud workspace controls", () => {
     ]);
   });
 
+  test("deleting a session removes its uploaded file once the cloud copy no longer links it", async ({ page }) => {
+    const runId = Date.now().toString(36);
+    const email = `cloud-upload-delete-${runId}@classloop.test`;
+    const password = `cloud-upload-delete-password-${runId}`;
+    const handle = "RaceHandle1234567890";
+    const localSession = {
+      ...minimalSession("session-with-upload", email, `Upload delete ${runId}`),
+      resources: [
+        { id: "uploaded", title: "Worksheet", url: `https://cdn.filestackcontent.com/${handle}`, type: "worksheet", relatedTopic: "Upload" },
+      ],
+    };
+    await page.addInitScript(() => {
+      (window as Window & { __CLASSLOOP_TEST_AUTO_CLOUD__?: boolean }).__CLASSLOOP_TEST_AUTO_CLOUD__ = true;
+    });
+    const cloud = await mockCloudBackend(page, email, {
+      state: remoteWorkspace(email, { sessions: [localSession] }),
+      updatedAt: "2026-07-28T18:30:00.000+00:00",
+    });
+    const removeBodies: unknown[] = [];
+    await page.route("**/api/file-uploads/remove", async (route) => {
+      removeBodies.push(route.request().postDataJSON());
+      await fulfillJson(route, { removed: true });
+    });
+    await resetAndSeedLocalTeacher(page, { email, password, localSessions: [localSession] });
+    await openPlanOptions(page);
+    await expect(page.getByText(`Connected as ${email}`)).toBeVisible({ timeout: 15_000 });
+
+    await page.goto(`/#/report?session=${localSession.id}`);
+    await expect(page.getByRole("heading", { name: localSession.title })).toBeVisible();
+    const deleteConfirm = handleNextConfirm(page, "accept");
+    await page.getByRole("button", { name: /^delete session$/i }).click();
+    await expect(deleteConfirm).resolves.toMatch(/Delete "Upload delete/);
+
+    // The cleanup read can be answered before the delete's cloud patch lands; the file still goes once it has.
+    await expect.poll(() => cloud.cloudStateCalls.filter((call) => call.method === "PUT").length).toBe(1);
+    await expect.poll(() => removeBodies).toEqual([{ handle }]);
+    await page.waitForTimeout(500);
+    expect(removeBodies).toEqual([{ handle }]);
+  });
+
   test("enforcing retention also removes expired sessions that exist only in the cloud copy", async ({ page }) => {
     const runId = Date.now().toString(36);
     const email = `cloud-retention-${runId}@classloop.test`;

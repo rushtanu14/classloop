@@ -2814,32 +2814,51 @@ function App() {
     return { handles, keys };
   }, [savedWorkspace, uploadedFileOwner]);
   const previousUploadedFilesRef = useRef({ owner: "", files: uploadedFiles });
-  useEffect(() => {
-    const previous = previousUploadedFilesRef.current;
-    previousUploadedFilesRef.current = { owner: uploadedFileOwner, files: uploadedFiles };
-    if (!uploadedFileOwner || previous.owner !== uploadedFileOwner) return;
-    const owner = uploadedFileOwner;
-    const isUnreferenced = (handle: string, keys: Set<string>, files: typeof uploadedFiles) =>
-      !files.handles.has(handle) && ![...keys].some((key) => files.keys.has(key));
-    const unused = [...previous.files.handles].filter(([handle, keys]) => isUnreferenced(handle, keys, uploadedFiles));
-    if (!unused.length) return;
-    // The cloud copy can still link the file (Free accounts keep it, a Pro patch can fail), so one read decides for
-    // the batch, and an unreadable copy keeps every file.
-    // shortcut: a file kept here is not retried once the cloud copy drops it, so it stays orphaned in Filestack (no data loss).
-    void getCloudWorkspaceState<CloudWorkspaceState>(owner)
+  // Files no local save references any more, kept until a read of the cloud copy shows it no longer links them.
+  const heldUploadedFilesRef = useRef({ owner: "", handles: new Map<string, Set<string>>() });
+  // Cloud patches running and finished, so a cloud read that overlapped one is not trusted.
+  const cloudPatchesRef = useRef({ running: 0, finished: 0 });
+  const isUnreferencedUpload = (handle: string, keys: Set<string>, files: typeof uploadedFiles) =>
+    !files.handles.has(handle) && ![...keys].some((key) => files.keys.has(key));
+  // The cloud copy can still link a file (Free accounts keep it, a Pro patch can fail or still be in flight), so one
+  // read decides for every held file, and an unreadable copy keeps them all.
+  const releaseHeldUploadedFiles = () => {
+    const held = heldUploadedFilesRef.current;
+    const patches = cloudPatchesRef.current;
+    // A running cloud patch calls this again once it is done.
+    if (!held.owner || !held.handles.size || patches.running) return;
+    const finished = patches.finished;
+    void getCloudWorkspaceState<CloudWorkspaceState>(held.owner)
       .then((snapshot) => {
+        // A patch that overlapped this read may have changed the cloud copy after it; that patch re-checks.
+        if (patches.running || patches.finished !== finished || heldUploadedFilesRef.current !== held) return;
         const cloudSessions = [...(snapshot?.state.sessions ?? []), ...(snapshot?.state.draft ? [snapshot.state.draft] : [])];
         const cloudHandles = new Set(
           cloudSessions.flatMap((session) => (session.resources ?? []).map((resource) => filestackHandleFromUrl(resource.url))),
         );
         const latest = previousUploadedFilesRef.current;
-        unused.forEach(([handle, keys]) => {
+        held.handles.forEach((keys, handle) => {
+          if (cloudHandles.has(handle)) return;
+          held.handles.delete(handle);
           // Re-checked against the latest save, which may have linked the file again during the read.
-          if (cloudHandles.has(handle) || latest.owner !== owner || !isUnreferenced(handle, keys, latest.files)) return;
-          removeUploadedResourceFile(handle, owner);
+          if (latest.owner === held.owner && isUnreferencedUpload(handle, keys, latest.files)) {
+            removeUploadedResourceFile(handle, held.owner);
+          }
         });
       })
       .catch(() => undefined);
+  };
+  useEffect(() => {
+    const previous = previousUploadedFilesRef.current;
+    previousUploadedFilesRef.current = { owner: uploadedFileOwner, files: uploadedFiles };
+    if (heldUploadedFilesRef.current.owner !== uploadedFileOwner) {
+      heldUploadedFilesRef.current = { owner: uploadedFileOwner, handles: new Map() };
+    }
+    if (!uploadedFileOwner || previous.owner !== uploadedFileOwner) return;
+    const unused = [...previous.files.handles].filter(([handle, keys]) => isUnreferencedUpload(handle, keys, uploadedFiles));
+    if (!unused.length) return;
+    unused.forEach(([handle, keys]) => heldUploadedFilesRef.current.handles.set(handle, keys));
+    releaseHeldUploadedFiles();
   }, [uploadedFileOwner, uploadedFiles]);
 
   useEffect(() => {
@@ -3004,7 +3023,18 @@ function App() {
 
   // Edits the cloud copy itself (read-modify-write) so this device never replaces records it has not downloaded.
   // patch returns null when the cloud copy does not hold the data, so nothing needs to change there.
-  const syncOwnerStateToCloud = async (
+  const syncOwnerStateToCloud = async (...args: Parameters<typeof patchOwnerCloudCopy>) => {
+    cloudPatchesRef.current.running += 1;
+    try {
+      return await patchOwnerCloudCopy(...args);
+    } finally {
+      cloudPatchesRef.current.running -= 1;
+      cloudPatchesRef.current.finished += 1;
+      // The patch may have dropped the cloud copy's last link to a held file.
+      releaseHeldUploadedFiles();
+    }
+  };
+  const patchOwnerCloudCopy = async (
     ownerEmail: string,
     failureTitle: string,
     patch: (remote: Partial<CloudWorkspaceState>) => Partial<CloudWorkspaceState> | null,

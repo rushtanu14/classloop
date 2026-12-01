@@ -1817,7 +1817,7 @@ type AttendanceSignal = "absent" | "late" | "quiet";
 function attendanceSignalLine(lines: string[], labels: string[], signal: AttendanceSignal) {
   const name = `(?<![\\p{L}\\p{N}])(?:${labels.map((label) => escapeRegExp(label).replace(/\s+/g, "\\s+")).join("|")})(?![\\p{L}\\p{N}])`;
   const direct = new RegExp(
-    `${name}(?:\\s+(?:is|was))?\\s+${signal}(?![\\p{L}\\p{N}])(?![^.;!?\\n]*\\?)(?!\\s+(?:yesterday|last)(?![\\p{L}\\p{N}]))`,
+    `${name}(?:\\s+(?:is|was))?\\s+${signal}(?![\\p{L}\\p{N}])(?![^.,;!?\\n]*\\?)(?!\\s+(?:yesterday|last)(?![\\p{L}\\p{N}]))`,
     "iu",
   );
   const listed = new RegExp(`(?<![\\p{L}\\p{N}])${signal}\\s*:[^\\n.;!?]*?${name}`, "iu");

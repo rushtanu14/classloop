@@ -194,6 +194,18 @@ assert.match(unicodeOutputs, /Student 3 paired with Student 4/, "Longest names m
   };
   const hangulRecap = sessionReport({ ...accentWorkspace, sessions: [hangulSession] }, hangulSession.id, { mode: "strict" }).recap;
   assert.equal(hangulRecap, "이 문제는 어렵다. 김 선생님", "One-syllable Hangul name parts must not redact common words");
+  // Indic vowel signs and kana voicing marks are part of the word, so folding them would redact unrelated words.
+  const indicSession = {
+    ...accentSession,
+    title: "Hindi class",
+    recap: "मन लगाकर पढ़ो. मुझे शर्म आई. मीना ने पूछा. ガトウさん",
+    students: [student("meena-sharma", "मीना शर्मा", "meena@school.example"), student("kato-hana", "カトウ ハナ", "kato@school.example")],
+    followUps: [],
+  };
+  const indicRecap = sessionReport({ ...accentWorkspace, sessions: [indicSession] }, indicSession.id, { mode: "strict" }).recap;
+  assert.ok(indicRecap.includes("मन लगाकर पढ़ो") && indicRecap.includes("मुझे शर्म आई"), "Indic words that differ only by vowel signs must stay");
+  assert.ok(indicRecap.includes("ガトウさん"), "Kana that differ only by voicing marks must stay");
+  assert.ok(!indicRecap.includes("मीना"), "The Indic name itself must still be redacted");
 }
 const unknownFollowUp = sessionReport(unicodeWorkspace, unicodeSession.id, { mode: "strict" }).studentFollowUps.at(-1);
 assert.equal(unknownFollowUp.studentId, "student-unknown");

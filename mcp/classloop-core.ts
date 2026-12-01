@@ -245,12 +245,12 @@ function redactFreeText(session: Session, value: unknown, mode: RedactionMode, m
 
   // One longest-first pass so "Mary" cannot split "Mary-Kate Olsen"; Unicode guards because \b is ASCII-only.
   // Chinese and Japanese names sit inside unspaced text, so they match without word guards.
-  // Text is matched in NFD with optional marks after each character, so "Jose Garcia" and "José García" both hit,
+  // Text is matched in NFD with optional Latin accents after each character, so "Jose Garcia" and "José García" both hit,
   // the same accent folding the parser uses when it resolves speakers to the roster.
   const names = [...labels.keys()]
     .sort((left, right) => right.length - left.length)
     .map((name) => {
-      const body = [...name].map((char) => `${escapeRegExp(char)}\\p{M}*`).join("");
+      const body = [...name].map((char) => `${escapeRegExp(char)}[\\u0300-\\u036f]*`).join("");
       return /[\p{Script=Han}\p{Script=Hiragana}\p{Script=Katakana}]/u.test(name)
         ? body
         : `(?<![\\p{L}\\p{M}\\p{N}_])${body}(?![\\p{L}\\p{M}\\p{N}_])`;
@@ -263,7 +263,8 @@ function redactFreeText(session: Session, value: unknown, mode: RedactionMode, m
 }
 
 function foldMarks(value: string) {
-  return value.normalize("NFD").replace(/\p{M}/gu, "");
+  // Only Latin combining accents, as the parser folds: Indic vowel signs and kana voicing marks change the word.
+  return value.normalize("NFD").replace(/[\u0300-\u036f]/g, "");
 }
 
 function countParticipationByType(session: Session) {

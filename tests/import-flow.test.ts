@@ -2090,6 +2090,7 @@ Danny Reyes: Why do we subtract three first?`,
   assertEqual(mayaStatus("Ms. Rivera: Maya is absent.\nMaya Chen: Sorry, I just joined! I think it's 12."), "present", "a student who spoke is present");
   assertEqual(mayaStatus("Ms. Rivera: Maya was absent, so she needs the recap."), "absent", "'Maya was absent' still marks her absent");
   assertEqual(mayaStatus("Ms. Rivera: Maya is absent, so send her last week's notes."), "absent", "a later 'last' does not cancel today's absence");
+  assertEqual(mayaStatus("Ms. Rivera: Maya is absent today, can someone send her the notes?"), "absent", "a question after the comma does not cancel the absence");
   const late = createGeneratedSession({
     title: "Late question",
     template: "General classroom",

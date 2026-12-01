@@ -37,7 +37,13 @@ export async function applySubscriptionProfileUpdate(supabase, { userId, custome
         .eq("id", userId)
         .or(`stripe_customer_id.is.null,stripe_customer_id.eq.${customerId},subscription_status.not.in.(active,canceling)`)
     : query.eq("stripe_customer_id", customerId);
-  const { data, error } = await target.select("id");
+  // A late event for an older subscription on the same customer must not downgrade a profile paying for a newer one.
+  const guarded = paidSubscriptionStatuses.has(payload.subscription_status)
+    ? target
+    : target.or(
+        `subscription_id.is.null,subscription_id.eq.${details.subscriptionId},subscription_status.not.in.(active,canceling)`,
+      );
+  const { data, error } = await guarded.select("id");
   if (error) throw error;
   return { payload, matched: data?.length ?? 0 };
 }

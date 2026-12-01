@@ -103,7 +103,11 @@ async function handleStripeEvent(event, { stripe, supabase }) {
   // Delayed methods (ACH, SEPA, Bacs) complete checkout unpaid, then send async_payment_succeeded once the money settles.
   if (event.type === "checkout.session.completed" || event.type === "checkout.session.async_payment_succeeded") {
     const session = event.data.object;
-    if (!checkoutSessionPaymentAccepted(session)) return { ignored: "payment_not_accepted" };
+    // A trial or 100%-off first invoice completes with no_payment_required. Link the customer anyway so later
+    // invoices match this profile; the subscription status, not this session, decides whether Pro unlocks.
+    if (!checkoutSessionPaymentAccepted(session) && session.payment_status !== "no_payment_required") {
+      return { ignored: "payment_not_accepted" };
+    }
     if (session.mode !== "subscription" || !session.subscription) return { ignored: "not_a_subscription" };
     const priceId = proPriceId();
     const subscription =
@@ -111,7 +115,7 @@ async function handleStripeEvent(event, { stripe, supabase }) {
     if (!subscriptionHasPrice(subscription, priceId)) return ignoreNonProSubscription(event, subscription);
     const { matched } = await applySubscriptionUpdate(supabase, subscription, "active", checkoutSessionUserId(session));
     if (!matched) {
-      console.error("Stripe webhook could not match a paid ClassLoop checkout to a profile:", event.id, session.id);
+      console.error("Stripe webhook could not match a ClassLoop checkout to a profile:", event.id, session.id);
       throw httpError(500, "No ClassLoop profile matched this checkout.");
     }
     return {};

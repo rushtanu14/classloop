@@ -6,7 +6,7 @@ import {
   subscriptionProfilePayload,
 } from "../server/backend/api/billing/entitlements.js";
 import { stripeApiVersion } from "../server/backend/api/billing/stripe-client.js";
-import { checkoutReturnUrls, embeddedCheckoutReturnUrl } from "../server/backend/api/billing/checkout.js";
+import { checkoutReturnUrls, createCheckoutHandler, embeddedCheckoutReturnUrl } from "../server/backend/api/billing/checkout.js";
 import {
   checkoutSessionPaymentAccepted,
   checkoutSessionUserId,
@@ -30,10 +30,23 @@ process.env.CLASSLOOP_MANUAL_PRO_EMAILS = " Owner@classloop.test , other-owner@c
 assert.equal(manualProCustomerId("other-owner@classloop.test"), "manual_pro_other_owner_classloop_test");
 process.env.CLASSLOOP_MANUAL_PRO_EMAILS = "owner@classloop.test";
 
-function fakeSupabase({ matchedRows = 1, error = null } = {}) {
+// Evaluates the PostgREST or-filter shapes the billing code sends (col.is.null, col.eq.x, col.not.in.(a,b)).
+function rowMatchesOr(row, expression) {
+  return expression.split(/,(?![^(]*\))/).some((condition) => {
+    const [column, operator, ...rest] = condition.split(".");
+    if (operator === "is") return row[column] == null;
+    if (operator === "eq") return String(row[column] ?? "") === rest.join(".");
+    if (operator === "not" && rest[0] === "in") return !rest.slice(1).join(".").slice(1, -1).split(",").includes(row[column]);
+    throw new Error(`fakeSupabase cannot evaluate ${condition}`);
+  });
+}
+
+// With rows, updates apply only to rows every filter matches, like the real database; without rows, matchedRows is returned.
+function fakeSupabase({ matchedRows = 1, error = null, rows } = {}) {
   const calls = [];
   return {
     calls,
+    rows,
     from(table) {
       return {
         update(payload) {
@@ -53,6 +66,13 @@ function fakeSupabase({ matchedRows = 1, error = null } = {}) {
             async select(columns) {
               call.select = columns;
               if (error) return { data: null, error };
+              if (rows) {
+                const matched = rows.filter((row) =>
+                  call.filters.every(([kind, column, value]) => (kind === "eq" ? row[column] === value : rowMatchesOr(row, column))),
+                );
+                for (const row of matched) Object.assign(row, payload);
+                return { data: matched.map((row) => ({ id: row.id })), error: null };
+              }
               return { data: Array.from({ length: matchedRows }, (_, index) => ({ id: `profile-${index}` })), error: null };
             },
           };
@@ -241,9 +261,19 @@ assert.equal(customerTargetSupabase.calls[0].column, "stripe_customer_id", "subs
 assert.equal(customerTargetSupabase.calls[0].value, "cus_existing");
 assert.equal(customerTargetSupabase.calls[0].payload.plan_tier, "free");
 assert.equal(
-  customerTargetSupabase.calls[0].filters.some(([kind]) => kind === "or"),
+  customerTargetSupabase.calls[0].filters.some(([kind, expression]) => kind === "or" && expression.includes("stripe_customer_id")),
   false,
   "customer-targeted updates come from Stripe itself and need no takeover guard",
+);
+assert.deepEqual(
+  customerTargetSupabase.calls[0].filters.find(([kind]) => kind === "or"),
+  ["or", "subscription_id.is.null,subscription_id.eq.sub_existing,subscription_status.not.in.(active,canceling)"],
+  "a downgrade only applies to the profile's own subscription, or a profile that is not paying",
+);
+assert.equal(
+  userTargetSupabase.calls[0].filters.filter(([kind]) => kind === "or").length,
+  1,
+  "a paid status needs no subscription guard, so a newer subscription can replace an older one",
 );
 const unmatchedResult = await applySubscriptionProfileUpdate(fakeSupabase({ matchedRows: 0 }), {
   customerId: "cus_missing",
@@ -423,6 +453,7 @@ async function runWebhook({ event, subscriptions = { sub_pro: proSubscription() 
 const preservedWebhookEnv = {
   STRIPE_WEBHOOK_SECRET: process.env.STRIPE_WEBHOOK_SECRET,
   STRIPE_PRO_PRICE_ID: process.env.STRIPE_PRO_PRICE_ID,
+  CLASSLOOP_PUBLIC_URL: process.env.CLASSLOOP_PUBLIC_URL,
 };
 const originalConsoleError = console.error;
 const loggedErrors = [];
@@ -577,6 +608,97 @@ try {
       loggedWarnings.some((line) => line.includes("evt_orphan_invoice") && line.includes("sub_pro")),
       "a paid invoice that matches no profile is logged for the operator",
     );
+  }
+  {
+    // A trial or 100%-off Payment Link checkout carries only client_reference_id; later invoices match by customer id alone.
+    const rows = [{ id: paymentLinkUserId, stripe_customer_id: null, subscription_id: null, subscription_status: "not_configured", plan_tier: "free" }];
+    const supabase = fakeSupabase({ rows });
+    const { response } = await runWebhook({
+      event: checkoutEvent({ payment_status: "no_payment_required" }),
+      subscriptions: { sub_pro: proSubscription({ status: "trialing" }) },
+      supabase,
+    });
+    assert.equal(response.statusCode, 200);
+    assert.equal(rows[0].stripe_customer_id, "cus_pro", "a no-payment checkout still links the Stripe customer to the profile");
+    assert.equal(rows[0].plan_tier, "free", "a trial must not unlock Pro before any payment");
+    await runWebhook({ event: { id: "evt_first_paid", type: "invoice.paid", data: { object: { subscription: "sub_pro" } } }, supabase });
+    assert.equal(rows[0].plan_tier, "pro", "the first paid invoice after a trial grants Pro");
+  }
+  for (const metadata of [{}, { supabaseUserId: paymentLinkUserId }]) {
+    // sub_A ended, the teacher resubscribed as sub_B on the same customer, then Stripe retried an event for sub_A.
+    const rows = [{ id: paymentLinkUserId, stripe_customer_id: "cus_pro", subscription_id: "sub_B", subscription_status: "active", plan_tier: "pro" }];
+    const supabase = fakeSupabase({ rows });
+    const oldSubscription = proSubscription({ id: "sub_A", status: "canceled", metadata });
+    for (const [type, object] of [
+      ["customer.subscription.updated", oldSubscription],
+      ["invoice.payment_failed", { subscription: "sub_A" }],
+    ]) {
+      const { response } = await runWebhook({ event: { id: `evt_old_${type}`, type, data: { object } }, subscriptions: { sub_A: oldSubscription }, supabase });
+      assert.equal(response.statusCode, 200);
+    }
+    assert.deepEqual(
+      [rows[0].plan_tier, rows[0].subscription_id],
+      ["pro", "sub_B"],
+      "a late event for an old subscription must not downgrade a profile paying for a newer one",
+    );
+    await runWebhook({
+      event: { id: "evt_new_cancel", type: "customer.subscription.deleted", data: { object: proSubscription({ id: "sub_B", metadata }) } },
+      subscriptions: { sub_B: proSubscription({ id: "sub_B", status: "canceled", metadata }) },
+      supabase,
+    });
+    assert.equal(rows[0].plan_tier, "free", "the profile's own subscription still downgrades it");
+  }
+
+  // Checkout fallback: run the real handler with stubbed auth, Supabase, and Stripe.
+  async function runCheckout({ profile = {}, headers = {} } = {}) {
+    const user = { id: paymentLinkUserId, email: "teacher@classloop.test" };
+    const row = { id: user.id, email: user.email, plan_tier: "free", subscription_status: "not_configured", ...profile };
+    const supabase = {
+      from() {
+        return {
+          select: () => ({ eq: () => ({ maybeSingle: async () => ({ data: row, error: null }) }) }),
+          update: (payload) => ({ eq: async () => (Object.assign(row, payload), { error: null }) }),
+        };
+      },
+    };
+    const created = [];
+    const stripe = {
+      customers: { create: async () => ({ id: "cus_new" }) },
+      checkout: { sessions: { create: async (args) => (created.push(args), { url: "https://checkout.stripe.test/session" }) } },
+    };
+    const request = {
+      method: "POST",
+      headers: {
+        "content-type": "application/json",
+        "x-forwarded-for": `203.0.113.${Math.floor(Math.random() * 200) + 1}`,
+        ...headers,
+      },
+      body: JSON.stringify({ tier: "pro" }),
+    };
+    const response = webhookResponse();
+    await createCheckoutHandler({ authenticate: async () => ({ supabase, user }), stripe })(request, response);
+    return { response, created };
+  }
+  process.env.CLASSLOOP_PUBLIC_URL = "https://classloop.test/";
+  {
+    const { response, created } = await runCheckout({ profile: { subscription_status: "canceling", plan_tier: "pro" } });
+    assert.equal(response.statusCode, 409, "a profile still paid through a canceling subscription cannot buy a second one");
+    assert.equal(created.length, 0);
+  }
+  {
+    process.env.STRIPE_PRO_PRICE_ID = "price_new,price_old";
+    const { response, created } = await runCheckout();
+    assert.equal(response.statusCode, 200);
+    assert.equal(created[0].line_items[0].price, "price_new", "checkout sells the first price in a comma-separated list");
+    assert.equal(created[0].success_url, "https://classloop.test/#/billing?billing=success", "return URLs come from CLASSLOOP_PUBLIC_URL");
+    assert.equal(created[0].customer, "cus_new");
+    process.env.STRIPE_PRO_PRICE_ID = "price_pro";
+  }
+  {
+    delete process.env.CLASSLOOP_PUBLIC_URL;
+    const { response, created } = await runCheckout({ headers: { "x-forwarded-host": "evil.test", host: "evil.test" } });
+    assert.equal(response.statusCode, 503, "without CLASSLOOP_PUBLIC_URL checkout refuses rather than trusting the request host");
+    assert.equal(created.length, 0);
   }
 } finally {
   console.error = originalConsoleError;

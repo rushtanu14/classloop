@@ -183,10 +183,10 @@ function startStubHostedApi() {
 }
 
 // The Swift local server is serial, so a stalled hosted status call must give up at 5s, not the 30s proxy default.
-async function assertIntegrationStatusIsBounded(port, hosted) {
-  const startedAt = Date.now();
-  const { status, body } = await new Promise((resolve, reject) => {
-    const request = http.get({ host: "127.0.0.1", port, path: "/api/integrations/status?smoke-stall=1", timeout: 20_000 }, (response) => {
+// Only a cloud-signed-in request (bearer token) is proxied; sends without one go to the unconfigured local sender.
+function getStatus(port, headers) {
+  return new Promise((resolve, reject) => {
+    const request = http.get({ host: "127.0.0.1", port, path: "/api/integrations/status?smoke-stall=1", headers, timeout: 20_000 }, (response) => {
       let text = "";
       response.setEncoding("utf8");
       response.on("data", (chunk) => (text += chunk));
@@ -195,6 +195,16 @@ async function assertIntegrationStatusIsBounded(port, hosted) {
     request.on("timeout", () => request.destroy(new Error("no answer within 20s")));
     request.on("error", reject);
   });
+}
+
+async function assertIntegrationStatusIsBounded(port, hosted) {
+  const local = await getStatus(port, {});
+  if (hosted.stalledRequests !== 0) fail("Swift /api/integrations/status proxied a request with no cloud sign-in.");
+  if (local.status !== 200 || JSON.parse(local.body).email?.provider !== "not_configured") {
+    fail(`Swift /api/integrations/status without cloud sign-in should answer local not_configured, got ${local.status}: ${local.body}`);
+  }
+  const startedAt = Date.now();
+  const { status, body } = await getStatus(port, { Authorization: "Bearer smoke-token" });
   const elapsedMs = Date.now() - startedAt;
   if (hosted.stalledRequests !== 1) fail(`Swift /api/integrations/status did not reach the stub hosted API (${hosted.stalledRequests} stalled requests).`);
   if (elapsedMs > 9_000) fail(`Swift /api/integrations/status held the local server for ${elapsedMs}ms; the hosted status proxy must stop at 5s.`);

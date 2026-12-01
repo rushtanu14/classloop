@@ -454,6 +454,41 @@ test.describe("import, review, publish, student and privacy fixes", () => {
       /Delete the unpublished draft older than 365 days/,
       "accept",
     );
+    const retentionStatus = page.getByRole("status").filter({ hasText: /Deleted 1 expired session/i });
+    await expect(retentionStatus).toBeVisible();
+    // Playwright builds with Supabase configured, and this local teacher has no cloud session.
+    await expect(retentionStatus).toContainText(/cloud copy was not changed/i);
+
+    await respondToConfirm(
+      page,
+      () => page.getByRole("button", { name: /delete all class data/i }).click(),
+      /Delete this teacher workspace's sessions/,
+      "accept",
+    );
+    const deleteStatus = page.getByRole("status").filter({ hasText: /deleted on this device/i });
+    await expect(deleteStatus).toBeVisible();
+    await expect(deleteStatus).toContainText(/cloud copy was not changed/i);
+  });
+
+  test("retention does not call a published session that is also the open draft an unpublished draft", async ({ page }) => {
+    const runId = Date.now().toString(36);
+    const email = `retention-${runId}@classloop.test`;
+    const password = `teacher-pass-${runId}`;
+    const published = makeSession(email, `old-published-${runId}`, `Old published ${runId}`, { date: dateDaysAgo(400) });
+    await seedWorkspace(page, {
+      accounts: [makeAccount("teacher", `Retention Teacher ${runId}`, email, password)],
+      sessions: [published],
+      draft: published,
+    });
+    await signIn(page, "teacher", email, password);
+    await goToRoute(page, "privacy");
+
+    await respondToConfirm(
+      page,
+      () => page.getByRole("button", { name: /enforce retention/i }).click(),
+      /^Delete 1 session older than 365 days\? This cannot be undone\.$/,
+      "accept",
+    );
     await expect(page.getByRole("status").filter({ hasText: /Deleted 1 expired session/i })).toBeVisible();
   });
 });

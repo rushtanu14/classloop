@@ -14617,7 +14617,12 @@ function PrivacyControlsPage({
       setStatusMessage(`No sessions exceed the ${privacySettings.retentionDays}-day retention window.`);
       return;
     }
-    const includesDraft = Boolean(draft && preview.expired.some((session) => session.id === draft.id));
+    // A draft sharing a saved session's id (after publish or Edit session) is that session, not an extra record.
+    const includesDraft = Boolean(
+      draft &&
+        !sessions.some((session) => session.id === draft.id) &&
+        preview.expired.some((session) => session.id === draft.id),
+    );
     const expiredSessionCount = preview.expired.length - (includesDraft ? 1 : 0);
     const expiredLabel = [
       expiredSessionCount ? `${expiredSessionCount} session${expiredSessionCount === 1 ? "" : "s"}` : "",

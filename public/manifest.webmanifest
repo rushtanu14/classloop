@@ -7,7 +7,6 @@
   "display": "standalone",
   "background_color": "#f8faf7",
   "theme_color": "#0f766e",
-  "orientation": "portrait-primary",
   "icons": [
     {
       "src": "/classloop-app-icon-192.png",

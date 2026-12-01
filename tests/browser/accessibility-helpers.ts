@@ -77,6 +77,7 @@ export async function expectKeyboardFocusOrder(page: Page, expectedLabels: RegEx
 
   const stops: FocusStop[] = [];
   for (let index = 0; index < expectedLabels.length; index += 1) {
+    await recordRestingFocusStyles(page);
     await page.keyboard.press("Tab");
     stops.push(await activeFocusStop(page));
   }
@@ -95,8 +96,28 @@ export async function expectKeyboardFocusOrder(page: Page, expectedLabels: RegEx
   return stops;
 }
 
+type RingStyle = { outline: string; boxShadow: string };
+
+// Snapshot outline and box-shadow of every focusable control and its two nearest ancestors before focus moves,
+// so the focused state is compared with the resting state instead of accepting any resting shadow.
+async function recordRestingFocusStyles(page: Page) {
+  await page.evaluate(() => {
+    const resting = new Map<Element, RingStyle>();
+    for (const element of Array.from(document.querySelectorAll("a[href], button, input, select, textarea, summary, [tabindex]"))) {
+      if (element === document.activeElement) continue;
+      for (let current: Element | null = element, depth = 0; current && depth < 3; current = current.parentElement, depth += 1) {
+        if (resting.has(current)) continue;
+        const style = window.getComputedStyle(current);
+        resting.set(current, { outline: style.outlineStyle + " " + style.outlineWidth, boxShadow: style.boxShadow });
+      }
+    }
+    (window as unknown as { __restingFocusStyles: Map<Element, RingStyle> }).__restingFocusStyles = resting;
+  });
+}
+
 async function activeFocusStop(page: Page): Promise<FocusStop> {
   return page.evaluate(() => {
+    const resting = (window as unknown as { __restingFocusStyles?: Map<Element, RingStyle> }).__restingFocusStyles;
     const element = document.activeElement as HTMLElement | null;
     if (!element) {
       return { label: "", tag: "none", role: null, top: 0, left: 0, width: 0, height: 0, visibleFocus: false };
@@ -121,12 +142,17 @@ async function activeFocusStop(page: Page): Promise<FocusStop> {
       .replace(/\s+/g, " ")
       .trim();
     const rect = element.getBoundingClientRect();
-    const style = window.getComputedStyle(element);
-    const outlineWidth = Number.parseFloat(style.outlineWidth) || 0;
-    const visibleFocus =
-      (style.outlineStyle !== "none" && outlineWidth >= 2) ||
-      (style.boxShadow !== "none" && style.boxShadow !== "") ||
-      style.outlineColor === "rgb(37, 99, 235)";
+    // Visible focus: the control or a wrapper up to two levels up gains a >= 2px outline it did not have at rest,
+    // or the control's own box-shadow changes on focus. A shadow that is already there at rest does not count.
+    let visibleFocus = false;
+    for (let current: Element | null = element, depth = 0; current && depth < 3; current = current.parentElement, depth += 1) {
+      const style = window.getComputedStyle(current);
+      const outline = style.outlineStyle + " " + style.outlineWidth;
+      const before = resting?.get(current);
+      const hasOutline = style.outlineStyle !== "none" && (Number.parseFloat(style.outlineWidth) || 0) >= 2;
+      if (hasOutline && outline !== before?.outline) visibleFocus = true;
+      if (depth === 0 && before && style.boxShadow !== before.boxShadow && style.boxShadow !== "none") visibleFocus = true;
+    }
 
     return {
       label,
@@ -141,14 +167,24 @@ async function activeFocusStop(page: Page): Promise<FocusStop> {
   });
 }
 
-export async function expectContrast(page: Page, selectors: string[]) {
-  const issues = await page.evaluate((targetSelectors) => {
+// Fails when a selector measures no visible text (unless listed in `optional`) or when a colour cannot be parsed,
+// so a renamed class or an unsupported colour format cannot make the check pass with nothing measured.
+export async function expectContrast(page: Page, selectors: string[], { optional = [] }: { optional?: string[] } = {}) {
+  const issues = await page.evaluate(({ targetSelectors, optionalSelectors }) => {
     const parseColor = (value: string) => {
-      const match = value.match(/rgba?\(([^)]+)\)/);
-      if (!match) return null;
-      const [r, g, b, a = "1"] = match[1].split(",").map((part) => part.trim());
-      return { r: Number(r), g: Number(g), b: Number(b), a: Number(a) };
+      const rgb = value.match(/^rgba?\(([^)]+)\)$/);
+      if (rgb) {
+        const [r, g, b, a = "1"] = rgb[1].split(/[\s,/]+/).filter(Boolean);
+        return { r: Number(r), g: Number(g), b: Number(b), a: Number(a) };
+      }
+      // color-mix() and other modern colours compute to color(srgb r g b / a) with 0-1 channels.
+      const srgb = value.match(/^color\(srgb ([\d.e-]+) ([\d.e-]+) ([\d.e-]+)(?: \/ ([\d.e-]+))?\)$/);
+      if (srgb) {
+        return { r: Number(srgb[1]) * 255, g: Number(srgb[2]) * 255, b: Number(srgb[3]) * 255, a: srgb[4] === undefined ? 1 : Number(srgb[4]) };
+      }
+      return null;
     };
+    const unparsed: string[] = [];
     const blend = (top: { r: number; g: number; b: number; a: number }, bottom: { r: number; g: number; b: number; a: number }) => {
       const alpha = top.a + bottom.a * (1 - top.a);
       return {
@@ -169,15 +205,26 @@ export async function expectContrast(page: Page, selectors: string[]) {
       const dark = Math.min(luminance(a), luminance(b));
       return (light + 0.05) / (dark + 0.05);
     };
-    const effectiveBackground = (element: Element) => {
+    // Possible backgrounds behind the text: the blended background colours, or, when the nearest painted layer is a
+    // gradient with only opaque stops (gradient buttons), each of its stops with the translucent layers above it.
+    const effectiveBackgrounds = (element: Element) => {
       const colors: Array<{ r: number; g: number; b: number; a: number }> = [];
-      let current: Element | null = element;
-      while (current) {
-        const parsed = parseColor(window.getComputedStyle(current).backgroundColor);
-        if (parsed && parsed.a > 0) colors.unshift(parsed);
-        current = current.parentElement;
+      let base = [{ r: 255, g: 255, b: 255, a: 1 }];
+      for (let current: Element | null = element; current; current = current.parentElement) {
+        const style = window.getComputedStyle(current);
+        const stops = style.backgroundImage.includes("gradient(")
+          ? (style.backgroundImage.match(/rgba?\([^)]*\)|color\([^)]*\)/g) ?? []).map(parseColor)
+          : [];
+        if (stops.length && stops.every((stop) => stop && stop.a === 1)) {
+          base = stops as typeof base;
+          break;
+        }
+        const parsed = parseColor(style.backgroundColor);
+        if (!parsed) unparsed.push(style.backgroundColor);
+        else if (parsed.a > 0) colors.unshift(parsed);
+        if (parsed?.a === 1) break;
       }
-      return colors.reduce((background, color) => blend(color, background), { r: 255, g: 255, b: 255, a: 1 });
+      return base.map((stop) => colors.reduce((background, color) => blend(color, background), stop));
     };
     const isVisible = (element: Element) => {
       const rect = element.getBoundingClientRect();
@@ -187,16 +234,23 @@ export async function expectContrast(page: Page, selectors: string[]) {
 
     const failures: ContrastIssue[] = [];
     for (const selector of targetSelectors) {
+      let measured = 0;
       for (const element of Array.from(document.querySelectorAll(selector))) {
         if (!isVisible(element)) continue;
         const text = (element.textContent || "").replace(/\s+/g, " ").trim();
         if (!text) continue;
         const style = window.getComputedStyle(element);
         const foreground = parseColor(style.color);
-        if (!foreground) continue;
-        const background = effectiveBackground(element);
-        const foregroundOverBackground = foreground.a < 1 ? blend(foreground, background) : foreground;
-        const ratio = contrast(foregroundOverBackground, background);
+        unparsed.length = 0;
+        const backgrounds = effectiveBackgrounds(element);
+        if (!foreground || unparsed.length) {
+          failures.push({ selector, text: "unparsed colour: " + [foreground ? "" : style.color, ...unparsed].join(" ").trim(), ratio: 0, threshold: 0 });
+          continue;
+        }
+        measured += 1;
+        const ratio = Math.min(
+          ...backgrounds.map((background) => contrast(foreground.a < 1 ? blend(foreground, background) : foreground, background)),
+        );
         const fontSize = Number.parseFloat(style.fontSize) || 16;
         const numericWeight = Number.parseInt(style.fontWeight, 10);
         const fontWeight = Number.isNaN(numericWeight) ? (style.fontWeight === "bold" ? 700 : 400) : numericWeight;
@@ -206,9 +260,12 @@ export async function expectContrast(page: Page, selectors: string[]) {
           failures.push({ selector, text: text.slice(0, 80), ratio: Number(ratio.toFixed(2)), threshold });
         }
       }
+      if (measured === 0 && !optionalSelectors.includes(selector)) {
+        failures.push({ selector, text: "no visible text matched", ratio: 0, threshold: 0 });
+      }
     }
     return failures;
-  }, selectors);
+  }, { targetSelectors: selectors, optionalSelectors: optional });
 
   expect(issues).toEqual([]);
 }

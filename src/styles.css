@@ -10,7 +10,7 @@
   -webkit-font-smoothing: antialiased;
   --ink: #1f2933;
   --heading: #17202b;
-  --muted: #687381;
+  --muted: #5b6674;
   --line: #e3ddd3;
   --surface: #fffefa;
   --surface-strong: #ffffff;
@@ -21,8 +21,9 @@
   --primary: #0f766e;
   --primary-strong: #1c6f67;
   --primary-soft: #dff8f4;
+  --on-primary: #ffffff;
   --blue: #2563eb;
-  --amber: #d97706;
+  --amber: #b45309;
   --rose: #e11d48;
   --shadow: 0 18px 60px rgba(28, 38, 52, 0.11);
   --custom-backdrop: linear-gradient(transparent, transparent);
@@ -167,14 +168,30 @@ a {
   text-decoration: none;
 }
 
+/* Inline content links (submitted attachments, source links) keep a visible link affordance. */
+:where(.main-area) a:not([class]) {
+  color: var(--green);
+  text-decoration: underline;
+  text-underline-offset: 3px;
+}
+
 button:focus-visible,
 a:focus-visible,
 input:focus-visible,
 textarea:focus-visible,
 select:focus-visible,
-[tabindex]:focus-visible {
+[tabindex]:focus-visible,
+.upload-zone:has(input:focus-visible),
+.input-with-icon:has(input:focus-visible),
+.switch:has(input:focus-visible) {
   outline: 3px solid #2563eb;
   outline-offset: 3px;
+}
+
+/* Programmatic focus targets (public page frame, dialog containers) should not draw a ring around the whole page. */
+.landing-route-frame:focus,
+[role="dialog"][tabindex="-1"]:focus {
+  outline: none;
 }
 
 .landing-page {
@@ -240,7 +257,7 @@ select:focus-visible,
 .landing-build-marker {
   font-size: 0.74rem;
   font-weight: 800;
-  color: rgba(16, 32, 45, 0.52);
+  color: rgba(16, 32, 45, 0.72);
 }
 
 .landing-links {
@@ -456,7 +473,7 @@ select:focus-visible,
   box-shadow: none;
 }
 
-.landing-message {
+.landing-page .landing-message {
   max-width: 560px;
   margin: 0;
   padding: 12px 16px;
@@ -468,7 +485,7 @@ select:focus-visible,
   line-height: 1.45;
 }
 
-.landing-message.warning {
+.landing-page .landing-message.warning {
   border-color: rgba(217, 119, 6, 0.28);
   color: #713f12;
   background: #fff7df;
@@ -1091,7 +1108,7 @@ select:focus-visible,
 }
 
 .landing-platform-list em {
-  color: rgba(9, 20, 31, 0.54);
+  color: rgba(9, 20, 31, 0.68);
   font-size: 0.76rem;
   font-style: normal;
   font-weight: 700;
@@ -1162,6 +1179,8 @@ select:focus-visible,
   min-height: 100vh;
   max-width: 100vw;
   overflow-x: hidden;
+  /* clip does not create a scroll container, so the sticky sidebar and import summary can stick. */
+  overflow-x: clip;
   background:
     var(--theme-overlay),
     var(--custom-backdrop),
@@ -1379,6 +1398,7 @@ select:focus-visible,
   min-width: 0;
   padding: 28px;
   overflow-x: hidden;
+  overflow-x: clip;
 }
 
 .login-page {
@@ -1669,7 +1689,7 @@ select:focus-visible,
 
 .role-tabs {
   display: grid;
-  grid-template-columns: 1fr 1fr;
+  grid-template-columns: repeat(2, minmax(0, 1fr));
   gap: 8px;
   padding: 6px;
   border-radius: 14px;
@@ -1691,7 +1711,7 @@ select:focus-visible,
 }
 
 .role-tabs button.active {
-  color: #ffffff;
+  color: var(--on-primary);
   background: var(--primary);
 }
 
@@ -1786,7 +1806,7 @@ select:focus-visible,
 }
 
 .review-tabs button.active {
-  color: #ffffff;
+  color: var(--on-primary);
   background: var(--primary);
   border-color: var(--primary);
 }
@@ -1890,16 +1910,6 @@ select:focus-visible,
   line-height: 1.45;
 }
 
-.sample-account-button {
-  justify-self: start;
-  margin-top: 2px;
-  min-height: 36px;
-  padding: 7px 11px;
-  border: 1px solid rgba(15, 118, 110, 0.18);
-  border-radius: 999px;
-  background: #fffefa;
-}
-
 .sample-account-actions {
   display: flex;
   flex-wrap: wrap;
@@ -1907,7 +1917,7 @@ select:focus-visible,
   margin-top: 4px;
 }
 
-.forgot-password-link {
+.text-button.forgot-password-link {
   justify-self: start;
   min-height: 28px;
   padding: 0;
@@ -2353,7 +2363,7 @@ button.account-pill {
 }
 
 .primary-button {
-  color: #ffffff;
+  color: var(--on-primary);
   background: var(--primary);
   box-shadow: 0 12px 24px rgba(15, 118, 110, 0.2);
 }
@@ -2453,7 +2463,7 @@ button.account-pill {
   position: fixed;
   right: 24px;
   top: 24px;
-  z-index: 45;
+  z-index: 60;
   display: flex;
   align-items: center;
   gap: 12px;
@@ -2560,6 +2570,7 @@ button:disabled:hover {
 }
 
 .sample-account-actions .sample-account-button {
+  margin-top: 2px;
   min-height: 36px;
   padding: 7px 11px;
   border: 1px solid rgba(15, 118, 110, 0.18);
@@ -2613,7 +2624,8 @@ button:disabled:hover {
 .page-stack {
   display: grid;
   gap: 20px;
-  animation: fadeUp 180ms cubic-bezier(0.23, 1, 0.32, 1) both;
+  /* backwards, not both: a retained transform would make fixed-position dialogs inside the page position against it. */
+  animation: fadeUp 180ms cubic-bezier(0.23, 1, 0.32, 1) backwards;
 }
 
 @media (prefers-reduced-motion: reduce) {
@@ -3574,17 +3586,6 @@ button:disabled:hover {
     width: 100%;
     text-align: center;
   }
-
-  .personal-workflow-visual {
-    grid-template-columns: 1fr;
-    width: 100%;
-    min-width: 0;
-  }
-
-  .personal-workflow-visual > svg {
-    justify-self: center;
-    transform: rotate(90deg);
-  }
 }
 
 .metric-grid {
@@ -3980,7 +3981,7 @@ button:disabled:hover {
 }
 
 .status-pill.in_progress {
-  color: #2563eb;
+  color: #1d4ed8;
   background: #e4edff;
 }
 
@@ -4155,7 +4156,7 @@ button:disabled:hover {
   border: 1px solid rgba(24, 34, 49, 0.08);
   border-radius: 10px;
   color: var(--ink);
-  background: rgba(255, 255, 255, 0.72);
+  background: color-mix(in srgb, var(--surface-strong) 72%, transparent);
   font-size: 0.92rem;
   line-height: 1.48;
   white-space: pre-wrap;
@@ -4191,65 +4192,6 @@ button:disabled:hover {
 .plan-row small {
   color: var(--muted);
   line-height: 1.35;
-}
-
-.pro-step-carousel {
-  display: grid;
-  grid-auto-flow: column;
-  grid-auto-columns: minmax(230px, 1fr);
-  gap: 12px;
-  overflow-x: auto;
-  padding: 2px 2px 8px;
-  scroll-snap-type: x proximity;
-}
-
-.pro-step-card {
-  display: grid;
-  grid-template-columns: auto 1fr;
-  align-items: start;
-  gap: 8px 10px;
-  min-width: 0;
-  padding: 14px;
-  border: 1px solid var(--line);
-  border-radius: 14px;
-  background: #fffefa;
-  scroll-snap-align: start;
-}
-
-.pro-step-card strong,
-.pro-step-card small {
-  grid-column: 1 / -1;
-}
-
-.pro-step-card small {
-  color: var(--muted);
-  line-height: 1.4;
-}
-
-.pro-step-number {
-  display: inline-flex;
-  align-items: center;
-  width: max-content;
-  min-height: 28px;
-  padding: 0 9px;
-  border-radius: 999px;
-  color: var(--primary);
-  background: #e8f8f5;
-  font-size: 0.78rem;
-  font-weight: 900;
-  letter-spacing: 0;
-  text-transform: uppercase;
-}
-
-.pro-step-icon {
-  display: inline-grid;
-  place-items: center;
-  justify-self: end;
-  width: 32px;
-  height: 32px;
-  border-radius: 10px;
-  color: var(--primary-dark);
-  background: #f2eee6;
 }
 
 .trend-chart {
@@ -4407,7 +4349,6 @@ button:disabled:hover {
   border-radius: 12px;
   color: var(--ink);
   background: #fffefa;
-  outline: 0;
 }
 
 .field input,
@@ -4805,7 +4746,7 @@ button:disabled:hover {
   padding: 10px;
   border: 1px solid var(--line);
   border-radius: 12px;
-  background: rgba(255, 255, 255, 0.62);
+  background: color-mix(in srgb, var(--surface-strong) 62%, transparent);
 }
 
 .integration-grid {
@@ -4863,7 +4804,7 @@ button:disabled:hover {
 }
 
 .integration-workflow-grid {
-  grid-template-columns: repeat(auto-fit, minmax(270px, 1fr));
+  grid-template-columns: repeat(auto-fit, minmax(min(270px, 100%), 1fr));
 }
 
 .integration-bucket-card,
@@ -4956,7 +4897,7 @@ button:disabled:hover {
   padding: 10px;
   border: 1px dashed rgba(15, 118, 110, 0.2);
   border-radius: 10px;
-  background: rgba(255, 255, 255, 0.68);
+  background: color-mix(in srgb, var(--surface-strong) 68%, transparent);
 }
 
 .integration-review-rule {
@@ -5063,7 +5004,7 @@ button:disabled:hover {
 
 .integration-step-list li.current > span,
 .integration-step-list li.complete > span {
-  color: var(--surface-strong);
+  color: var(--on-primary);
   background: var(--primary);
 }
 
@@ -5229,7 +5170,7 @@ button:disabled:hover {
   border: 1px solid var(--line);
   border-radius: 12px;
   color: var(--ink);
-  background: #fffefa;
+  background: var(--surface-strong);
   text-align: left;
 }
 
@@ -5239,7 +5180,7 @@ button.import-connector-row {
 
 .import-connector-row.active {
   border-color: rgba(15, 118, 110, 0.38);
-  background: #e8f8f5;
+  background: var(--primary-soft);
 }
 
 .import-connector-row > svg {
@@ -5681,6 +5622,20 @@ button.import-connector-row {
   gap: 8px;
 }
 
+/* Placed after the base rules above so the phone layout wins the cascade. */
+@media (max-width: 560px) {
+  .personal-workflow-visual {
+    grid-template-columns: 1fr;
+    width: 100%;
+    min-width: 0;
+  }
+
+  .personal-workflow-visual > svg {
+    justify-self: center;
+    transform: rotate(90deg);
+  }
+}
+
 .personal-recent {
   width: 100%;
 }
@@ -6079,21 +6034,21 @@ button.import-connector-row {
   padding: 14px;
   border: 1px solid var(--line);
   border-radius: 12px;
-  background: #fffefa;
+  background: var(--surface-strong);
 }
 
 .import-warning-card.blocking {
   border-color: #f59e0b;
-  background: #fff7ed;
+  background: color-mix(in srgb, #f59e0b 14%, var(--surface-strong));
 }
 
 .import-warning-card.warning {
   border-color: #facc15;
-  background: #fefce8;
+  background: color-mix(in srgb, #facc15 14%, var(--surface-strong));
 }
 
 .import-warning-card.info {
-  background: #f7faf9;
+  background: var(--soft);
 }
 
 .import-warning-card strong {
@@ -6116,14 +6071,23 @@ button.import-connector-row {
 }
 
 .switch {
+  position: relative;
   display: inline-grid;
   place-items: center;
   width: 44px;
   height: 28px;
 }
 
+/* Keep the hidden checkbox on the switch itself; .signal-row input would otherwise stretch it over the whole row. */
 .switch input {
   position: absolute;
+  inset: 0;
+  width: 100%;
+  height: 100%;
+  min-height: 0;
+  margin: 0;
+  padding: 0;
+  border: 0;
   opacity: 0;
 }
 
@@ -6244,7 +6208,7 @@ th {
   display: grid;
   grid-template-columns: repeat(auto-fit, minmax(108px, 1fr));
   gap: 8px;
-  min-width: 300px;
+  min-width: min(300px, 100%);
 }
 
 .student-picker-item {
@@ -6333,10 +6297,6 @@ th {
   height: 100%;
   border-radius: inherit;
   background: linear-gradient(90deg, #1c6f67, #7c9cf5);
-}
-
-.analytics-bar-row i[style*="0%"] {
-  background: transparent;
 }
 
 .analytics-bar-row em {
@@ -6587,10 +6547,6 @@ th {
   background-size: cover;
 }
 
-:root[data-theme="abyssal"] .main-area {
-  backdrop-filter: blur(2px);
-}
-
 :root[data-theme="abyssal"] .dashboard-hero,
 :root[data-theme="abyssal"] .appearance-hero,
 :root[data-theme="abyssal"] .report-hero,
@@ -6672,6 +6628,10 @@ th {
   border-color: rgba(186, 230, 253, 0.18);
   background: rgba(5, 18, 35, 0.7);
   box-shadow: 0 20px 60px rgba(0, 0, 0, 0.24);
+}
+
+/* Blur only the outer panels: nested blurred cards re-blur on every scroll frame over the fixed wallpaper. */
+:root[data-theme="abyssal"] .panel {
   backdrop-filter: blur(18px);
 }
 
@@ -7169,6 +7129,35 @@ th {
   background: var(--readable-chip-strong);
 }
 
+/* Accent-coloured text buttons on dark cards: a lighter tint of the accent keeps them above 4.5:1. */
+:root[data-theme="abyssal"] .text-button,
+:root[data-theme="graphite"] .text-button {
+  color: color-mix(in srgb, var(--green) 50%, #ffffff);
+}
+
+/* Selected and active cards: the :is() specificity beats the dark card lists so the state stays visible. */
+:root[data-theme="abyssal"] :is(
+  .roster-template-card.selected,
+  .preview-diff-row.active,
+  .session-row.active,
+  .integration-workflow-card.active,
+  .integration-source-option:has(input:checked),
+  .capture-mode-card.active,
+  .integration-card.active
+),
+:root[data-theme="graphite"] :is(
+  .roster-template-card.selected,
+  .preview-diff-row.active,
+  .session-row.active,
+  .integration-workflow-card.active,
+  .integration-source-option:has(input:checked),
+  .capture-mode-card.active,
+  .integration-card.active
+) {
+  border-color: #7dd3fc;
+  background: var(--readable-chip-strong);
+}
+
 :root[data-theme="abyssal"] :is(
   .session-icon,
   .assistant-action > span,
@@ -7537,7 +7526,7 @@ th {
   padding: 0 8px;
   border: 1px solid var(--line);
   border-radius: 10px;
-  background: #f7faf9;
+  background: var(--soft);
 }
 
 .roster-template-layout {
@@ -8058,7 +8047,7 @@ th {
 }
 
 .walkthrough-map-item.active > span {
-  color: #ffffff;
+  color: var(--on-primary);
   background: var(--primary);
 }
 
@@ -8102,7 +8091,7 @@ th {
   width: 28px;
   height: 28px;
   border-radius: 999px;
-  color: #ffffff;
+  color: var(--on-primary);
   background: var(--primary);
   font-weight: 900;
 }
@@ -8285,9 +8274,9 @@ th {
 
 :root[data-theme="abyssal"] :is(.delivery-log-row, .audit-row, .capture-mode-card, .integration-card, .cloud-confirmation-steps li),
 :root[data-theme="graphite"] :is(.delivery-log-row, .audit-row, .capture-mode-card, .integration-card, .cloud-confirmation-steps li) {
-  color: var(--readable-ink);
-  border-color: var(--readable-line);
-  background: var(--readable-surface);
+  color: var(--ink);
+  border-color: var(--readable-border);
+  background: var(--readable-card);
 }
 
 :root[data-theme="abyssal"] .capture-mode-card.locked,
@@ -8298,7 +8287,7 @@ th {
 
 :root[data-theme="abyssal"] .capture-mode-card.locked strong,
 :root[data-theme="graphite"] .capture-mode-card.locked strong {
-  color: var(--readable-ink);
+  color: var(--ink);
 }
 
 :root[data-theme="abyssal"] :is(.delivery-log-row span, .audit-row span, .delivery-log-row small, .audit-row small, .capture-consent, .switch-row, .cloud-confirmation-steps small, .cloud-confirmation-note),
@@ -8355,6 +8344,7 @@ th {
   }
 
   .roster-row.without-attendance {
+    grid-template-columns: auto repeat(2, minmax(0, 1fr)) auto;
     grid-template-areas:
       "avatar name email remove"
       "avatar aliases aliases remove"
@@ -8640,7 +8630,7 @@ th {
     padding-inline: 14px;
   }
 
-  .landing-hero h1 {
+  .landing-hero.landing-home-upgrade h1 {
     font-size: 2.8rem;
     line-height: 1.2;
     padding-bottom: 0.04em;
@@ -8818,6 +8808,7 @@ th {
   .snapshot-row,
   .review-tabs,
   .student-preview-columns,
+  .student-visible-editor.compact-editor,
   .template-detail-grid,
   .capture-mode-grid,
   .capture-controls,
@@ -8842,6 +8833,7 @@ th {
   }
 
   .roster-row.without-attendance {
+    grid-template-columns: auto 1fr auto;
     grid-template-areas:
       "avatar name remove"
       "email email email"
@@ -8995,6 +8987,23 @@ th {
   .integration-source-option {
     transition: border-color 120ms linear, background-color 120ms linear;
   }
+
+  .processing-orbit,
+  .processing-orbit svg {
+    animation: none;
+  }
+
+  .landing-nav,
+  .landing-nav-link,
+  .landing-link-button,
+  .demo-choice-card,
+  .primary-button,
+  .ghost-button,
+  .settings-options-panel summary > svg,
+  .switch span::after,
+  .walkthrough-progress-bar i {
+    transition: none;
+  }
 }
 
 @media print {
@@ -9006,8 +9015,25 @@ th {
   .sidebar,
   .topbar,
   .report-actions,
-  .logout-button {
+  .logout-button,
+  .app-shell::before,
+  .demo-account-banner,
+  .celebration-toast,
+  .student-feedback-toast {
     display: none !important;
+  }
+
+  table {
+    min-width: 0;
+  }
+
+  .table-wrap,
+  .main-area {
+    overflow: visible;
+  }
+
+  .main-area {
+    padding: 0;
   }
 
   .app-shell {

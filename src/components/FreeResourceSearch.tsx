@@ -107,7 +107,11 @@ export function FreeResourceSearch({
       const parsed = parseSearchResponse(payload);
       setResults(parsed.results);
       setWarnings(parsed.warnings);
-      setMessage(parsed.results.length ? "" : "No matching free resources found. Try a more specific topic.");
+      setMessage(
+        parsed.results.length
+          ? `${parsed.results.length} ${parsed.results.length === 1 ? "resource" : "resources"} found.`
+          : "No matching free resources found. Try a more specific topic.",
+      );
     } catch (error) {
       setResults([]);
       setMessage(error instanceof Error ? error.message : "Search is unavailable right now.");
@@ -142,18 +146,17 @@ export function FreeResourceSearch({
           {loading ? "Searching…" : "Search"}
         </button>
       </form>
-      {message && (
-        <p className="settings-message" role="status">
-          {message}
-        </p>
-      )}
+      {/* Always mounted so screen readers announce the text when it changes. */}
+      <p className={message ? "settings-message" : undefined} role="status">
+        {message}
+      </p>
       {warnings.map((warning) => (
         <p className="settings-message warning" role="status" key={warning}>
           {warning}
         </p>
       ))}
       {results.length > 0 && (
-        <div className="free-resource-results" aria-live="polite">
+        <div className="free-resource-results">
           {results.map((resource) => {
             const added = existing.has(normalizedUrl(resource.url));
             return (

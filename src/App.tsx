@@ -51,7 +51,7 @@ import {
   X,
 } from "lucide-react";
 import { useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState } from "react";
-import type { CSSProperties, FormEvent } from "react";
+import type { CSSProperties, FormEvent, KeyboardEvent as ReactKeyboardEvent } from "react";
 import { createPortal } from "react-dom";
 import {
   createPersonalMeetingDraft,
@@ -1296,6 +1296,19 @@ const themePresets: Record<
     previewClass: "graphite",
   },
 };
+
+// Label colour for text on an accent fill: white or near-black, whichever has more contrast (WCAG relative luminance).
+function readableTextOnAccent(accent: string) {
+  const hex = /^#([0-9a-f]{6})$/i.exec(accent.trim())?.[1];
+  if (!hex) return "#ffffff";
+  const [r, g, b] = [0, 2, 4].map((offset) => {
+    const channel = Number.parseInt(hex.slice(offset, offset + 2), 16) / 255;
+    return channel <= 0.03928 ? channel / 12.92 : ((channel + 0.055) / 1.055) ** 2.4;
+  });
+  const luminance = 0.2126 * r + 0.7152 * g + 0.0722 * b;
+  const darkLuminance = 0.00205; // #020617, dark enough that mid-tone accents such as #8b5cf6 still reach 4.5:1
+  return 1.05 / (luminance + 0.05) >= (luminance + 0.05) / (darkLuminance + 0.05) ? "#ffffff" : "#020617";
+}
 
 const accentOptions = ["#0f766e", "#2563eb", "#38bdf8", "#8b5cf6", "#e11d48", "#f59e0b", "#16a34a"];
 
@@ -2798,8 +2811,28 @@ function App() {
     document.documentElement.dataset.theme = key;
     document.documentElement.style.setProperty("--green", theme.accent ?? defaultTheme.accent);
     document.documentElement.style.setProperty("--primary", theme.accent ?? defaultTheme.accent);
+    document.documentElement.style.setProperty("--on-primary", readableTextOnAccent(theme.accent ?? defaultTheme.accent));
     document.documentElement.style.setProperty("--custom-backdrop", safeBackgroundUrl(theme.imageUrl ?? ""));
   }, [theme]);
+
+  useEffect(() => {
+    // Dark themes keep light text tokens, which print as near-invisible text on white paper (Cmd+P included).
+    const root = document.documentElement;
+    let savedTheme: string | undefined;
+    const beforePrint = () => {
+      savedTheme = root.dataset.theme;
+      root.dataset.theme = defaultTheme.key;
+    };
+    const afterPrint = () => {
+      if (savedTheme) root.dataset.theme = savedTheme;
+    };
+    window.addEventListener("beforeprint", beforePrint);
+    window.addEventListener("afterprint", afterPrint);
+    return () => {
+      window.removeEventListener("beforeprint", beforePrint);
+      window.removeEventListener("afterprint", afterPrint);
+    };
+  }, []);
 
   useEffect(() => {
     let active = true;
@@ -4844,6 +4877,20 @@ function LandingPage({
   const [detectedInstallerId] = useState<DesktopInstallerId | null>(() => detectDesktopInstallerFromBrowser());
   const [releaseDownloads, setReleaseDownloads] = useState<ReleaseDownloadManifest>({});
   const [releaseManifestStatus, setReleaseManifestStatus] = useState<ReleaseManifestStatus>("loading");
+  const routeFrameRef = useRef<HTMLDivElement>(null);
+  const lastLandingPageRef = useRef(page);
+  useEffect(() => {
+    // Announce public page changes: new document title, and focus moves to the new page content (not on first load).
+    const previousTitle = document.title;
+    document.title = page === "home" ? "ClassLoop" : `${page === "eula" ? "EULA" : page[0].toUpperCase() + page.slice(1)} - ClassLoop`;
+    if (lastLandingPageRef.current !== page) {
+      lastLandingPageRef.current = page;
+      routeFrameRef.current?.focus({ preventScroll: true });
+    }
+    return () => {
+      document.title = previousTitle;
+    };
+  }, [page]);
   const cleanUrl = (value: string | undefined) => {
     const trimmed = value?.trim();
     return trimmed ? trimmed : undefined;
@@ -5166,7 +5213,7 @@ function LandingPage({
         </nav>
       )}
 
-      <div className="landing-route-frame">
+      <div className="landing-route-frame" ref={routeFrameRef} tabIndex={-1}>
         {page === "home" && (
           <section className="landing-hero landing-home-upgrade" aria-labelledby="landing-home-title">
             <h1 id="landing-home-title">ClassLoop</h1>
@@ -6030,6 +6077,7 @@ function LoginPage({
     setResetMessage("");
     setShowPassword(false);
   };
+  const resetDialogRef = useModalFocus(closeResetModal);
 
   const requestReset = async () => {
     setResetMessage("");
@@ -6206,7 +6254,7 @@ function LoginPage({
               <p>See how a student receives recaps, tasks, resources, and progress check-ins.</p>
             </button>
           </div>
-          {error && <p className="login-error">{error}</p>}
+          {error && <p className="login-error" role="alert">{error}</p>}
           <div className="demo-download-card">
             <div>
               <strong>Want your own saved workspace?</strong>
@@ -6313,7 +6361,7 @@ function LoginPage({
             </p>
           )}
           {!demoOnly && (
-            <div className="role-tabs account-path-tabs" role="tablist" aria-label="Choose workspace type">
+            <div className="role-tabs account-path-tabs" role="tablist" aria-label="Choose workspace type" onKeyDown={moveTabFocusWithArrows}>
               <button
                 type="button"
                 role="tab"
@@ -6337,7 +6385,7 @@ function LoginPage({
             </div>
           )}
           {accountPath === "class" && (
-            <div className="role-tabs" role="tablist" aria-label="Choose class role">
+            <div className="role-tabs" role="tablist" aria-label="Choose class role" onKeyDown={moveTabFocusWithArrows}>
               <button
                 type="button"
                 role="tab"
@@ -6372,7 +6420,7 @@ function LoginPage({
                   <span>Name</span>
                   <div className="input-with-icon">
                     <UserRound size={17} />
-                    <input value={name} onChange={(event) => setName(event.target.value)} placeholder="Your name" />
+                    <input value={name} onChange={(event) => setName(event.target.value)} placeholder="Your name" autoComplete="name" />
                   </div>
                 </label>
               )}
@@ -6398,6 +6446,7 @@ function LoginPage({
                   <KeyRound size={17} />
                   <input
                     type={showPassword ? "text" : "password"}
+                    autoComplete={mode === "signin" ? "current-password" : "new-password"}
                     value={password}
                     onChange={(event) => setPassword(event.target.value)}
                     placeholder="Enter password"
@@ -6426,6 +6475,7 @@ function LoginPage({
                     <KeyRound size={17} />
                     <input
                       type={showPassword ? "text" : "password"}
+                      autoComplete="new-password"
                       value={confirmPassword}
                       onChange={(event) => setConfirmPassword(event.target.value)}
                       placeholder="Re-enter password"
@@ -6442,8 +6492,8 @@ function LoginPage({
               )}
             </>
           )}
-          {error && <p className="login-error">{error}</p>}
-          {notice && <p className="login-success">{notice}</p>}
+          {error && <p className="login-error" role="alert">{error}</p>}
+          {notice && <p className="login-success" role="status">{notice}</p>}
           {hasChosenAccount && (
             <button className="primary-button full" type="submit" disabled={isSubmitting}>
               <KeyRound size={17} />
@@ -6483,7 +6533,7 @@ function LoginPage({
         )}
       </section>
       {mode === "signin" && resetOpen && (
-        <div className="modal-backdrop" role="dialog" aria-modal="true" aria-label="Reset password">
+        <div ref={resetDialogRef} tabIndex={-1} className="modal-backdrop" role="dialog" aria-modal="true" aria-label="Reset password">
           <section className="password-reset-modal">
             <div className="modal-header">
               <div>
@@ -6591,9 +6641,70 @@ function AppLoader({
   );
 }
 
+const MODAL_FOCUSABLE =
+  'a[href], button:not([disabled]), input:not([disabled]):not([type="hidden"]), select:not([disabled]), textarea:not([disabled]), summary, [tabindex]:not([tabindex="-1"])';
+
+// Callback ref for a modal dialog: focuses into it on mount, keeps Tab inside, runs onClose on Escape
+// (pass undefined while closing is unsafe) and returns focus to the previously focused control on unmount.
+function useModalFocus(onClose?: () => void) {
+  const onCloseRef = useRef(onClose);
+  onCloseRef.current = onClose;
+  const cleanupRef = useRef<(() => void) | null>(null);
+  return useCallback((node: HTMLElement | null) => {
+    cleanupRef.current?.();
+    cleanupRef.current = null;
+    if (!node) return;
+    const previous = document.activeElement instanceof HTMLElement ? document.activeElement : null;
+    const focusable = () =>
+      Array.from(node.querySelectorAll<HTMLElement>(MODAL_FOCUSABLE)).filter((element) => element.getClientRects().length > 0);
+    if (!node.contains(document.activeElement)) (focusable()[0] ?? node).focus({ preventScroll: true });
+    const onKeyDown = (event: KeyboardEvent) => {
+      if (event.key === "Escape") {
+        if (!onCloseRef.current) return;
+        event.preventDefault();
+        event.stopPropagation();
+        onCloseRef.current();
+        return;
+      }
+      if (event.key !== "Tab") return;
+      const items = focusable();
+      const first = items[0];
+      const last = items[items.length - 1];
+      const active = document.activeElement;
+      if (!first) {
+        event.preventDefault();
+      } else if (event.shiftKey && (active === first || active === node)) {
+        event.preventDefault();
+        last.focus();
+      } else if (!event.shiftKey && active === last) {
+        event.preventDefault();
+        first.focus();
+      }
+    };
+    node.addEventListener("keydown", onKeyDown);
+    cleanupRef.current = () => {
+      node.removeEventListener("keydown", onKeyDown);
+      if (previous?.isConnected) previous.focus({ preventScroll: true });
+    };
+  }, []);
+}
+
+// Left/Right arrows move to and select the neighbouring tab, as the ARIA tabs pattern expects.
+function moveTabFocusWithArrows(event: ReactKeyboardEvent<HTMLElement>) {
+  if (event.key !== "ArrowLeft" && event.key !== "ArrowRight") return;
+  const tabs = Array.from(event.currentTarget.querySelectorAll<HTMLElement>('[role="tab"]:not([disabled])'));
+  const index = tabs.indexOf(document.activeElement as HTMLElement);
+  if (index < 0) return;
+  event.preventDefault();
+  const next = tabs[(index + (event.key === "ArrowRight" ? 1 : tabs.length - 1)) % tabs.length];
+  next.focus();
+  next.click();
+}
+
 function MeetingCaptureHelpModal({ onClose, onStart }: { onClose: () => void; onStart: () => void }) {
-  return (
-    <div className="modal-backdrop" role="dialog" aria-modal="true" aria-labelledby="meeting-capture-title">
+  const dialogRef = useModalFocus(onClose);
+  return createPortal(
+    <div ref={dialogRef} tabIndex={-1} className="modal-backdrop" role="dialog" aria-modal="true" aria-labelledby="meeting-capture-title">
       <section className="password-reset-modal capture-help-modal">
         <div className="modal-header">
           <div>
@@ -6604,7 +6715,7 @@ function MeetingCaptureHelpModal({ onClose, onStart }: { onClose: () => void; on
             </p>
           </div>
           <button className="icon-button" type="button" onClick={onClose} aria-label="Close meeting capture help">
-            <CircleAlert size={18} />
+            <X size={18} />
           </button>
         </div>
         <ol className="tutorial-steps">
@@ -6631,7 +6742,8 @@ function MeetingCaptureHelpModal({ onClose, onStart }: { onClose: () => void; on
           </button>
         </div>
       </section>
-    </div>
+    </div>,
+    document.body,
   );
 }
 
@@ -6646,6 +6758,7 @@ function GuidedWalkthroughOverlay({
   setStepIndex: (value: number | ((current: number) => number)) => void;
   onClose: () => void;
 }) {
+  const tourRef = useModalFocus(onClose);
   const homeRoute = auth.role === "teacher" ? "dashboard" : auth.role === "individual" ? "personal-dashboard" : "student";
   const steps =
     auth.role === "teacher"
@@ -6873,7 +6986,7 @@ function GuidedWalkthroughOverlay({
     : [];
 
   return (
-    <div className="guided-tour" role="dialog" aria-modal="true" aria-label="ClassLoop guided walkthrough">
+    <div ref={tourRef} tabIndex={-1} className="guided-tour" role="dialog" aria-modal="true" aria-label="ClassLoop guided walkthrough">
       {highlightStyle ? (
         <>
           {backdropPieces.map((piece, index) => (
@@ -6904,7 +7017,14 @@ function GuidedWalkthroughOverlay({
         <span className="eyebrow">Step {stepIndex + 1} of {steps.length}</span>
         <h2>{activeStep.title}</h2>
         <p>{activeStep.detail}</p>
-        <div className="walkthrough-progress-bar" aria-label={`Walkthrough progress ${Math.round(((stepIndex + 1) / steps.length) * 100)}%`}>
+        <div
+          className="walkthrough-progress-bar"
+          role="progressbar"
+          aria-label="Walkthrough progress"
+          aria-valuemin={0}
+          aria-valuemax={100}
+          aria-valuenow={Math.round(((stepIndex + 1) / steps.length) * 100)}
+        >
           <i style={{ width: `${((stepIndex + 1) / steps.length) * 100}%` }} />
         </div>
         <div className="tour-actions">
@@ -6981,6 +7101,7 @@ function Sidebar({
                 <button
                   key={item.route}
                   className={active ? "nav-item active" : "nav-item"}
+                  aria-current={active ? "page" : undefined}
                   data-tour={`nav-${item.route}`}
                   onClick={() => navigate(item.route)}
                 >
@@ -7155,11 +7276,11 @@ function ProfileMenu({
       </div>
       <label className="field compact">
         <span>Name</span>
-        <input value={name} onChange={(event) => setName(event.target.value)} />
+        <input value={name} onChange={(event) => setName(event.target.value)} autoComplete="name" />
       </label>
       <label className="field compact">
         <span>Email</span>
-        <input value={email} onChange={(event) => setEmail(event.target.value)} />
+        <input type="email" autoComplete="email" value={email} onChange={(event) => setEmail(event.target.value)} />
       </label>
       <label className="field compact">
         <span>Current password</span>
@@ -7167,6 +7288,7 @@ function ProfileMenu({
           <KeyRound size={17} />
           <input
             type={showPassword ? "text" : "password"}
+            autoComplete="current-password"
             value={currentPassword}
             onChange={(event) => setCurrentPassword(event.target.value)}
             placeholder="Required to change email or password"
@@ -7180,6 +7302,7 @@ function ProfileMenu({
         <span>New password</span>
         <input
           type={showPassword ? "text" : "password"}
+          autoComplete="new-password"
           value={newPassword}
           onChange={(event) => setNewPassword(event.target.value)}
           placeholder="Leave blank to keep current"
@@ -7189,6 +7312,7 @@ function ProfileMenu({
         <span>Confirm new password</span>
         <input
           type={showPassword ? "text" : "password"}
+          autoComplete="new-password"
           value={confirmPassword}
           onChange={(event) => setConfirmPassword(event.target.value)}
           placeholder="Confirm new password"
@@ -8630,6 +8754,7 @@ function CloudEmailConfirmationOverlay({
   const isEmailChange = prompt.context === "email-change";
   const [resendStatus, setResendStatus] = useState("");
   const [resending, setResending] = useState(false);
+  const dialogRef = useModalFocus(onClose);
 
   const resendConfirmation = async () => {
     if (!onResend) return;
@@ -8645,8 +8770,15 @@ function CloudEmailConfirmationOverlay({
     }
   };
 
-  return (
-    <div className="modal-backdrop cloud-confirmation-backdrop" role="dialog" aria-modal="true" aria-labelledby="cloud-confirmation-title">
+  return createPortal(
+    <div
+      ref={dialogRef}
+      tabIndex={-1}
+      className="modal-backdrop cloud-confirmation-backdrop"
+      role="dialog"
+      aria-modal="true"
+      aria-labelledby="cloud-confirmation-title"
+    >
       <section className="cloud-confirmation-modal">
         <div className="modal-header">
           <div>
@@ -8740,7 +8872,8 @@ function CloudEmailConfirmationOverlay({
           </button>
         </div>
       </section>
-    </div>
+    </div>,
+    document.body,
   );
 }
 
@@ -9408,6 +9541,7 @@ function SyncBillingPage({
   const [cloudConfirmation, setCloudConfirmation] = useState<CloudConfirmationPrompt | null>(null);
   const [showCancellationSafety, setShowCancellationSafety] = useState(false);
   const [cancellationOpening, setCancellationOpening] = useState(false);
+  const cancellationDialogRef = useModalFocus(cancellationOpening ? undefined : () => setShowCancellationSafety(false));
   const isDemoAccount = Boolean(auth.demo);
   const billingReturnStatus = getParam("billing");
   const demoBillingMessage =
@@ -9791,8 +9925,10 @@ function SyncBillingPage({
         </Panel>
       </section>
 
-      {showCancellationSafety && (
+      {showCancellationSafety && createPortal(
         <div
+          ref={cancellationDialogRef}
+          tabIndex={-1}
           className="modal-backdrop"
           role="dialog"
           aria-modal="true"
@@ -9851,7 +9987,8 @@ function SyncBillingPage({
               </button>
             </div>
           </section>
-        </div>
+        </div>,
+        document.body,
       )}
 
       {cloudConfirmation && (
@@ -10991,7 +11128,7 @@ function ImportSession({
                   />
                 </label>
                 {internalIntegrationUiEnabled && (
-                  <div className="capture-panel wide import-integration-panel" aria-label="Connect imports and follow-up integrations">
+                  <div className="capture-panel wide import-integration-panel" role="group" aria-label="Connect imports and follow-up integrations">
                   <div>
                     <span className="eyebrow">Connected imports</span>
                     <h3>Connect sources when you want provider previews.</h3>
@@ -11015,7 +11152,7 @@ function ImportSession({
                     })}
                   </div>
                   {zoomPickerOpen && zoomConnectorReady && (
-                    <div className="zoom-transcript-picker" aria-label="Zoom transcript picker">
+                    <div className="zoom-transcript-picker" role="group" aria-label="Zoom transcript picker">
                       {connectedZoomMeetings.length > 0 ? (
                         <>
                           <div className="saved-roster-row">
@@ -11062,7 +11199,7 @@ function ImportSession({
                   {zoomMessage && <p className="settings-message success">{zoomMessage}</p>}
                   {integrationStatusMessage && <p className="settings-message">{integrationStatusMessage}</p>}
                   {transcript.trim() && (
-                    <div className="post-transcript-actions" aria-label="Post-transcript integrations">
+                    <div className="post-transcript-actions" role="group" aria-label="Post-transcript integrations">
                       <div>
                         <strong>After the transcript is in</strong>
                         <small>Preview connected provider records in Integrations before using them as read-only context.</small>
@@ -11368,10 +11505,12 @@ function ReviewDraft({
       </section>
 
       <Panel title="Teacher review" icon={FileText}>
-        <div className="review-tabs" role="tablist" aria-label="Review sections">
+        <div className="review-tabs" role="tablist" aria-label="Review sections" onKeyDown={moveTabFocusWithArrows}>
           <button
             type="button"
             role="tab"
+            id="review-tab-roster"
+            aria-controls="review-tabpanel"
             aria-selected={activeReviewTab === "roster"}
             className={activeReviewTab === "roster" ? "ghost-button active" : "ghost-button"}
             onClick={() => setActiveReviewTab("roster")}
@@ -11381,6 +11520,8 @@ function ReviewDraft({
           <button
             type="button"
             role="tab"
+            id="review-tab-recap"
+            aria-controls="review-tabpanel"
             aria-selected={activeReviewTab === "recap"}
             className={activeReviewTab === "recap" ? "ghost-button active" : "ghost-button"}
             onClick={() => setActiveReviewTab("recap")}
@@ -11390,6 +11531,8 @@ function ReviewDraft({
           <button
             type="button"
             role="tab"
+            id="review-tab-transcript"
+            aria-controls="review-tabpanel"
             aria-selected={activeReviewTab === "transcript"}
             className={activeReviewTab === "transcript" ? "ghost-button active" : "ghost-button"}
             onClick={() => setActiveReviewTab("transcript")}
@@ -11399,6 +11542,8 @@ function ReviewDraft({
           <button
             type="button"
             role="tab"
+            id="review-tab-followup"
+            aria-controls="review-tabpanel"
             aria-selected={activeReviewTab === "followup"}
             className={activeReviewTab === "followup" ? "ghost-button active" : "ghost-button"}
             onClick={() => setActiveReviewTab("followup")}
@@ -11411,7 +11556,7 @@ function ReviewDraft({
       <ImportQualityPanel warnings={draft.importWarnings ?? []} onReview={reviewImportWarning} />
 
       {activeReviewTab === "roster" && (
-        <section className="content-grid align-start">
+        <section className="content-grid align-start" role="tabpanel" id="review-tabpanel" aria-labelledby="review-tab-roster">
           <ParticipantResolutionPanel
             participants={draft.unmatchedParticipants ?? []}
             students={draft.students}
@@ -11429,7 +11574,7 @@ function ReviewDraft({
       )}
 
       {activeReviewTab === "recap" && (
-        <section className="content-grid align-start">
+        <section className="content-grid align-start" role="tabpanel" id="review-tabpanel" aria-labelledby="review-tab-recap">
           <Panel title="Class recap" icon={FileText}>
             <label className="field compact">
               <span>Approved recap</span>
@@ -11455,7 +11600,7 @@ function ReviewDraft({
       )}
 
       {activeReviewTab === "transcript" && (
-        <section className="content-grid align-start">
+        <section className="content-grid align-start" role="tabpanel" id="review-tabpanel" aria-labelledby="review-tab-transcript">
           <StructuredTranscriptPanel
             transcript={draft.structuredTranscript}
             emptyDetail="Paste or upload a transcript to keep a cleaned, speaker-labeled meeting transcript."
@@ -11464,23 +11609,30 @@ function ReviewDraft({
       )}
 
       {activeReviewTab === "followup" && (
-        <section className="content-grid align-start">
+        <section className="content-grid align-start" role="tabpanel" id="review-tabpanel" aria-labelledby="review-tab-followup">
           <Panel title="Action items" icon={ListChecks}>
             <div className="editable-stack">
               {draft.actionItems.map((item) => (
                 <div key={item.id} className="editable-item">
-                  <input value={item.title} onChange={(event) => updateAction(item.id, { title: event.target.value })} />
+                  <input
+                    aria-label="Action item title"
+                    value={item.title}
+                    onChange={(event) => updateAction(item.id, { title: event.target.value })}
+                  />
                   <textarea
+                    aria-label={`Description for ${item.title}`}
                     value={item.description}
                     onChange={(event) => updateAction(item.id, { description: event.target.value })}
                   />
                   <div className="inline-fields">
                     <input
                       type="date"
+                      aria-label={`Due date for ${item.title}`}
                       value={item.dueDate}
                       onChange={(event) => updateAction(item.id, { dueDate: event.target.value })}
                     />
                     <select
+                      aria-label={`Status for ${item.title}`}
                       value={item.status}
                       onChange={(event) => updateAction(item.id, { status: event.target.value as TaskStatus })}
                     >
@@ -11508,11 +11660,17 @@ function ReviewDraft({
               {draft.resources.map((resource) => (
                 <div key={resource.id} className="editable-item">
                   <input
+                    aria-label="Resource title"
                     value={resource.title}
                     onChange={(event) => updateResource(resource.id, { title: event.target.value })}
                   />
-                  <input value={resource.url} onChange={(event) => updateResource(resource.id, { url: event.target.value })} />
                   <input
+                    aria-label={`URL for ${resource.title}`}
+                    value={resource.url}
+                    onChange={(event) => updateResource(resource.id, { url: event.target.value })}
+                  />
+                  <input
+                    aria-label={`Related topic for ${resource.title}`}
                     value={resource.relatedTopic}
                     onChange={(event) => updateResource(resource.id, { relatedTopic: event.target.value })}
                   />
@@ -11552,10 +11710,12 @@ function ReviewDraft({
                     <div className="inline-fields">
                       <input
                         type="date"
+                        aria-label={`Due date for ${student.name}`}
                         value={followUp.dueDate}
                         onChange={(event) => updateFollowUp(followUp.studentId, { dueDate: event.target.value })}
                       />
                       <select
+                        aria-label={`Status for ${student.name}`}
                         value={followUp.status}
                         onChange={(event) => updateFollowUp(followUp.studentId, { status: event.target.value as TaskStatus })}
                       >
@@ -11580,6 +11740,7 @@ function ReviewDraft({
                   <label className="switch">
                     <input
                       type="checkbox"
+                      aria-label={`Approve ${participationLabel(event.type).toLowerCase()} signal for ${studentById(event.studentId, draft.students).name}`}
                       checked={event.approved}
                       onChange={(inputEvent) => updateParticipation(event.id, { approved: inputEvent.target.checked })}
                     />
@@ -11589,7 +11750,11 @@ function ReviewDraft({
                     <strong>
                       {studentById(event.studentId, draft.students).name} · {participationLabel(event.type)}
                     </strong>
-                    <input value={event.text} onChange={(inputEvent) => updateParticipation(event.id, { text: inputEvent.target.value })} />
+                    <input
+                      aria-label={`Signal text for ${studentById(event.studentId, draft.students).name}`}
+                      value={event.text}
+                      onChange={(inputEvent) => updateParticipation(event.id, { text: inputEvent.target.value })}
+                    />
                     <small>
                       {Math.round(event.confidence * 100)}% confidence
                       {event.reviewRequired ? " · review required" : ""}
@@ -12343,9 +12508,10 @@ function SaveRosterTemplatePrompt({
   onSkip: () => void;
 }) {
   const [name, setName] = useState(`${session.type} roster`);
+  const dialogRef = useModalFocus(onSkip);
 
   return (
-    <div className="modal-backdrop" role="dialog" aria-modal="true" aria-labelledby="save-roster-title">
+    <div ref={dialogRef} tabIndex={-1} className="modal-backdrop" role="dialog" aria-modal="true" aria-labelledby="save-roster-title">
       <form
         className="password-reset-modal roster-template-modal"
         onSubmit={(event) => {
@@ -12798,7 +12964,7 @@ function PublishPreview({
                 </small>
               )}
               {!emailSent && (
-                <div className="integration-checkbox-list" aria-label="Email recap recipients">
+                <div className="integration-checkbox-list" role="group" aria-label="Email recap recipients">
                   {emailRecipientOptions.map(({ student: recipientStudent, email }) => (
                     <label key={recipientStudent.id} className="switch-row">
                       <input
@@ -12830,7 +12996,7 @@ function PublishPreview({
                 </label>
               )}
               {magicLinksEnabled && (
-                <div className="magic-link-preview-list" aria-label="Student access instruction preview">
+                <div className="magic-link-preview-list" role="group" aria-label="Student access instruction preview">
                   <strong>Access instructions will be added for {recipientCount} recipients.</strong>
                   <small>
                     {integrationStatus?.email?.configured
@@ -13081,6 +13247,11 @@ function SessionReport({
   deleteSession: (session: Session) => void | Promise<void>;
 }) {
   const [exportMenuOpen, setExportMenuOpen] = useState(false);
+  const exportButtonRef = useRef<HTMLButtonElement>(null);
+  const exportMenuRef = useRef<HTMLDivElement>(null);
+  useEffect(() => {
+    if (exportMenuOpen) exportMenuRef.current?.querySelector<HTMLElement>('[role="menuitem"]')?.focus();
+  }, [exportMenuOpen]);
   const sessionId = getParam("session");
   const session = sessionId ? sessions.find((item) => item.id === sessionId) : fallback;
 
@@ -13115,6 +13286,7 @@ function SessionReport({
           </button>
           <div className="report-export">
             <button
+              ref={exportButtonRef}
               className="ghost-button"
               type="button"
               aria-haspopup="menu"
@@ -13126,7 +13298,28 @@ function SessionReport({
               <ChevronDown size={16} />
             </button>
             {exportMenuOpen && (
-              <div className="report-export-menu" role="menu" aria-label="Export options">
+              <div
+                ref={exportMenuRef}
+                className="report-export-menu"
+                role="menu"
+                aria-label="Export options"
+                onKeyDown={(event) => {
+                  const items = Array.from(event.currentTarget.querySelectorAll<HTMLElement>('[role="menuitem"]'));
+                  const index = items.indexOf(document.activeElement as HTMLElement);
+                  if (event.key === "Escape") {
+                    event.preventDefault();
+                    setExportMenuOpen(false);
+                    exportButtonRef.current?.focus();
+                  } else if (event.key === "ArrowDown" || event.key === "ArrowUp") {
+                    event.preventDefault();
+                    items[(index + (event.key === "ArrowDown" ? 1 : items.length - 1)) % items.length]?.focus();
+                  }
+                }}
+                onBlur={(event) => {
+                  // Close when focus leaves the menu and its toggle button (Tab away or click elsewhere).
+                  if (!event.currentTarget.parentElement?.contains(event.relatedTarget as Node | null)) setExportMenuOpen(false);
+                }}
+              >
                 <button
                   type="button"
                   role="menuitem"
@@ -13354,7 +13547,7 @@ function ProductFeedbackPrompt({
               <X size={16} />
             </button>
           </div>
-          <div className="feedback-rating-row" aria-label="Feedback score">
+          <div className="feedback-rating-row" role="group" aria-label="Feedback score">
             {[1, 2, 3, 4, 5].map((rating) => (
               <button
                 key={rating}
@@ -14538,7 +14731,14 @@ function TutorialPage({ auth }: { auth: AuthSession }) {
               <span>{activeStep.eyebrow}</span>
               <strong>{progress}%</strong>
             </div>
-            <div className="walkthrough-progress-bar" aria-label={`Tutorial progress ${progress}%`}>
+            <div
+              className="walkthrough-progress-bar"
+              role="progressbar"
+              aria-label="Tutorial progress"
+              aria-valuemin={0}
+              aria-valuemax={100}
+              aria-valuenow={progress}
+            >
               <i style={{ width: `${progress}%` }} />
             </div>
             <div className="walkthrough-step-main">
@@ -14712,7 +14912,7 @@ function DesignSystemPage({
         </Panel>
 
         <Panel title="Color and imagery" icon={SlidersHorizontal}>
-          <div className="accent-grid" aria-label="Accent colors">
+          <div className="accent-grid" role="group" aria-label="Accent colors">
             {accentOptions.map((accent) => (
               <button
                 key={accent}
@@ -14836,7 +15036,7 @@ function Avatar({ student }: { student: Student }) {
 function ProgressBar({ value }: { value: number }) {
   const clampedValue = Number.isFinite(value) ? Math.max(0, Math.min(100, Math.round(value))) : 0;
   return (
-    <div className="progress-bar" aria-label={`${clampedValue}%`}>
+    <div className="progress-bar" role="progressbar" aria-label="Completion" aria-valuemin={0} aria-valuemax={100} aria-valuenow={clampedValue}>
       <span style={{ width: `${clampedValue}%` }} />
       <small>{clampedValue}%</small>
     </div>

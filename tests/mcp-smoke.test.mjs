@@ -177,6 +177,23 @@ assert.match(unicodeOutputs, /Student 3 paired with Student 4/, "Longest names m
       assert.ok(!report.includes(name), `${mode} MCP output must not contain the accent variant ${name}`);
     }
   }
+  // A name must not match partway into a longer accented word and strand its mark on the label.
+  const longerWord = sessionReport(
+    { ...accentWorkspace, sessions: [{ ...accentSession, recap: "Josée asked first." }] },
+    accentSession.id,
+    { mode: "strict" },
+  ).recap;
+  assert.equal(longerWord, "Josée asked first.", "A longer accented word must stay whole");
+  // A one-syllable Hangul surname is one character composed, so it must not redact the standalone word.
+  const hangulSession = {
+    ...accentSession,
+    title: "Korean lit",
+    recap: "이 문제는 어렵다. 김 선생님",
+    students: [student("lee-seoyeon", "이 서연", "lee@school.example"), student("kim-minjun", "김 민준", "kim@school.example")],
+    followUps: [],
+  };
+  const hangulRecap = sessionReport({ ...accentWorkspace, sessions: [hangulSession] }, hangulSession.id, { mode: "strict" }).recap;
+  assert.equal(hangulRecap, "이 문제는 어렵다. 김 선생님", "One-syllable Hangul name parts must not redact common words");
 }
 const unknownFollowUp = sessionReport(unicodeWorkspace, unicodeSession.id, { mode: "strict" }).studentFollowUps.at(-1);
 assert.equal(unknownFollowUp.studentId, "student-unknown");

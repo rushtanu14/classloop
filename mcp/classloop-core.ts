@@ -236,7 +236,8 @@ function redactFreeText(session: Session, value: unknown, mode: RedactionMode, m
       ...(mode === "strict" ? strictNameVariants(student.name) : []),
     ])
       .map((name) => foldMarks(name).replace(/\s+/g, " ").trim().toLowerCase())
-      .filter((name) => name.length >= 2)
+      // Length is counted composed: NFD splits a one-syllable Hangul name (이, 김) into jamo.
+      .filter((name) => name.normalize("NFC").length >= 2)
       // A variant two students share ("Maya", "Reyes") names neither of them.
       .forEach((name) => labels.set(name, labels.has(name) && labels.get(name) !== label ? "Student" : label));
   });
@@ -252,7 +253,7 @@ function redactFreeText(session: Session, value: unknown, mode: RedactionMode, m
       const body = [...name].map((char) => `${escapeRegExp(char)}\\p{M}*`).join("");
       return /[\p{Script=Han}\p{Script=Hiragana}\p{Script=Katakana}]/u.test(name)
         ? body
-        : `(?<![\\p{L}\\p{M}\\p{N}_])${body}(?![\\p{L}\\p{N}_])`;
+        : `(?<![\\p{L}\\p{M}\\p{N}_])${body}(?![\\p{L}\\p{M}\\p{N}_])`;
     });
   const pattern = new RegExp(names.join("|"), "giu");
   return text

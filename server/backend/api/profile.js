@@ -30,7 +30,7 @@ export function profilePatchColumns(payload = {}) {
   return allowed;
 }
 
-export async function ensureProfile(supabase, user) {
+export async function ensureProfile(supabase, user, { retried = false } = {}) {
   const requestedRole = user?.user_metadata?.role;
   const initialRole = ["teacher", "student", "individual"].includes(requestedRole) ? requestedRole : "teacher";
   const { data, error } = await supabase
@@ -73,6 +73,8 @@ export async function ensureProfile(supabase, user) {
     })
     .select(profileSelectColumns)
     .single();
+  // Two first requests race to insert; the loser re-reads the row the winner created.
+  if (insertError?.code === "23505" && !retried) return ensureProfile(supabase, user, { retried: true });
   if (insertError) throw insertError;
   return applyManualProGrantToRow(inserted);
 }

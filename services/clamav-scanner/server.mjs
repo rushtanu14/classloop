@@ -14,6 +14,7 @@ const SECURITY_HEADERS = Object.freeze({
   "Strict-Transport-Security": "max-age=31536000; includeSubDomains",
 });
 const MAX_RATE_BUCKETS = 10_000;
+const HEALTH_CACHE_MS = 15_000;
 
 function json(response, statusCode, payload, headers = {}) {
   response.writeHead(statusCode, { ...SECURITY_HEADERS, ...headers });
@@ -42,7 +43,8 @@ function configured(env) {
     port: positiveInteger(env.CLAMD_PORT, 3310, { max: 65_535 }),
     maxFileBytes: positiveInteger(env.MAX_FILE_BYTES, 10 * 1024 * 1024, { max: 10 * 1024 * 1024 }),
     timeoutMs: positiveInteger(env.CLAMD_TIMEOUT_MS, 15_000, { min: 100, max: 60_000 }),
-    maxSignatureAgeMs: positiveInteger(env.MAX_SIGNATURE_AGE_HOURS, 48, { min: 1, max: 168 }) * 60 * 60 * 1000,
+    // The ClassLoop backend rejects receipts with signatures older than 48 hours, so the gateway cannot allow more.
+    maxSignatureAgeMs: positiveInteger(env.MAX_SIGNATURE_AGE_HOURS, 48, { min: 1, max: 48 }) * 60 * 60 * 1000,
     rateLimit: positiveInteger(env.SCANNER_RATE_LIMIT_PER_MINUTE, 30, { max: 120 }),
   };
 }
@@ -89,7 +91,7 @@ async function readBody(request, maxFileBytes) {
 function validReceipt(receipt) {
   if (!receipt || typeof receipt !== "object" || Array.isArray(receipt)) return false;
   if (!["clean", "malicious"].includes(receipt.verdict) || receipt.engine !== "ClamAV") return false;
-  if (typeof receipt.engineVersion !== "string" || receipt.engineVersion.length < 1 || receipt.engineVersion.length > 512) return false;
+  if (typeof receipt.engineVersion !== "string" || receipt.engineVersion.length < 1 || receipt.engineVersion.length > 80) return false;
   if (!Number.isFinite(Date.parse(receipt.signatureUpdatedAt)) || !Number.isFinite(Date.parse(receipt.scannedAt))) return false;
   if (!Array.isArray(receipt.threats) || receipt.threats.length > 8) return false;
   if (receipt.verdict === "clean" && receipt.threats.length !== 0) return false;
@@ -99,6 +101,8 @@ function validReceipt(receipt) {
 
 export function createScannerServer({ env = process.env, scanImpl = scanBufferWithClamd, healthImpl = getClamdVersionReceipt, now = Date.now } = {}) {
   const rateBuckets = new Map();
+  // /health stays unauthenticated for the container healthcheck, so one clamd round trip serves 15 seconds of callers.
+  let healthCache = { expiresAt: 0, result: null };
   let config;
   try {
     config = configured(env);
@@ -111,17 +115,26 @@ export function createScannerServer({ env = process.env, scanImpl = scanBufferWi
       if (!config) return json(response, 503, { error: "Scanner is unavailable." });
 
       if (request.method === "GET" && request.url === "/health") {
-        const receipt = await healthImpl({
-          host: config.host,
-          port: config.port,
-          timeoutMs: config.timeoutMs,
-          maxSignatureAgeMs: config.maxSignatureAgeMs,
-          now,
-        });
+        const nowMs = now();
+        if (healthCache.expiresAt <= nowMs) {
+          const result = healthImpl({
+            host: config.host,
+            port: config.port,
+            timeoutMs: config.timeoutMs,
+            maxSignatureAgeMs: config.maxSignatureAgeMs,
+            now,
+          }).then(
+            (receipt) => ({ ok: true, receipt }),
+            () => ({ ok: false }),
+          );
+          healthCache = { expiresAt: nowMs + HEALTH_CACHE_MS, result };
+        }
+        const health = await healthCache.result;
+        if (!health.ok) return json(response, 503, { error: "ClamAV could not complete the scan." });
         return json(response, 200, {
           status: "ready",
-          engine: receipt.engine,
-          signatureUpdatedAt: receipt.signatureUpdatedAt,
+          engine: health.receipt.engine,
+          signatureUpdatedAt: health.receipt.signatureUpdatedAt,
         });
       }
 

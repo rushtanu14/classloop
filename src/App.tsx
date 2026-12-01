@@ -69,7 +69,11 @@ import {
   type PreparedIntegrationImport,
 } from "./components/IntegrationImportWizard";
 import { FreeResourceSearch, type FreeLearningResource } from "./components/FreeResourceSearch";
-import { FilestackResourceUpload } from "./components/FilestackResourceUpload";
+import {
+  FilestackResourceUpload,
+  filestackHandleFromUrl,
+  removeUploadedResourceFile,
+} from "./components/FilestackResourceUpload";
 import {
   applyIntegrationDraftPatch,
   type IntegrationImportFormState,
@@ -2940,6 +2944,28 @@ function App() {
       billingProfile,
     }).catch(() => undefined);
   }, [accounts, auditLog, auth?.demo, billingProfile, classGroups, demoLoaded, draft, enqueueLocalStateWrite, personalMeetings, privacySettings, publicDemoOnly, rosterTemplates, sessions, sharedReady]);
+
+  // Delete a teacher's uploaded Filestack file once no session or draft of theirs references it any more.
+  const uploadedFileOwner =
+    filestackResourceUploadsEnabled && sharedReady && auth?.role === "teacher" && !auth.demo ? normalizeEmail(auth.email) : "";
+  const uploadedFileUrls = useMemo(() => {
+    if (!uploadedFileOwner) return new Set<string>();
+    const owned = [...sessions, ...(draft ? [draft] : [])].filter(
+      (session) => sessionOwnerEmail(session) === uploadedFileOwner,
+    );
+    return new Set(
+      owned.flatMap((session) => session.resources.map((resource) => resource.url)).filter(filestackHandleFromUrl),
+    );
+  }, [draft, sessions, uploadedFileOwner]);
+  const previousUploadedFilesRef = useRef<{ owner: string; urls: Set<string> }>({ owner: "", urls: new Set() });
+  useEffect(() => {
+    const previous = previousUploadedFilesRef.current;
+    previousUploadedFilesRef.current = { owner: uploadedFileOwner, urls: uploadedFileUrls };
+    if (!uploadedFileOwner || previous.owner !== uploadedFileOwner) return;
+    previous.urls.forEach((url) => {
+      if (!uploadedFileUrls.has(url)) removeUploadedResourceFile(url, uploadedFileOwner);
+    });
+  }, [uploadedFileOwner, uploadedFileUrls]);
 
   useEffect(() => {
     const onHashChange = () => {

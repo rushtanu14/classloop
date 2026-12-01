@@ -6,7 +6,14 @@ import type { Resource } from "../types";
 const LOCAL_MAX_FILE_BYTES = 10 * 1024 * 1024;
 const ALLOWED_EXTENSIONS = new Set([".pdf", ".txt", ".md"]);
 const ALLOWED_MIME_TYPES = new Set(["application/pdf", "text/plain", "text/markdown", ""]);
+// Sent explicitly so Filestack never guesses (e.g. text/x-markdown for an untyped .md), which finalize would reject.
+const MIME_BY_EXTENSION: Record<string, string> = {
+  ".pdf": "application/pdf",
+  ".txt": "text/plain",
+  ".md": "text/markdown",
+};
 const HANDLE_PATTERN = /^[A-Za-z0-9_-]{10,64}$/;
+const MAX_FILENAME_LENGTH = 140;
 
 type UploadSession = {
   apiKey: string;
@@ -35,10 +42,45 @@ function extensionFor(filename: string) {
   return index >= 0 ? filename.slice(index).toLowerCase() : "";
 }
 
-function validateLocalFile(file: File) {
-  if (!file.name || file.name.length > 140 || /[\\/\u0000-\u001f]/.test(file.name)) {
-    throw new Error("Use a simple file name without folders or control characters.");
+// Matches the server's /^[A-Za-z0-9][A-Za-z0-9._ -]{0,139}$/ so "Worksheet (1).pdf" or "Révision.pdf" upload and finalize.
+export function safeUploadFilename(filename: string) {
+  const extension = extensionFor(filename);
+  const base = filename
+    .slice(0, filename.length - extension.length)
+    .normalize("NFKD")
+    .replace(/[̀-ͯ]/g, "")
+    .replace(/[^A-Za-z0-9._ -]/g, "-")
+    .replace(/^[^A-Za-z0-9]+/, "")
+    .slice(0, MAX_FILENAME_LENGTH - extension.length)
+    .trim();
+  return `${base || "resource"}${extension}`;
+}
+
+export function filestackHandleFromUrl(value: string) {
+  try {
+    const url = new URL(value);
+    const handle = url.pathname.slice(1);
+    return url.protocol === "https:" && url.hostname === "cdn.filestackcontent.com" && HANDLE_PATTERN.test(handle)
+      ? handle
+      : null;
+  } catch {
+    return null;
   }
+}
+
+// Best effort and never awaited by the UI: the server only deletes files whose name carries this account's prefix.
+export function removeUploadedResourceFile(url: string, ownerEmail: string) {
+  const handle = filestackHandleFromUrl(url);
+  if (!handle) return;
+  void cloudRequest<unknown>(
+    "/api/file-uploads/remove",
+    { method: "POST", headers: { "Content-Type": "application/json" }, body: JSON.stringify({ handle }) },
+    ownerEmail,
+  ).catch(() => {});
+}
+
+function validateLocalFile(file: File) {
+  if (!file.name) throw new Error("Choose a file with a name.");
   if (!ALLOWED_EXTENSIONS.has(extensionFor(file.name)) || !ALLOWED_MIME_TYPES.has(file.type.toLowerCase())) {
     throw new Error("Choose a PDF, TXT, or Markdown resource.");
   }
@@ -157,10 +199,11 @@ export function FilestackResourceUpload({
       uploadUrl.searchParams.set("key", session.apiKey);
       uploadUrl.searchParams.set("policy", session.policy);
       uploadUrl.searchParams.set("signature", session.signature);
-      uploadUrl.searchParams.set("filename", `${session.filenamePrefix}${file.name}`);
-      if (file.type) uploadUrl.searchParams.set("mimetype", file.type);
+      const uploadName = safeUploadFilename(file.name);
+      uploadUrl.searchParams.set("filename", `${session.filenamePrefix}${uploadName}`);
+      uploadUrl.searchParams.set("mimetype", MIME_BY_EXTENSION[extension]);
       const form = new FormData();
-      form.append("file", file, file.name);
+      form.append("file", file, uploadName);
       const uploadResponse = await fetch(uploadUrl, { method: "POST", body: form, redirect: "error" });
       const uploaded = await uploadResponse.json().catch(() => ({}));
       if (!uploadResponse.ok) throw new Error("Filestack could not upload that resource. Try again.");
@@ -174,7 +217,7 @@ export function FilestackResourceUpload({
           {
             method: "POST",
             headers: { "Content-Type": "application/json" },
-            body: JSON.stringify({ handle, uploadReceipt: session.uploadReceipt, originalFilename: file.name }),
+            body: JSON.stringify({ handle, uploadReceipt: session.uploadReceipt, originalFilename: uploadName }),
           },
           ownerEmail,
         ),

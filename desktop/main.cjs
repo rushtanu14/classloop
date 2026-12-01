@@ -36,7 +36,6 @@ const hostedApiBaseUrl = (process.env.CLASSLOOP_PUBLIC_URL || process.env.VITE_C
 const hostedProxyPaths = new Set([
   "/api/cloud-state",
   "/api/profile",
-  "/api/billing/prepare-account",
   "/api/billing/checkout",
   "/api/billing/portal",
   "/api/integrations/connections",
@@ -46,6 +45,7 @@ const hostedProxyPaths = new Set([
   "/api/free-resources",
   "/api/file-uploads/session",
   "/api/file-uploads/finalize",
+  "/api/file-uploads/remove",
   "/api/feedback",
 ]);
 

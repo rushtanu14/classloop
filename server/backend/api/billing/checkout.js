@@ -2,13 +2,14 @@ import {
   assertIpRateLimit,
   json,
   methodNotAllowed,
-  originUrl,
   readJsonBody,
   requireUser,
   requiredEnv,
   sendApiError,
 } from "../_shared.js";
+import { ensureProfile } from "../profile.js";
 import { validateCheckoutPayload } from "../validators.js";
+import { paidSubscriptionStatuses } from "./entitlements.js";
 import { isManualProCustomerId, isManualProEmail } from "./manual-pro.js";
 import { createStripeClient } from "./stripe-client.js";
 import { proPriceIds } from "./webhook.js";
@@ -42,16 +43,16 @@ export default async function handler(request, response) {
     const stripe = createStripeClient();
     const tier = body.tier;
     const [price] = proPriceIds(requiredEnv("STRIPE_PRO_PRICE_ID"));
-    const baseUrl = process.env.CLASSLOOP_PUBLIC_URL || originUrl(request);
+    const baseUrl = requiredEnv("CLASSLOOP_PUBLIC_URL").replace(/\/+$/, "");
     const embedded = body?.uiMode === "embedded";
     if (isManualProEmail(user.email || "")) {
       return json(response, 409, { error: "Pro is already enabled for this ClassLoop account." });
     }
-    const { data: profile } = await supabase
-      .from("classloop_profiles")
-      .select("stripe_customer_id")
-      .eq("id", user.id)
-      .maybeSingle();
+    // ensureProfile keeps the server-owned role and throws on database errors; checkout never rewrites the role.
+    const profile = await ensureProfile(supabase, user);
+    if (paidSubscriptionStatuses.has(profile?.subscription_status)) {
+      return json(response, 409, { error: "Pro is already enabled for this ClassLoop account." });
+    }
     const customerId =
       (profile?.stripe_customer_id && !isManualProCustomerId(profile.stripe_customer_id) ? profile.stripe_customer_id : "") ||
       (
@@ -61,13 +62,10 @@ export default async function handler(request, response) {
         })
       ).id;
 
-    const { error: profileError } = await supabase.from("classloop_profiles").upsert({
-      id: user.id,
-      email: user.email || "",
-      role: "teacher",
-      stripe_customer_id: customerId,
-      updated_at: new Date().toISOString(),
-    });
+    const { error: profileError } = await supabase
+      .from("classloop_profiles")
+      .update({ stripe_customer_id: customerId, updated_at: new Date().toISOString() })
+      .eq("id", user.id);
     if (profileError) throw profileError;
 
     const checkout = await stripe.checkout.sessions.create({

@@ -18,8 +18,8 @@ These are the payment paths the external setup must support:
 
 - Account creation starts the Supabase cloud account and email-confirmation flow before billing. Checkout must not silently create or confirm a cloud account from the payment section.
 - The app opens the configured Stripe Payment Link at `VITE_STRIPE_PAYMENT_LINK_URL` and appends the signed-in email plus Supabase user id as `prefilled_email` and `client_reference_id`.
-- `api/billing/checkout.js` remains as the server-owned Checkout Session fallback using `STRIPE_PRO_PRICE_ID`, the authenticated Supabase user, a Stripe customer, `client_reference_id`, and `supabaseUserId` metadata.
-- `api/billing/prepare-account.js` is retained only as a guarded legacy endpoint and tells users to create and confirm their ClassLoop account first.
+- `api/billing/checkout.js` remains as the server-owned Checkout Session fallback using `STRIPE_PRO_PRICE_ID`, `CLASSLOOP_PUBLIC_URL` (required for the return URLs), the authenticated Supabase user, a Stripe customer, `client_reference_id`, and `supabaseUserId` metadata. It never changes the profile role and answers 409 when a subscription is already active.
+- The legacy `api/billing/prepare-account` route has been removed; accounts are created and confirmed through the Supabase sign-up flow only.
 - Hosted Checkout or Payment Link success should return to `#/billing?billing=success` when configured in Stripe.
 - `api/billing/webhook.js` verifies the raw Stripe body with `STRIPE_WEBHOOK_SECRET` and updates `classloop_profiles` for:
   - `checkout.session.completed`

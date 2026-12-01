@@ -3,6 +3,8 @@ import { assertIpRateLimit, httpError, json, methodNotAllowed, sendApiError } fr
 
 const PROVIDER_TIMEOUT_MS = 5_500;
 const CACHE_TTL_MS = 15 * 60 * 1000;
+// A provider outage is cached briefly so repeats do not hammer it, but not long enough to outlive the outage.
+const DEGRADED_CACHE_TTL_MS = 60 * 1000;
 const MAX_CACHE_ENTRIES = 200;
 const USER_AGENT = "ClassLoop/0.1 (https://classloop-followup.vercel.app/support)";
 const freeResourceCache = new Map();
@@ -183,7 +185,8 @@ export function createFreeResourcesHandler({ search = searchFreeLearningResource
         results: Array.isArray(result?.results) ? result.results : [],
         warnings: Array.isArray(result?.warnings) ? result.warnings : [],
       };
-      freeResourceCache.set(key, { payload, expiresAt: currentTime + CACHE_TTL_MS });
+      const ttl = payload.warnings.length ? DEGRADED_CACHE_TTL_MS : CACHE_TTL_MS;
+      freeResourceCache.set(key, { payload, expiresAt: currentTime + ttl });
       return json(response, 200, { query, ...payload, cached: false });
     } catch (error) {
       return sendApiError(response, error, "Unable to search free learning resources.");

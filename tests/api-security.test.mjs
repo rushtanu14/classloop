@@ -11,14 +11,12 @@ import {
 } from "../server/backend/api/cloud-state.js";
 import { ensureProfile } from "../server/backend/api/profile.js";
 import {
-  validateBillingAccountPayload,
   validateCheckoutPayload,
   validateCloudWorkspaceStatePayload,
   validateEmailRecapPayload,
   validateFeedbackPayload,
   validateProfilePatchPayload,
 } from "../server/backend/api/validators.js";
-import { billingPreparedProfileRow } from "../server/backend/api/billing/prepare-account.js";
 import { billingPortalSessionOptions } from "../server/backend/api/billing/portal.js";
 import { applyManualProGrantToRow } from "../server/backend/api/billing/manual-pro.js";
 import {
@@ -30,6 +28,8 @@ import {
 import integrationsStatusHandler from "../server/backend/api/integrations/status.js";
 import { createFeedbackHandler } from "../server/backend/api/feedback.js";
 import apiDispatcher from "../api/index.js";
+
+process.env.CLASSLOOP_MANUAL_PRO_EMAILS = "owner@classloop.test";
 
 function assertThrowsStatus(fn, statusCode, messagePattern) {
   assert.throws(
@@ -167,6 +167,23 @@ const validPersonalMeeting = {
   createdAt: "2026-07-27T00:00:00.000Z",
   updatedAt: "2026-07-27T00:00:00.000Z",
 };
+{
+  // A freshly added resource row ("https://" placeholder) must not block every cloud save.
+  const placeholderResource = { id: "res-new", title: "New resource", url: "https://", type: "link", relatedTopic: "" };
+  const accepted = validateCloudWorkspaceStatePayload(
+    { ...validWorkspaceState, sessions: [validCloudSession({ resources: [placeholderResource] })] },
+    { ownerEmail: authenticatedOwnerEmail },
+  );
+  assert.equal(accepted.sessions[0].resources[0].url, "https://");
+  assertThrowsStatus(
+    () =>
+      validateCloudWorkspaceStatePayload(
+        { ...validWorkspaceState, sessions: [validCloudSession({ resources: [{ ...placeholderResource, url: "javascript:alert(1)" }] })] },
+        { ownerEmail: authenticatedOwnerEmail },
+      ),
+    400,
+  );
+}
 const validClassGroup = {
   id: "class-owned",
   ownerEmail: authenticatedOwnerEmail,
@@ -279,7 +296,7 @@ assertThrowsStatus(
   /no Stripe subscription/i,
 );
 const stripeBackedOwnerProfile = {
-  email: "rushilcpm02@gmail.com",
+  email: "owner@classloop.test",
   plan_tier: "pro",
   subscription_status: "active",
   stripe_customer_id: "cus_real_subscription",
@@ -364,39 +381,6 @@ assert.deepEqual(validateCheckoutPayload({ tier: "pro", uiMode: "embedded" }), {
 assertThrowsStatus(() => validateCheckoutPayload({ tier: "free" }), 400, /one of/i);
 assertThrowsStatus(() => validateCheckoutPayload({ tier: "pro", price: "price_attacker" }), 400, /unsupported field/i);
 
-const validBillingAccount = validateBillingAccountPayload({
-  email: "teacher@classloop.test",
-  password: "teacher-pass-123",
-  role: "teacher",
-  name: "Ms. Rivera",
-});
-assert.deepEqual(validBillingAccount, {
-  email: "teacher@classloop.test",
-  password: "teacher-pass-123",
-  role: "teacher",
-  name: "Ms. Rivera",
-});
-assertThrowsStatus(() => validateBillingAccountPayload({ email: "teacher@classloop.test", password: "short", role: "teacher" }), 400, /too short/i);
-assertThrowsStatus(() => validateBillingAccountPayload({ email: "teacher@classloop.test", password: "teacher-pass-123", role: "student" }), 400, /one of/i);
-assertThrowsStatus(
-  () => validateBillingAccountPayload({ email: "teacher@classloop.test", password: "teacher-pass-123", role: "teacher", plan_tier: "pro" }),
-  400,
-  /unsupported field/i,
-);
-const preparedProfile = billingPreparedProfileRow(
-  { id: "00000000-0000-4000-8000-000000000123", email: "teacher@classloop.test" },
-  validBillingAccount,
-);
-assert.equal(preparedProfile.plan_tier, "free");
-assert.equal(preparedProfile.subscription_status, "not_configured");
-assert.equal(preparedProfile.no_training_on_student_data, true);
-const preparedOwnerProfile = billingPreparedProfileRow(
-  { id: "00000000-0000-4000-8000-000000000124", email: "rushilcpm02@gmail.com" },
-  { ...validBillingAccount, email: "rushilcpm02@gmail.com" },
-);
-assert.equal(preparedOwnerProfile.plan_tier, "pro");
-assert.equal(preparedOwnerProfile.subscription_status, "active");
-assert.equal(preparedOwnerProfile.stripe_customer_id, "manual_pro_rushilcpm02_gmail_com");
 assert.deepEqual(validateEmailRecapPayload({
   sessionId: "session-1",
   recipients: ["maya@classloop.test"],
@@ -903,15 +887,28 @@ const renamedProfile = fakeProfileTable({ email: "old-teacher@classloop.test", r
 const refreshedProfile = await ensureProfile(renamedProfile.client, { id: "teacher-1", email: "new-teacher@classloop.test" });
 assert.equal(refreshedProfile.email, "new-teacher@classloop.test", "A confirmed auth email change must refresh the profile email.");
 const movedOwnerProfile = fakeProfileTable({
-  email: "rushilcpm02@gmail.com",
+  email: "owner@classloop.test",
   role: "teacher",
   plan_tier: "pro",
   subscription_status: "active",
-  stripe_customer_id: "manual_pro_rushilcpm02_gmail_com",
+  stripe_customer_id: "manual_pro_owner_classloop_test",
   subscription_id: "manual_pro_owner_grant",
 });
 const movedProfile = await ensureProfile(movedOwnerProfile.client, { id: "owner-1", email: "someone-else@classloop.test" });
 assert.equal(movedProfile.plan_tier, "free", "The included owner grant must not follow the account to another email.");
+{
+  // Concurrent first requests: the second insert hits the primary key and must re-read instead of failing.
+  const winnerRow = { email: "new@classloop.test", role: "teacher", plan_tier: "free", subscription_status: "not_configured" };
+  let selects = 0;
+  const racingClient = {
+    from: () => ({
+      select: () => ({ eq: () => ({ maybeSingle: async () => ({ data: selects++ === 0 ? null : winnerRow, error: null }) }) }),
+      insert: () => ({ select: () => ({ single: async () => ({ data: null, error: { code: "23505", message: "duplicate key" } }) }) }),
+    }),
+  };
+  assert.deepEqual(await ensureProfile(racingClient, { id: "new-1", email: "new@classloop.test" }), winnerRow);
+  assert.equal(selects, 2);
+}
 assertThrowsStatus(
   () =>
     validateCloudWorkspaceStatePayload(

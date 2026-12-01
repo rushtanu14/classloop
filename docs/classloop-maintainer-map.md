@@ -5,7 +5,7 @@
 | Terminology/trust boundaries | `AGENTS.md`, `CONTEXT.md`, `LEGAL.md` | `npm run test:security` |
 | Domain records | `src/types.ts` | `npm run typecheck` |
 | Import generation | `src/data.ts`, `src/transcript.ts` | `npm run test:import` |
-| UI/routing/publishing | `src/App.tsx`, `src/styles.css` | `npm run test:browser` |
+| UI/routing/publishing | `src/App.tsx`, `src/app/`, `src/features/`, `src/styles/` | `npm run test:browser` |
 | Supabase auth/API | `src/cloud.ts` | `npm run test:cloud` |
 | Queue/conflicts | `src/cloudSync.ts` | `npm run test:cloud` |
 | Owner payload scoping | `src/cloudWorkspace.ts` | `npm run test:cloud` |

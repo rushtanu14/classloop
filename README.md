@@ -162,11 +162,14 @@ npm run bootstrap
 
 ```text
 src/
-  App.tsx        Main app UI and flows
+  App.tsx        App(): boot, auth, routing, and persistence
+  app/           Shared UI types, helpers, and small components
+  features/      Pages and flows grouped by feature area
   cloud.ts       Hosted auth, sync, and billing helpers
   data.ts        Transcript, roster, resource, and follow-up parsing
   types.ts       Core ClassLoop domain types
-  styles.css     Product styling
+  styles.css     Ordered @imports of the styles/ partials
+  styles/        Product styling
 desktop/
   main.cjs       Electron main process for Windows/Linux and legacy Mac fallback
 macos-swift/

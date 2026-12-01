@@ -239,7 +239,7 @@ When the user says "use the testing script," run the saved ClassLoop QA sequence
 **When Adding Features**:
 1. Add test case to `import-flow.test.ts` first
 2. Add browser coverage in `tests/browser/classloop.spec.ts` when the feature changes access, routing, or user workflow
-3. Update parser logic in `src/data.ts` or UI logic in `src/App.tsx`
+3. Update parser logic in `src/data.ts` or UI logic in `src/App.tsx` / `src/features/`
 4. Verify tests pass
 5. Update the feature QA prompt in `codexsecondbrain-sync-2026-04-30.md` so future browser QA includes the new workflow and obvious formatting checks
 

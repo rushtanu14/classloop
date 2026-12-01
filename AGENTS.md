@@ -44,11 +44,18 @@ ClassLoop is a desktop and mobile-web classroom follow-up platform (React web UI
 ```
 ClassLoop
 ├── src/
-│   ├── App.tsx              # Main UI: teacher dashboard, import flow, session review
+│   ├── App.tsx              # App(): boot, auth, routing, persistence, local-storage encryption
+│   ├── app/                 # Shared UI layer: types, routing, auth, theme, persistence, session helpers,
+│   │                        #   small shared UI (Panel, EmptyState, Avatar, StatusPill), shared panels
+│   ├── features/            # One module per feature area: landing, auth, shell, teacher-dashboard,
+│   │                        #   import, review-publish, classes, student, personal, analytics-report,
+│   │                        #   sync-billing, settings
+│   ├── components/          # Self-contained widgets (FreeResourceSearch, FilestackResourceUpload)
 │   ├── data.ts              # Core parsing: transcript → structured session data
 │   ├── types.ts             # Session, Student, Participation, ActionItem, etc.
 │   ├── main.tsx             # React entry point
-│   └── styles.css           # Plain CSS with theme tokens (four presets)
+│   ├── styles.css           # Ordered @import list of src/styles/*.css (order is the cascade)
+│   └── styles/              # Plain CSS partials with theme tokens (four presets)
 ├── desktop/
 │   └── main.cjs             # Electron main process (Windows/Linux, legacy Mac fallback)
 ├── macos-swift/             # Swift macOS app that hosts the built dist/
@@ -122,7 +129,7 @@ Core domain models:
 - **Resource**: title, url, type (video | worksheet | link | slides), relatedTopic
 - **UnmatchedParticipant**: name, lines (transcript lines), suggestedStudentId (fuzzy match hint)
 
-### `src/App.tsx` — UI & State
+### `src/App.tsx`, `src/app/`, `src/features/` — UI & State
 
 **Views**:
 1. **Sign-in** (teacher/student)
@@ -294,7 +301,7 @@ Tests validate:
 
 ## Development Conventions
 
-1. **Component structure**: Top-level App.tsx manages auth + view routing. Sections are function components in the same file (ImportSession, ReviewDraft, PublishPreview, StudentDashboard, and others). `src/main.tsx` wraps the app in a top-level error boundary that shows a reload screen.
+1. **Component structure**: Top-level `App()` in App.tsx manages auth + view routing. Sections are function components grouped by feature area in `src/features/*.tsx` (ImportSession in import.tsx, ReviewDraft and PublishPreview in review-publish.tsx, StudentDashboard in student.tsx, and others); shared types, helpers and small UI live in `src/app/*`. Features import only from `src/app/*` and never from each other or App.tsx; no barrel index files. `src/main.tsx` wraps the app in a top-level error boundary that shows a reload screen.
 2. **State management**: React hooks (useState, useEffect, useMemo). No Redux—state scope is per-view.
 3. **Type-first**: All data models in types.ts. Parser returns strongly-typed Session objects.
 4. **String formatting**: Date strings are ISO 8601 (YYYY-MM-DD). Names are lowercase-slugified for IDs.

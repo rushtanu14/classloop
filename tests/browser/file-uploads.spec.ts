@@ -218,3 +218,113 @@ test("teacher explicitly uploads an already-shareable resource through signed Fi
   await page.getByRole("button", { name: /^remove worksheet 1$/i }).click();
   await expect.poll(() => removeBodies).toEqual([{ handle: "AbCdEfGhIjKlMnOpQrSt" }]);
 });
+
+test("an uploaded file is not deleted when the save that dropped its last reference fails", async ({ page }) => {
+  // Counts secure workspace writes and can make them fail like a full browser storage.
+  await page.addInitScript(() => {
+    const state = window as unknown as { secureWrites: number; failSecureWrites: boolean };
+    state.secureWrites = 0;
+    state.failSecureWrites = false;
+    const originalSetItem = Storage.prototype.setItem;
+    Storage.prototype.setItem = function setItem(key: string, value: string) {
+      if (String(key).startsWith("classloop:secure:")) {
+        if (state.failSecureWrites) throw new DOMException("Synthetic ClassLoop quota failure", "QuotaExceededError");
+        state.secureWrites += 1;
+      }
+      return originalSetItem.call(this, key, value);
+    };
+  });
+  const removeBodies: unknown[] = [];
+  let releaseFinalize!: () => void;
+  const finalizeReleased = new Promise<void>((resolve) => {
+    releaseFinalize = resolve;
+  });
+  let markFinalizeStarted!: () => void;
+  const finalizeStarted = new Promise<void>((resolve) => {
+    markFinalizeStarted = resolve;
+  });
+  await page.route("**/api/file-uploads/remove", async (route) => {
+    removeBodies.push(route.request().postDataJSON());
+    await fulfillJson(route, { removed: true });
+  });
+  await page.route("**/api/file-uploads/session", async (route) =>
+    fulfillJson(route, {
+      apiKey: "filestack-public-test-key",
+      policy: "signed-upload-policy",
+      signature: "signed-upload-signature",
+      expiresAt: "2026-08-06T12:05:00.000Z",
+      maxSizeBytes: 10_485_760,
+      allowedExtensions: [".pdf"],
+      allowedMimeTypes: ["application/pdf"],
+      filenamePrefix: "cl-test-prefix-",
+      uploadReceipt: "signed-upload-receipt",
+    }),
+  );
+  await page.route("https://www.filestackapi.com/api/store/S3?**", async (route) =>
+    fulfillJson(route, {
+      handle: "SaveFailHandle123456",
+      filename: "cl-test-prefix-worksheet.pdf",
+      mimetype: "application/pdf",
+      size: 2048,
+      url: "https://cdn.filestackcontent.com/SaveFailHandle123456",
+    }),
+  );
+  await page.route("**/api/file-uploads/finalize", async (route) => {
+    markFinalizeStarted();
+    await finalizeReleased;
+    await fulfillJson(route, {
+      title: "Worksheet 1",
+      url: "https://cdn.filestackcontent.com/SaveFailHandle123456?policy=read-policy&signature=read-signature",
+      type: "worksheet",
+      relatedTopic: "Teacher-uploaded resource",
+      expiresAt: "2031-08-05T12:00:00.000Z",
+      scan: {
+        verdict: "clean",
+        threats: [],
+        engine: "ClamAV",
+        engineVersion: "ClamAV 1.5.3/27800/Fri Aug 8 12:00:00 2026",
+        signatureUpdatedAt: "2026-08-08T12:00:00.000Z",
+        scannedAt: "2026-08-08T12:00:02.000Z",
+      },
+    });
+  });
+
+  await signInTeacher(page);
+  await page.getByRole("button", { name: /new session/i }).first().click();
+  await page.getByRole("button", { name: /use geometry sample/i }).click();
+  await page.getByRole("button", { name: /generate draft/i }).click();
+  await expect(page.getByText(/edit the draft before publishing/i)).toBeVisible({ timeout: 10_000 });
+  await page.getByRole("tab", { name: /follow-up/i }).click();
+  await page.getByLabel(/file is already intended for students/i).check();
+  await page.getByLabel(/choose shareable resource file/i).setInputFiles({
+    name: "Worksheet.pdf",
+    mimeType: "application/pdf",
+    buffer: Buffer.from("%PDF-1.7\nClass worksheet"),
+  });
+  await finalizeStarted;
+  const writesBeforeUpload = await page.evaluate(() => (window as unknown as { secureWrites: number }).secureWrites);
+  releaseFinalize();
+  await expect(page.locator('input[value="Worksheet 1"]')).toBeVisible();
+  // The draft holding the uploaded resource is saved before storage starts failing.
+  await expect
+    .poll(() => page.evaluate(() => (window as unknown as { secureWrites: number }).secureWrites))
+    .toBeGreaterThan(writesBeforeUpload);
+
+  await page.getByRole("button", { name: /preview and publish/i }).click();
+  await page.evaluate(() => {
+    (window as unknown as { failSecureWrites: boolean }).failSecureWrites = true;
+  });
+  await page.getByRole("button", { name: /^remove worksheet 1$/i }).click();
+  await expect(page.getByRole("alert").filter({ hasText: /browser storage is full/i })).toBeVisible({ timeout: 10_000 });
+  await page.waitForTimeout(300);
+  // The saved draft still links the file, so it must survive the failed save.
+  expect(removeBodies).toEqual([]);
+
+  // Once a later save succeeds without the resource, the file is cleaned up.
+  await page.evaluate(() => {
+    (window as unknown as { failSecureWrites: boolean }).failSecureWrites = false;
+  });
+  const otherUrl = page.getByLabel(/^Resource URL for /).first();
+  await otherUrl.fill(`${await otherUrl.inputValue()}#saved`);
+  await expect.poll(() => removeBodies).toEqual([{ handle: "SaveFailHandle123456" }]);
+});

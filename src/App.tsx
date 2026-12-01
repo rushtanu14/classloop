@@ -2570,10 +2570,14 @@ function App() {
     importFormOwnerRef.current = ownerKey;
   }, [auth?.accountId]);
 
+  // The last workspace known to be saved; uploaded-file cleanup reads this so a failed save never deletes a file.
+  const [savedWorkspace, setSavedWorkspace] = useState<Pick<PersistedState, "sessions" | "drafts">>(() => emptySharedState());
   const setPersistenceBaseline = useCallback((state: PersistedState) => {
-    const baselineJson = sharedStateJson(persistableSharedState(state));
+    const persistable = persistableSharedState(state);
+    const baselineJson = sharedStateJson(persistable);
     lastSharedJsonRef.current = baselineJson;
     pendingSharedJsonRef.current = baselineJson;
+    setSavedWorkspace(persistable);
   }, []);
 
   // Boot and fallback paths load one whole workspace into memory and mark it as already saved.
@@ -2621,6 +2625,7 @@ function App() {
         .then((written) => {
           if (!written) return;
           lastSharedJsonRef.current = nextJson;
+          setSavedWorkspace(persistableState);
           setWorkspaceNotice((notice) =>
             notice === localWriteFailureNotice ||
             notice === workspaceTooLargeNotice ||
@@ -2787,7 +2792,7 @@ function App() {
     ).catch(() => undefined);
   }, [accounts, auditLog, auth?.demo, billingProfile, classGroups, demoLoaded, drafts, enqueueLocalStateWrite, generationLog, personalMeetings, privacySettings, publicDemoOnly, rosterTemplates, sessions, sharedReady]);
 
-  // Delete a teacher's uploaded Filestack file once no session or draft of theirs references it any more.
+  // Delete a teacher's uploaded Filestack file once no saved session or draft of theirs references it any more.
   const uploadedFileOwner =
     filestackResourceUploadsEnabled && sharedReady && auth?.role === "teacher" && !auth.demo ? normalizeEmail(auth.email) : "";
   // Tracked by handle and `${session.id}:${resource.id}`, so editing an uploaded resource's URL never deletes its file.
@@ -2795,7 +2800,8 @@ function App() {
     const handles = new Map<string, Set<string>>();
     const keys = new Set<string>();
     if (!uploadedFileOwner) return { handles, keys };
-    [...sessions, ...(draft ? [draft] : [])]
+    const savedDraft = savedWorkspace.drafts[uploadedFileOwner];
+    [...savedWorkspace.sessions, ...(savedDraft ? [savedDraft] : [])]
       .filter((session) => sessionOwnerEmail(session) === uploadedFileOwner)
       .forEach((session) =>
         session.resources.forEach((resource) => {
@@ -2806,7 +2812,7 @@ function App() {
         }),
       );
     return { handles, keys };
-  }, [draft, sessions, uploadedFileOwner]);
+  }, [savedWorkspace, uploadedFileOwner]);
   const previousUploadedFilesRef = useRef({ owner: "", files: uploadedFiles });
   useEffect(() => {
     const previous = previousUploadedFilesRef.current;

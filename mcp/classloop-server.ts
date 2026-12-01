@@ -28,7 +28,7 @@ const mode = redactionModeFromEnv();
 
 const server = new McpServer({
   name: "classloop-local",
-  version: "0.1.0",
+  version: "0.1.1",
 });
 
 function workspace() {

@@ -2145,4 +2145,19 @@ Part B: the slope is two`);
   assert(/slope is two/.test(speakers[0]?.text ?? ""), `Maya's turn should keep the Part B line: ${speakers[0]?.text}`);
 }
 
+{
+  // review-17: the saved Transcript panel keeps caption headings in the cue like the participation parser does.
+  const cue = createStructuredTranscriptFromText(
+    "00:10:31.000 --> 00:10:40.000\nKeisha Brown: Okay so we wrote\nStep 1: pick up the bread bag\nThe answer: x equals five\nPart B: the slope is two",
+    { source: "file" },
+  );
+  assertEqual(cue.segments.map((segment) => segment.speaker).join(" | "), "Keisha Brown", "caption headings must not become transcript speakers");
+  assert(/Step 1: pick up.*The answer: x equals five.*Part B: the slope/.test(cue.segments[0]?.text ?? ""), `the headings should stay in Keisha's text: ${cue.segments[0]?.text}`);
+  const turns = createStructuredTranscriptFromText(
+    "00:10:31.000 --> 00:10:40.000\nKeisha Brown: Okay so we wrote\nDanny Reyes: why subtract three?\nSpeaker 2: I agree",
+    { source: "file" },
+  );
+  assertEqual(turns.segments.length, 3, "real speakers inside a cue still start their own segment");
+}
+
 console.log("import flow tests passed");

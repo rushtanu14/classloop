@@ -18,7 +18,15 @@ import type {
   TranscriptSource,
   UnmatchedParticipant,
 } from "./types";
-import { createStructuredTranscriptFromText, slugify, stripGenericSpeakerLabel } from "./transcript.js";
+import {
+  createStructuredTranscriptFromText,
+  genericSpeakerLabelPattern,
+  isCaptionHeadingLabel,
+  liveCaptureSpeakerLabelPattern,
+  looksLikeSpeakerName,
+  slugify,
+  stripGenericSpeakerLabel,
+} from "./transcript.js";
 
 export const sampleTranscript = `Teacher: Today we are reviewing similar triangles and how AA similarity lets us prove triangles are similar when two angle pairs match.
 Teacher: We will use proportions to find missing side lengths. Remember, corresponding sides need to be matched in the same order.
@@ -122,7 +130,6 @@ function compactSpeakerName(value: string) {
   return normalizeSpeakerName(value).replace(/\s+/g, "");
 }
 
-const genericSpeakerLabelPattern = /^(student|learner|participant|attendee|speaker|user|guest)\b/i;
 const complianceMetadataLabelPattern =
   /^(privacy|support|data retention|terms|eula|child appropriate safety|recording consent|consent|legal|security)\b.*\b(note|reminder|contact|notice|policy|guidance)\b/i;
 const staffOrBotSpeakerPattern =
@@ -144,7 +151,7 @@ function cleanSpeakerLabel(value: string) {
 }
 
 function isClassLoopLiveCaptureSpeakerLabel(value: string) {
-  return /^unknown (?:in-person|meeting) voice \d+$/i.test(cleanSpeakerLabel(value));
+  return liveCaptureSpeakerLabelPattern.test(cleanSpeakerLabel(value));
 }
 
 function isPrivateMessageLine(line: string) {
@@ -354,34 +361,11 @@ function parseSpeakerLine(line: string): SpeakerLine | null {
   return speakerLineResult(speaker, match[2].trim(), trimmed);
 }
 
-const captionHeadingWordPattern = /^(?:the|a|an|my|our|your|their|his|her|this|that|these|those|final)$/i;
-// Classroom heading nouns anywhere in the label ("Exit Ticket", "Warm Up", "Key Idea", "Do Now", "Part B").
-const captionHeadingNounPattern =
-  /^(?:answer|example|note|question|step|hint|tip|summary|idea|ticket|up|now|reminder|point|objective|goal|fact|recap|target|part|problem|exercise|section)s?$/i;
-// Lowercase name particles ("Maria de la Cruz", "Anh van Dijk") do not make a name read as a sentence-case heading.
-const nameParticlePattern = /^(?:de|del|della|der|di|da|das|do|dos|du|la|le|van|von|bin|binti|ibn|al|el|y|e)$/;
-
-// "Danny Reyes", "danny reyes" and "张伟" read as names; caption headings like "The answer" or "Final Answer" do not.
-function looksLikeSpeakerName(label: string) {
-  const words = label.replace(/\([^)]*\)/g, " ").split(/\s+/).filter(Boolean);
-  if (words.length === 0 || captionHeadingWordPattern.test(words[0]) || words.some((word) => captionHeadingNounPattern.test(word))) return false;
-  // Sentence case ("Key idea") is a heading; Title Case, all-lowercase and caseless names are not.
-  const isUpper = (word: string) => /^[\p{Lu}\p{Lt}]/u.test(word);
-  return !(isUpper(words[0]) && words.slice(1).some((word) => /^\p{Ll}/u.test(word) && !nameParticlePattern.test(word)));
-}
-
 // Within a cue, a new "Label:" line from any plausible speaker (students, teachers, staff) starts a new turn.
 function startsNewSpeakerTurn(line: string) {
   if (/^<v[\s.]/i.test(line)) return true;
   const parsed = parseSpeakerLine(line);
-  // "Step 1:" or "Question 2:" continues the cue; numbered generic or live-capture labels ("Speaker 2") still start a turn.
-  if (parsed) {
-    return (
-      genericSpeakerLabelPattern.test(parsed.speaker) ||
-      isClassLoopLiveCaptureSpeakerLabel(parsed.speaker) ||
-      (!/\d/.test(parsed.speaker) && looksLikeSpeakerName(parsed.speaker))
-    );
-  }
+  if (parsed) return !isCaptionHeadingLabel(parsed.speaker);
   const label = cleanSpeakerLabel(line.match(/^(?:\[[^\]]+\]\s*)?([^:\n]{2,80}):(?!\/\/)\s*\S/)?.[1] ?? "");
   return Boolean(
     label &&

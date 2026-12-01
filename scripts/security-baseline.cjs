@@ -33,6 +33,22 @@ function readText(relPath) {
   return fs.readFileSync(path.join(rootDir, relPath), "utf8");
 }
 
+// App.tsx plus the modules split out of it, so the source checks below still see moved code.
+function appSourceFiles() {
+  const moduleFiles = ["src/app", "src/features"].flatMap((dir) =>
+    fs
+      .readdirSync(path.join(rootDir, dir))
+      .filter((name) => /\.tsx?$/.test(name))
+      .sort()
+      .map((name) => `${dir}/${name}`),
+  );
+  return ["src/App.tsx", ...moduleFiles];
+}
+
+function readAppSource() {
+  return appSourceFiles().map(readText).join("\n");
+}
+
 function isThinApiReexport(relPath) {
   const text = readText(relPath).trim();
   return /^export \{(?: config,)? ?default \} from "\.\.\/(?:\.\.\/)?server\/backend\/api\/.+\.js";?$/.test(text);
@@ -87,7 +103,7 @@ function verifyNoHighConfidenceSecrets(files) {
 }
 
 function verifyLocalStorageSecurity() {
-  const appSource = readText("src/App.tsx");
+  const appSource = readAppSource();
   const cloudSource = readText("src/cloud.ts");
   const cloudSyncSource = readText("src/cloudSync.ts");
 
@@ -167,7 +183,7 @@ function verifyVercelFunctionBudget(files) {
 }
 
 function verifyDesktopAndHostedSecurity() {
-  const appSource = readText("src/App.tsx");
+  const appSource = readAppSource();
   const cloudSource = readText("src/cloud.ts");
   const desktop = readText("desktop/main.cjs");
   const shared = readText("server/backend/api/_shared.js");
@@ -330,7 +346,7 @@ function verifyDesktopAndHostedSecurity() {
 
 function verifyRuntimeLogging() {
   const files = [
-    "src/App.tsx",
+    ...appSourceFiles(),
     "src/cloud.ts",
     "desktop/main.cjs",
     "server/backend/api/_shared.js",
@@ -363,7 +379,7 @@ function verifyLegalBaseline() {
   const legalPath = path.join(rootDir, "LEGAL.md");
   if (!fs.existsSync(legalPath)) fail("LEGAL.md is missing.");
   const legal = fs.readFileSync(legalPath, "utf8");
-  const appSource = readText("src/App.tsx");
+  const appSource = readAppSource();
   const requiredLegalLanguage = [
     ["not legal advice disclaimer", /not legal advice/i],
     ["public signup status", /Public Signup Status/i],

@@ -51,7 +51,7 @@ function runCoverage() {
   }
   process.stdout.write(
     `Coverage gate passed: ${actual.toFixed(2)}% line coverage (required ${threshold.toFixed(2)}%) over the modules loaded by ` +
-      `${testFiles.join(", ")}. src/App.tsx, desktop/ and mcp/ are not measured here.\n`,
+      `${testFiles.join(", ")}. src/App.tsx, src/app/, src/features/, desktop/ and mcp/ are not measured here.\n`,
   );
 }
 

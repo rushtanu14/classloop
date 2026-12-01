@@ -8,7 +8,8 @@ async function fulfillJson(route: Route, body: unknown, status = 200) {
   await route.fulfill({ status, contentType: "application/json", body: JSON.stringify(body) });
 }
 
-async function signInTeacher(page: Page) {
+// cloudResourceUrls: resource links the teacher's cloud copy still holds; omitted means there is no cloud copy.
+async function signInTeacher(page: Page, cloudResourceUrls?: string[]) {
   const timestamp = new Date().toISOString();
   const fakeUser = {
     id: "00000000-0000-4000-8000-000000000678",
@@ -43,6 +44,14 @@ async function signInTeacher(page: Page) {
       noTrainingOnStudentData: true,
     }),
   );
+  await page.route("**/api/cloud-state**", async (route) => {
+    if (route.request().method() !== "GET") return fulfillJson(route, { error: "pro_required" }, 403);
+    const state = cloudResourceUrls && {
+      sessions: [{ id: "cloud-session", ownerEmail: teacherEmail, resources: cloudResourceUrls.map((url, index) => ({ id: `r${index}`, url })) }],
+      draft: null,
+    };
+    await fulfillJson(route, { state: state ?? null, updatedAt: state ? "2026-08-08T12:00:00.000Z" : null });
+  });
 
   await page.goto("/");
   await page.evaluate(
@@ -160,7 +169,8 @@ test("teacher explicitly uploads an already-shareable resource through signed Fi
     });
   });
 
-  await signInTeacher(page);
+  // The cloud copy links a different file, so it does not keep this one.
+  await signInTeacher(page, ["https://cdn.filestackcontent.com/OtherHandle1234567890?policy=p&signature=s"]);
   await page.getByRole("button", { name: /new session/i }).first().click();
   await page.getByRole("button", { name: /use geometry sample/i }).click();
   await page.getByRole("button", { name: /generate draft/i }).click();
@@ -327,4 +337,73 @@ test("an uploaded file is not deleted when the save that dropped its last refere
   const otherUrl = page.getByLabel(/^Resource URL for /).first();
   await otherUrl.fill(`${await otherUrl.inputValue()}#saved`);
   await expect.poll(() => removeBodies).toEqual([{ handle: "SaveFailHandle123456" }]);
+});
+
+test("an uploaded file is kept while the teacher's cloud copy still links it", async ({ page }) => {
+  const handle = "CloudKeptHandle12345";
+  const removeBodies: unknown[] = [];
+  await page.route("**/api/file-uploads/remove", async (route) => {
+    removeBodies.push(route.request().postDataJSON());
+    await fulfillJson(route, { removed: true });
+  });
+  await page.route("**/api/file-uploads/session", async (route) =>
+    fulfillJson(route, {
+      apiKey: "filestack-public-test-key",
+      policy: "signed-upload-policy",
+      signature: "signed-upload-signature",
+      expiresAt: "2026-08-06T12:05:00.000Z",
+      maxSizeBytes: 10_485_760,
+      allowedExtensions: [".pdf"],
+      allowedMimeTypes: ["application/pdf"],
+      filenamePrefix: "cl-test-prefix-",
+      uploadReceipt: "signed-upload-receipt",
+    }),
+  );
+  await page.route("https://www.filestackapi.com/api/store/S3?**", async (route) =>
+    fulfillJson(route, { handle, url: `https://cdn.filestackcontent.com/${handle}` }),
+  );
+  await page.route("**/api/file-uploads/finalize", async (route) =>
+    fulfillJson(route, {
+      title: "Worksheet 1",
+      url: `https://cdn.filestackcontent.com/${handle}?policy=read-policy&signature=read-signature`,
+      type: "worksheet",
+      relatedTopic: "Teacher-uploaded resource",
+      expiresAt: "2031-08-05T12:00:00.000Z",
+      scan: {
+        verdict: "clean",
+        threats: [],
+        engine: "ClamAV",
+        engineVersion: "ClamAV 1.5.3/27800/Fri Aug 8 12:00:00 2026",
+        signatureUpdatedAt: "2026-08-08T12:00:00.000Z",
+        scannedAt: "2026-08-08T12:00:02.000Z",
+      },
+    }),
+  );
+
+  // A Free account's cloud copy keeps the session that links the file after it is removed on this device.
+  await signInTeacher(page, [`https://cdn.filestackcontent.com/${handle}?policy=old-policy&signature=old-signature`]);
+  await page.getByRole("button", { name: /new session/i }).first().click();
+  await page.getByRole("button", { name: /use geometry sample/i }).click();
+  await page.getByRole("button", { name: /generate draft/i }).click();
+  await expect(page.getByText(/edit the draft before publishing/i)).toBeVisible({ timeout: 10_000 });
+  await page.getByRole("tab", { name: /follow-up/i }).click();
+  await page.getByLabel(/file is already intended for students/i).check();
+  await page.getByLabel(/choose shareable resource file/i).setInputFiles({
+    name: "Worksheet.pdf",
+    mimeType: "application/pdf",
+    buffer: Buffer.from("%PDF-1.7\nClass worksheet"),
+  });
+  await expect(page.locator('input[value="Worksheet 1"]')).toBeVisible();
+  await page.getByRole("button", { name: /preview and publish/i }).click();
+
+  // Whichever comes first: the cloud read that should keep the file, or a removal that skipped it.
+  const decided = Promise.race(
+    ["/api/cloud-state", "/api/file-uploads/remove"].map((path) =>
+      page.waitForRequest((request) => request.url().includes(path), { timeout: 10_000 }),
+    ),
+  ).catch(() => undefined);
+  await page.getByRole("button", { name: /^remove worksheet 1$/i }).click();
+  await decided;
+  await page.waitForTimeout(500);
+  expect(removeBodies).toEqual([]);
 });

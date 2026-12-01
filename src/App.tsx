@@ -2818,10 +2818,28 @@ function App() {
     const previous = previousUploadedFilesRef.current;
     previousUploadedFilesRef.current = { owner: uploadedFileOwner, files: uploadedFiles };
     if (!uploadedFileOwner || previous.owner !== uploadedFileOwner) return;
-    previous.files.handles.forEach((keys, handle) => {
-      if (uploadedFiles.handles.has(handle) || [...keys].some((key) => uploadedFiles.keys.has(key))) return;
-      removeUploadedResourceFile(handle, uploadedFileOwner);
-    });
+    const owner = uploadedFileOwner;
+    const isUnreferenced = (handle: string, keys: Set<string>, files: typeof uploadedFiles) =>
+      !files.handles.has(handle) && ![...keys].some((key) => files.keys.has(key));
+    const unused = [...previous.files.handles].filter(([handle, keys]) => isUnreferenced(handle, keys, uploadedFiles));
+    if (!unused.length) return;
+    // The cloud copy can still link the file (Free accounts keep it, a Pro patch can fail), so one read decides for
+    // the batch, and an unreadable copy keeps every file.
+    // shortcut: a file kept here is not retried once the cloud copy drops it, so it stays orphaned in Filestack (no data loss).
+    void getCloudWorkspaceState<CloudWorkspaceState>(owner)
+      .then((snapshot) => {
+        const cloudSessions = [...(snapshot?.state.sessions ?? []), ...(snapshot?.state.draft ? [snapshot.state.draft] : [])];
+        const cloudHandles = new Set(
+          cloudSessions.flatMap((session) => (session.resources ?? []).map((resource) => filestackHandleFromUrl(resource.url))),
+        );
+        const latest = previousUploadedFilesRef.current;
+        unused.forEach(([handle, keys]) => {
+          // Re-checked against the latest save, which may have linked the file again during the read.
+          if (cloudHandles.has(handle) || latest.owner !== owner || !isUnreferenced(handle, keys, latest.files)) return;
+          removeUploadedResourceFile(handle, owner);
+        });
+      })
+      .catch(() => undefined);
   }, [uploadedFileOwner, uploadedFiles]);
 
   useEffect(() => {

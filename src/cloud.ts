@@ -131,9 +131,17 @@ export function buildStripePaymentLinkUrl({
   return url.toString();
 }
 
+// AbortSignal.timeout only exists from Safari 16, but the build still loads on iOS 15, where calling it would throw.
+function timeoutSignal(ms: number) {
+  if (typeof AbortSignal.timeout === "function") return AbortSignal.timeout(ms);
+  const controller = new AbortController();
+  setTimeout(() => controller.abort(), ms);
+  return controller.signal;
+}
+
 // Auth calls (sign-in, refresh) get the same stall guard as API calls.
 function timedFetch(input: RequestInfo | URL, init?: RequestInit) {
-  return fetch(input, { ...init, signal: init?.signal ?? AbortSignal.timeout(cloudRequestTimeoutMs) });
+  return fetch(input, { ...init, signal: init?.signal ?? timeoutSignal(cloudRequestTimeoutMs) });
 }
 
 // Shares one in-flight load but forgets a failed one, so a chunk that failed to download once is fetched again next call.
@@ -361,7 +369,7 @@ async function authorizedCloudFetch(path: string, operation: RequestInit, access
         : cloudRequestTimeoutMs;
   return fetch(path, {
     ...operation,
-    signal: operation.signal ?? AbortSignal.timeout(timeoutMs),
+    signal: operation.signal ?? timeoutSignal(timeoutMs),
     headers: {
       "Content-Type": "application/json",
       ...(operation.headers ?? {}),

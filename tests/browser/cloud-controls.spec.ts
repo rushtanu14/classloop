@@ -597,6 +597,84 @@ test.describe("Cloud workspace controls", () => {
     ]);
   });
 
+  test("a Pro teacher's delete still edits the cloud copy while the plan has not loaded", async ({ page }) => {
+    const runId = Date.now().toString(36);
+    const email = `cloud-delete-unknown-plan-${runId}@classloop.test`;
+    const password = `cloud-delete-unknown-plan-password-${runId}`;
+    const localSession = minimalSession("session-delete-unknown-plan", email, `Delete unknown plan ${runId}`);
+    await page.addInitScript(() => {
+      (window as Window & { __CLASSLOOP_TEST_AUTO_CLOUD__?: boolean }).__CLASSLOOP_TEST_AUTO_CLOUD__ = true;
+    });
+    const cloud = await mockCloudBackend(page, email, {
+      state: remoteWorkspace(email, { sessions: [localSession] }),
+      updatedAt: "2026-07-28T18:30:00.000+00:00",
+    });
+    // The profile never loads, so the app's cached plan stays at the Free default; the server still accepts the write.
+    await page.route("**/api/profile", (route) => fulfillJson(route, { error: "Profile unavailable." }, 503));
+    await resetAndSeedLocalTeacher(page, { email, password, localSessions: [localSession] });
+    await openPlanOptions(page);
+    await expect(page.getByText(`Connected as ${email}`)).toBeVisible({ timeout: 15_000 });
+
+    await page.goto(`/#/report?session=${localSession.id}`);
+    await expect(page.getByRole("heading", { name: localSession.title })).toBeVisible();
+    const deleteConfirm = handleNextConfirm(page, "accept");
+    await page.getByRole("button", { name: /^delete session$/i }).click();
+    await expect(deleteConfirm).resolves.toMatch(/Delete "Delete unknown plan/);
+
+    await expect.poll(() => cloud.cloudStateCalls.filter((call) => call.method === "PUT").length).toBe(1);
+    const write = cloud.cloudStateCalls.find((call) => call.method === "PUT");
+    expect(write).toMatchObject({ status: 200 });
+    expect(write?.body?.sessions).toEqual([]);
+    await expect(page.getByText(/cloud copy still holds this data/i)).toHaveCount(0);
+  });
+
+  test("a tab another tab saved over cannot upload its older workspace", async ({ page }) => {
+    const runId = Date.now().toString(36);
+    const email = `cloud-stale-tab-${runId}@classloop.test`;
+    const password = `cloud-stale-tab-password-${runId}`;
+    await page.addInitScript(() => {
+      (window as Window & { __CLASSLOOP_TEST_AUTO_CLOUD__?: boolean }).__CLASSLOOP_TEST_AUTO_CLOUD__ = true;
+    });
+    const cloud = await mockCloudBackend(page, email, null);
+    await resetAndSeedLocalTeacher(page, { email, password, localClassName: `Stale tab class ${runId}` });
+    await openPlanOptions(page);
+    await expect(page.getByText(`Connected as ${email}`)).toBeVisible({ timeout: 15_000 });
+
+    // What the browser sends this tab when another tab saves the workspace.
+    await page.evaluate(() => window.dispatchEvent(new StorageEvent("storage", { key: "classloop:secure:sessions:v3" })));
+    const controls = await openCloudControls(page);
+    await controls.getByRole("button", { name: /Upload this device/i }).click();
+    await expect(page.locator("p.settings-message").filter({ hasText: /This tab stopped saving/ })).toBeVisible();
+    await page.waitForTimeout(500);
+    expect(cloud.cloudStateCalls.filter((call) => call.method === "PUT")).toEqual([]);
+    expect(cloud.remote).toBeNull();
+  });
+
+  test("cloud sign-in and requests work on browsers without AbortSignal.timeout", async ({ page }) => {
+    const runId = Date.now().toString(36);
+    const email = `cloud-old-safari-${runId}@classloop.test`;
+    const password = `cloud-old-safari-password-${runId}`;
+    const cloudClassName = `Old Safari cloud class ${runId}`;
+    await page.addInitScript(() => {
+      // Safari before 16 (iOS 15) has no AbortSignal.timeout.
+      delete (AbortSignal as { timeout?: unknown }).timeout;
+      (window as Window & { __CLASSLOOP_TEST_AUTO_CLOUD__?: boolean }).__CLASSLOOP_TEST_AUTO_CLOUD__ = true;
+    });
+    await mockCloudBackend(page, email, {
+      state: remoteWorkspace(email, { classes: [cloudClassName] }),
+      updatedAt: "2026-07-28T18:30:00.000Z",
+    });
+    await resetAndSeedLocalTeacher(page, { email, password });
+    await openPlanOptions(page);
+    await expect(page.getByText(`Connected as ${email}`)).toBeVisible({ timeout: 15_000 });
+
+    const controls = await openCloudControls(page);
+    await controls.getByRole("button", { name: /Download cloud copy/i }).click();
+    await expect(page.getByText("Downloaded this account's cloud workspace to this device.")).toBeVisible();
+    await page.getByRole("button", { name: /^classes$/i }).click();
+    await expect(page.getByText(cloudClassName, { exact: true })).toBeVisible();
+  });
+
   test("deleting a session removes its uploaded file once the cloud copy no longer links it", async ({ page }) => {
     const runId = Date.now().toString(36);
     const email = `cloud-upload-delete-${runId}@classloop.test`;
@@ -695,7 +773,7 @@ test.describe("Cloud workspace controls", () => {
     let controls = await openCloudControls(page);
     await expect(controls.getByRole("button", { name: /Upload this device/i })).toBeDisabled();
 
-    // Deleting a session on a Free account must not try to edit the cloud copy, but must say the cloud copy still has it.
+    // The server refuses a Free account's cloud edit, and the teacher must hear that the cloud copy still has it.
     await page.goto(`/#/report?session=${localSession.id}`);
     await expect(page.getByRole("heading", { name: localSession.title })).toBeVisible();
     const deleteConfirm = handleNextConfirm(page, "accept");
@@ -726,8 +804,11 @@ test.describe("Cloud workspace controls", () => {
     const clearStatus = page.getByRole("status").filter({ hasText: /were deleted on this device/i });
     await expect(clearStatus).toContainText(/cloud copy was not changed because cloud sync is a Pro feature/i);
     await expect(clearStatus).not.toContainText(/sign in/i);
-    expect(cloud.cloudStateCalls.filter((call) => call.method === "PUT")).toEqual([]);
-    // One read each for the delete check, the download and the class-data check; never a write.
+    // Each cloud edit is tried once and refused; the cloud copy is never changed.
+    const writes = cloud.cloudStateCalls.filter((call) => call.method === "PUT");
+    expect(writes.map((call) => call.status)).toEqual([403, 403]);
+    expect(cloud.remote?.updatedAt).toBe("2026-07-28T18:30:00.000Z");
+    // One read each for the delete, the download and the class-data deletion.
     expect(cloud.cloudStateCalls.filter((call) => call.method === "GET")).toHaveLength(3);
   });
 

@@ -2,8 +2,12 @@ const net = require("net");
 const { spawn } = require("child_process");
 
 const args = process.argv.slice(2);
-const host = process.env.CLASSLOOP_PLAYWRIGHT_HOST || "127.0.0.1";
-const port = Number(process.env.CLASSLOOP_PLAYWRIGHT_PORT || process.env.FRONTEND_PORT || 5177);
+// The web config starts its local server at CLASSLOOP_WEB_TEST_URL; the other configs use CLASSLOOP_PLAYWRIGHT_PORT.
+const webTestUrl = configArgValue().includes("playwright.web.config") && isLocalUrl(process.env.CLASSLOOP_WEB_TEST_URL || "")
+  ? new URL(process.env.CLASSLOOP_WEB_TEST_URL)
+  : null;
+const host = webTestUrl ? webTestUrl.hostname : process.env.CLASSLOOP_PLAYWRIGHT_HOST || "127.0.0.1";
+const port = webTestUrl ? Number(webTestUrl.port || 80) : Number(process.env.CLASSLOOP_PLAYWRIGHT_PORT || 5177);
 const baseURL = `http://${host}:${port}`;
 
 function hasArg(name) {
@@ -54,10 +58,6 @@ function canReachExistingServer() {
     .catch(() => false);
 }
 
-function playwrightBin() {
-  return process.platform === "win32" ? "node_modules/.bin/playwright.cmd" : "node_modules/.bin/playwright";
-}
-
 async function main() {
   const env = { ...process.env };
   delete env.FORCE_COLOR;
@@ -66,11 +66,24 @@ async function main() {
   if (needsLocalWebServer() && env.CLASSLOOP_REUSE_PLAYWRIGHT_SERVER !== "1") {
     const bind = await canBindLocalPort();
     if (!bind.ok) {
+      const sandboxBlocked = ["EACCES", "EPERM"].includes(bind.error.code);
+      if (!sandboxBlocked) {
+        // A leftover server may run with different VITE_* env; reuse it only on explicit opt-in.
+        console.error(
+          [
+            `Port ${port} on ${host} is already in use (${bind.error.code}), so Playwright cannot start a fresh ClassLoop server there.`,
+            "Stop the other server, set CLASSLOOP_PLAYWRIGHT_PORT to a free port,",
+            "or reuse the running server on purpose with CLASSLOOP_REUSE_PLAYWRIGHT_SERVER=1.",
+          ].join("\n"),
+        );
+        process.exitCode = 1;
+        return;
+      }
       const canReuse = await canReachExistingServer();
       if (canReuse) {
         env.CLASSLOOP_REUSE_PLAYWRIGHT_SERVER = "1";
         console.warn(`Reusing existing ClassLoop dev server at ${baseURL}; sandbox could not bind a new one (${bind.error.code}).`);
-      } else if (["EACCES", "EPERM"].includes(bind.error.code)) {
+      } else {
         console.error(
           [
             `ClassLoop browser tests need a local Vite server at ${baseURL}, but this sandbox cannot bind that port (${bind.error.code}).`,
@@ -85,10 +98,15 @@ async function main() {
     }
   }
 
-  const child = spawn(playwrightBin(), ["test", ...args], {
+  // Run the CLI through Node: Windows refuses to spawn the playwright.cmd shim without a shell.
+  const child = spawn(process.execPath, [require.resolve("@playwright/test/cli"), "test", ...args], {
     cwd: process.cwd(),
     env,
     stdio: "inherit",
+  });
+  child.on("error", (error) => {
+    console.error(error.message);
+    process.exitCode = 1;
   });
   child.on("exit", (code, signal) => {
     if (signal) {

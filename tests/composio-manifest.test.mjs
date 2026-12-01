@@ -236,4 +236,20 @@ assert.doesNotMatch(
   "The 0.14.0 MCP update wrapper must not reintroduce legacy additive custom-tools behavior.",
 );
 
+assert.match(
+  setupScript,
+  /managed_auth_via_composio: !createPayload\.manuallyManageConnections/,
+  "Remote MCP updates must keep manual connections instead of re-enabling Composio-managed auth.",
+);
+assert.equal(
+  setupScript.match(/composio\.mcp\.generate\(/g)?.length,
+  setupScript.match(/composio\.mcp\.generate\(userId, mcpConfigId, \{ manuallyManageConnections: true \}\)/g)?.length,
+  "Every generated MCP URL must request manual connections so Composio account-management tools stay off.",
+);
+assert.match(
+  setupScript,
+  /composio\.client\.mcp\.retrieve\(mcpConfigId\)[\s\S]*?managed_auth_via_composio !== !createPayload\.manuallyManageConnections/,
+  "--apply must read back the auth-management flag after create or update.",
+);
+
 console.log("Composio manifest checks passed.");

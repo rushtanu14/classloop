@@ -199,6 +199,9 @@ test("hosted web landing and sample-only demo are usable", async ({ page }) => {
   const shellAssetsBlock = serviceWorkerText.match(/const SHELL_ASSETS = \[[\s\S]*?\];/)?.[0] ?? "";
   expect(shellAssetsBlock).not.toContain("/classloop-downloads.json");
   expect(serviceWorkerText).toContain('requestUrl.pathname === "/classloop-downloads.json"');
+  expect(serviceWorkerText).toContain('requestUrl.pathname === "/classloop-template-links.json"');
+  expect(serviceWorkerText).toContain('cache.put("/", shellCopy)');
+  expect(shellAssetsBlock).not.toContain("/abyssal-");
 
   if (readyDownloads) {
     const firstReadyDownload = platformDownloads.getByRole("button").filter({ hasText: /download ready/i }).first();

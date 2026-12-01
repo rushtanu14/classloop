@@ -107,7 +107,7 @@ async function main() {
   };
   fs.writeFileSync(outputPath, `${JSON.stringify(payload, null, 2)}\n`);
 
-  console.log(`PASS live asset hashes verified for ${normalizedBase}`);
+  console.log(`Recorded live asset hashes for ${normalizedBase} (fetch check only; nothing is compared against a build)`);
   console.log(`Wrote ${path.relative(rootDir, outputPath)}`);
   results.forEach((asset) => {
     console.log(`- ${asset.path} sha256=${asset.sha256.slice(0, 12)} bytes=${asset.bytes}`);

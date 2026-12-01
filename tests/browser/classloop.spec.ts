@@ -876,7 +876,7 @@ test("public root shows landing page and can enter the app demo", async ({ page 
   await expect(page.getByPlaceholder("Enter password")).toHaveCount(0);
 });
 
-test("public Upgrade to Pro requires a real account and resumes at Billing", async ({ page }, testInfo) => {
+test("public Upgrade to Pro requires a real account and resumes at Billing", { tag: "@critical" }, async ({ page }, testInfo) => {
   test.skip(testInfo.project.name !== "chromium", "The account-gated public upgrade regression only needs one browser project.");
   const runId = Date.now().toString(36);
   const email = `public-upgrade-${runId}@classloop.test`;
@@ -1250,7 +1250,7 @@ test("new accounts are cloud-backed and can sign in on a fresh device", async ({
   await expect(page.getByRole("button", { name: /^upgrade to pro$/i })).toBeVisible();
 });
 
-test("cloud signup confirmation lets teachers continue locally until email is confirmed", async ({ page }, testInfo) => {
+test("cloud signup confirmation lets teachers continue locally until email is confirmed", { tag: "@critical" }, async ({ page }, testInfo) => {
   test.skip(testInfo.project.name !== "chromium", "The email-confirmation signup regression only needs one browser project.");
   const runId = Date.now().toString(36);
   const email = `needs-confirm-${runId}@classloop.test`;
@@ -2195,7 +2195,7 @@ test("privacy, sync billing, appearance, and tutorial controls are usable", asyn
   await expect(page.getByText(/You are on a demo account/i)).toBeVisible();
 });
 
-test("live capture modes stay locked and the broken in-person option is removed", async ({ page }) => {
+test("live capture modes stay locked and the broken in-person option is removed", { tag: "@critical" }, async ({ page }) => {
   const runId = Date.now().toString(36);
   const email = `capture-${runId}@classloop.test`;
   const password = `teacher-pass-${runId}`;
@@ -2321,7 +2321,7 @@ test("verified Pro can use online live capture with missing-audio and recorder-f
   await expect(page.getByRole("heading", { name: /Unknown meeting voice/i })).toBeVisible();
 });
 
-test("Stripe payment link starts checkout without unlocking Pro first", async ({ page }, testInfo) => {
+test("Stripe payment link starts checkout without unlocking Pro first", { tag: "@critical" }, async ({ page }, testInfo) => {
   test.skip(testInfo.project.name !== "chromium", "The Stripe smoke runs once on desktop; mobile checkout is covered by responsive app smokes.");
   const runId = Date.now().toString(36);
   const email = `stripe-${runId}@classloop.test`;
@@ -2407,7 +2407,7 @@ test("Stripe payment link starts checkout without unlocking Pro first", async ({
   await expect(page.getByText(/PRO · active/i)).toHaveCount(0);
 });
 
-test("Stripe-backed Pro requires a safety confirmation before opening Stripe cancellation", async ({ page }, testInfo) => {
+test("Stripe-backed Pro requires a safety confirmation before opening Stripe cancellation", { tag: "@critical" }, async ({ page }, testInfo) => {
   test.skip(testInfo.project.name !== "chromium", "The Stripe cancellation smoke only needs one browser project.");
   const runId = Date.now().toString(36);
   const email = `stripe-pro-${runId}@classloop.test`;
@@ -2588,7 +2588,7 @@ test("scheduled Stripe cancellation keeps paid-through Pro and shows the end dat
   await expect(page.getByRole("status")).toContainText(/Pro stays active through August 31, 2026.*returns to Free/i);
 });
 
-test("included manual Pro access does not pretend there is a Stripe subscription to cancel", async ({ page }, testInfo) => {
+test("included manual Pro access does not pretend there is a Stripe subscription to cancel", { tag: "@critical" }, async ({ page }, testInfo) => {
   test.skip(testInfo.project.name !== "chromium", "The included-plan billing state only needs one browser project.");
   const runId = Date.now().toString(36);
   const email = `manual-pro-${runId}@classloop.test`;

@@ -314,7 +314,8 @@ async function run() {
     await expectSecondInstanceQuits(userDataDir);
 
     const writeResult = await apiState(classloop.page, "PUT", expected);
-    if (writeResult.status !== 200 || writeResult.body.sessions?.[0]?.title !== expected.sessions[0].title) {
+    // PUT answers with a small acknowledgement; the follow-up GET reads the saved workspace back.
+    if (writeResult.status !== 200 || writeResult.body.ok !== true || writeResult.body.sessions !== undefined) {
       throw new Error(`Expected state write to succeed, got status ${writeResult.status}: ${JSON.stringify(writeResult.body)}`);
     }
     await waitForFile(dataFile);
@@ -356,6 +357,9 @@ async function run() {
     const relaunchRead = await waitForSessionTitle(classloop.page, expected.sessions[0].title);
     if (relaunchRead.status !== 200 || relaunchRead.body.sessions?.[0]?.title !== expected.sessions[0].title) {
       throw new Error(`Relaunch did not recover the encrypted desktop state: ${JSON.stringify(relaunchRead.body)}`);
+    }
+    if (relaunchRead.body.sessions[0].transcript !== expected.sessions[0].transcript) {
+      throw new Error("Multi-byte transcript text did not survive an app relaunch exactly.");
     }
     await close(classloop.app);
     classloop = null;

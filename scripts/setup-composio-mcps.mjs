@@ -262,7 +262,8 @@ async function applyConfig() {
       allowed_tools: createPayload.allowedTools,
       toolkits: selected.map((integration) => integration.toolkit),
       auth_config_ids: selected.map((integration) => process.env[integration.authConfigEnv]),
-      managed_auth_via_composio: createPayload.manuallyManageConnections,
+      // The API flag is the inverse of the SDK's manuallyManageConnections (the SDK create negates it too).
+      managed_auth_via_composio: !createPayload.manuallyManageConnections,
     });
     mcpConfigId = existingMcpConfigId;
     operation = "updated";
@@ -272,6 +273,13 @@ async function applyConfig() {
     operation = "created";
   }
   const verifiedConfig = await composio.mcp.get(mcpConfigId);
+  // mcp.get() does not return the auth-management flag, so read it from the raw API.
+  const verifiedRaw = await composio.client.mcp.retrieve(mcpConfigId);
+  if (verifiedRaw.managed_auth_via_composio !== !createPayload.manuallyManageConnections) {
+    throw new Error(
+      "Composio MCP verification failed: managed_auth_via_composio does not match the ClassLoop manifest (manual connections only).",
+    );
+  }
   if (
     verifiedConfig.authConfigIds.length !== selected.length ||
     verifiedConfig.toolkits.length !== selected.length ||
@@ -281,7 +289,7 @@ async function applyConfig() {
       "Composio MCP verification failed: the remote toolkit, auth-config, or allowed-tool counts do not match the ClassLoop manifest.",
     );
   }
-  const generated = await composio.mcp.generate(userId, mcpConfigId);
+  const generated = await composio.mcp.generate(userId, mcpConfigId, { manuallyManageConnections: true });
   console.log(
     JSON.stringify(
       {
@@ -310,7 +318,7 @@ async function generateUrl() {
   const mcpConfigId = process.env.COMPOSIO_CLASSLOOP_MCP_CONFIG_ID;
   if (!mcpConfigId) throw new Error("COMPOSIO_CLASSLOOP_MCP_CONFIG_ID is required for --generate.");
   const composio = new Composio({ apiKey });
-  const generated = await composio.mcp.generate(userId, mcpConfigId);
+  const generated = await composio.mcp.generate(userId, mcpConfigId, { manuallyManageConnections: true });
   console.log(
     JSON.stringify({ serverName, ...redactedIdOutput(mcpConfigId, "mcpConfigId"), userId, ...generatedUrlOutput(generated.url) }, null, 2),
   );

@@ -1,0 +1,746 @@
+:root[data-theme="abyssal"] .sidebar {
+  border-right: 1px solid rgba(186, 230, 253, 0.15);
+  background:
+    linear-gradient(180deg, rgba(2, 8, 23, 0.94), rgba(2, 12, 27, 0.82)),
+    url("/abyssal-landscape.png");
+  background-size: cover;
+}
+
+:root[data-theme="abyssal"] .dashboard-hero,
+:root[data-theme="abyssal"] .appearance-hero,
+:root[data-theme="abyssal"] .report-hero,
+:root[data-theme="abyssal"] .review-banner,
+:root[data-theme="abyssal"] .student-hero,
+:root[data-theme="abyssal"] .analytics-header,
+:root[data-theme="abyssal"] .student-session-header,
+:root[data-theme="abyssal"] .today-card {
+  border-color: rgba(186, 230, 253, 0.22);
+  background-size: cover;
+  background-position: center;
+  box-shadow: 0 30px 90px rgba(0, 0, 0, 0.34);
+}
+
+:root[data-theme="abyssal"] .dashboard-hero,
+:root[data-theme="abyssal"] .student-hero,
+:root[data-theme="abyssal"] .appearance-hero {
+  min-height: 380px;
+}
+
+:root[data-theme="abyssal"] .student-hero {
+  background:
+    linear-gradient(135deg, rgba(4, 15, 29, 0.9), rgba(7, 30, 52, 0.68)),
+    url("/abyssal-hero.png"),
+    radial-gradient(circle at 72% 18%, rgba(56, 189, 248, 0.34), transparent 32%),
+    linear-gradient(160deg, #020817, #06213a);
+  background-size: cover;
+  background-position: center;
+}
+
+:root[data-theme="abyssal"] .today-card {
+  background:
+    linear-gradient(135deg, rgba(4, 15, 29, 0.84), rgba(6, 23, 42, 0.74)),
+    radial-gradient(circle at 74% 24%, rgba(56, 189, 248, 0.2), transparent 30%),
+    rgba(7, 20, 36, 0.86);
+}
+
+:root[data-theme="abyssal"] .topbar h1,
+:root[data-theme="abyssal"] .hero-copy h2,
+:root[data-theme="abyssal"] .section-heading h2,
+:root[data-theme="abyssal"] .report-hero h2,
+:root[data-theme="abyssal"] .review-banner h2,
+:root[data-theme="abyssal"] .student-hero h2,
+:root[data-theme="abyssal"] .analytics-header h2,
+:root[data-theme="abyssal"] .student-session-header h2,
+:root[data-theme="abyssal"] .appearance-hero h2,
+:root[data-theme="abyssal"] .processing-core h2,
+:root[data-theme="abyssal"] .today-card h3 {
+  color: #f8fbff;
+  text-shadow: 0 18px 44px rgba(0, 0, 0, 0.46);
+}
+
+:root[data-theme="abyssal"] .hero-copy p,
+:root[data-theme="abyssal"] .section-heading p,
+:root[data-theme="abyssal"] .report-hero p,
+:root[data-theme="abyssal"] .review-banner p,
+:root[data-theme="abyssal"] .student-hero p,
+:root[data-theme="abyssal"] .analytics-header p,
+:root[data-theme="abyssal"] .student-session-header p,
+:root[data-theme="abyssal"] .appearance-hero p,
+:root[data-theme="abyssal"] .processing-core p,
+:root[data-theme="abyssal"] .readable {
+  color: #c9d9e8;
+}
+
+:root[data-theme="abyssal"] .panel,
+:root[data-theme="abyssal"] .metric-card,
+:root[data-theme="abyssal"] .session-row,
+:root[data-theme="abyssal"] .assistant-action,
+:root[data-theme="abyssal"] .attention-item,
+:root[data-theme="abyssal"] .followup-card,
+:root[data-theme="abyssal"] .editable-item,
+:root[data-theme="abyssal"] .task-row,
+:root[data-theme="abyssal"] .resource-row,
+:root[data-theme="abyssal"] .theme-option,
+:root[data-theme="abyssal"] .login-panel,
+:root[data-theme="abyssal"] .security-card,
+:root[data-theme="abyssal"] .login-help {
+  border-color: rgba(186, 230, 253, 0.18);
+  background: rgba(5, 18, 35, 0.7);
+  box-shadow: 0 20px 60px rgba(0, 0, 0, 0.24);
+}
+
+/* Blur only the outer panels: nested blurred cards re-blur on every scroll frame over the fixed wallpaper. */
+:root[data-theme="abyssal"] .panel {
+  backdrop-filter: blur(18px);
+}
+
+:root[data-theme="abyssal"] .login-page {
+  background:
+    linear-gradient(90deg, rgba(2, 6, 23, 0.72), rgba(2, 6, 23, 0.22)),
+    url("/abyssal-hero.png"),
+    var(--theme-wallpaper);
+  background-size: cover;
+  background-position: center;
+}
+
+:root[data-theme="abyssal"] .input-with-icon,
+:root[data-theme="abyssal"] .field input,
+:root[data-theme="abyssal"] .field textarea,
+:root[data-theme="abyssal"] .field select,
+:root[data-theme="abyssal"] .editable-item input,
+:root[data-theme="abyssal"] .editable-item textarea,
+:root[data-theme="abyssal"] .editable-item select,
+:root[data-theme="abyssal"] .inline-fields input,
+:root[data-theme="abyssal"] .inline-fields select,
+:root[data-theme="abyssal"] .signal-row input {
+  border-color: rgba(186, 230, 253, 0.18);
+  color: var(--ink);
+  background: rgba(3, 11, 25, 0.68);
+}
+
+:root[data-theme="abyssal"] .role-tabs,
+:root[data-theme="abyssal"] .student-picker-item {
+  border-color: rgba(186, 230, 253, 0.18);
+  background: rgba(5, 18, 35, 0.58);
+}
+
+:root[data-theme="abyssal"] .primary-button {
+  color: #03101f;
+  background: linear-gradient(135deg, #bae6fd, var(--primary));
+  box-shadow: 0 18px 40px rgba(56, 189, 248, 0.2);
+}
+
+:root[data-theme="abyssal"] .ghost-button,
+:root[data-theme="abyssal"] .account-pill,
+:root[data-theme="abyssal"] .student-identity,
+:root[data-theme="abyssal"] .logout-button {
+  border-color: rgba(186, 230, 253, 0.2);
+  color: var(--ink);
+  background: rgba(5, 18, 35, 0.62);
+}
+
+:root[data-theme="abyssal"] .report-export-menu,
+:root[data-theme="graphite"] .report-export-menu {
+  border-color: var(--readable-border);
+  background: var(--readable-card);
+  box-shadow: 0 20px 70px rgba(0, 0, 0, 0.34);
+}
+
+:root[data-theme="abyssal"] .report-export-menu button,
+:root[data-theme="graphite"] .report-export-menu button {
+  color: var(--ink);
+}
+
+:root[data-theme="abyssal"] .report-export-menu button:hover,
+:root[data-theme="graphite"] .report-export-menu button:hover {
+  background: var(--readable-chip);
+}
+
+:root[data-theme="abyssal"] .transform-visual {
+  padding: 14px;
+  border: 1px solid rgba(186, 230, 253, 0.2);
+  border-radius: 28px;
+  background:
+    linear-gradient(135deg, rgba(14, 165, 233, 0.18), rgba(124, 58, 237, 0.12)),
+    rgba(2, 6, 23, 0.52);
+  backdrop-filter: blur(18px);
+}
+
+:root[data-theme="abyssal"] .visual-window,
+:root[data-theme="abyssal"] .visual-cards,
+:root[data-theme="abyssal"] .visual-arrow {
+  border-color: rgba(186, 230, 253, 0.2);
+  background: rgba(5, 18, 35, 0.62);
+}
+
+:root[data-theme="abyssal"] .visual-cards span,
+:root[data-theme="abyssal"] .checklist-row,
+:root[data-theme="abyssal"] .student-signal,
+:root[data-theme="abyssal"] .student-note,
+:root[data-theme="abyssal"] .inline-empty {
+  background: rgba(14, 165, 233, 0.1);
+}
+
+:root[data-theme="abyssal"] .metric-card.green .metric-icon,
+:root[data-theme="abyssal"] .metric-card.blue .metric-icon,
+:root[data-theme="abyssal"] .metric-card.amber .metric-icon,
+:root[data-theme="abyssal"] .metric-card.rose .metric-icon,
+:root[data-theme="abyssal"] .empty-state-content > span,
+:root[data-theme="abyssal"] .inline-empty > span,
+:root[data-theme="abyssal"] .security-card > span {
+  color: #dff8ff;
+  background: rgba(56, 189, 248, 0.16);
+}
+
+:root[data-theme="abyssal"] table,
+:root[data-theme="abyssal"] th {
+  color: var(--ink);
+}
+
+:root[data-theme="abyssal"] tr:hover {
+  background: rgba(14, 165, 233, 0.08);
+}
+
+:root[data-theme="abyssal"] :is(
+  .panel,
+  .metric-card,
+  .session-row,
+  .assistant-action,
+  .attention-item,
+  .plan-row,
+  .support-snapshot,
+  .followup-card,
+  .editable-item,
+  .task-row,
+  .resource-row,
+  .theme-option,
+  .login-panel,
+  .security-card,
+  .login-help,
+  .reset-account-row,
+  .password-reset-modal,
+  .cloud-confirmation-modal,
+  .cloud-confirmation-steps li,
+  .cloud-confirmation-url,
+  .profile-menu,
+  .import-main,
+  .summary-card,
+  .summary-input-card,
+  .template-card,
+  .template-detail-card,
+  .capture-panel,
+  .capture-mode-card,
+  .capture-controls,
+  .capture-guidance,
+  .delivery-card,
+  .integration-card,
+  .settings-options-panel,
+  .settings-option-button,
+  .upload-zone,
+  .processing-core,
+  .processing-step,
+  .signal-row,
+  .checklist-row,
+  .student-signal,
+  .student-note,
+  .inline-empty,
+  .empty-state,
+  .roster-row,
+  .participant-card,
+  .student-access-cell,
+  .student-preview-frame,
+  .student-preview-top,
+  .student-preview-card,
+  .student-preview-columns,
+  .student-picker-item,
+  .student-feedback-toast,
+  .visual-window,
+  .visual-cards,
+  .visual-cards span,
+  .visual-arrow,
+  .loader-card,
+  .recording-review,
+  .structured-transcript-header,
+  .transcript-segment-row,
+  .personal-automation-card,
+  .tour-popover
+),
+:root[data-theme="graphite"] :is(
+  .panel,
+  .metric-card,
+  .session-row,
+  .assistant-action,
+  .attention-item,
+  .plan-row,
+  .support-snapshot,
+  .followup-card,
+  .editable-item,
+  .task-row,
+  .resource-row,
+  .theme-option,
+  .login-panel,
+  .security-card,
+  .login-help,
+  .reset-account-row,
+  .password-reset-modal,
+  .cloud-confirmation-modal,
+  .cloud-confirmation-steps li,
+  .cloud-confirmation-url,
+  .profile-menu,
+  .import-main,
+  .summary-card,
+  .summary-input-card,
+  .template-card,
+  .template-detail-card,
+  .capture-panel,
+  .capture-mode-card,
+  .capture-controls,
+  .capture-guidance,
+  .delivery-card,
+  .integration-card,
+  .settings-options-panel,
+  .settings-option-button,
+  .upload-zone,
+  .processing-core,
+  .processing-step,
+  .signal-row,
+  .checklist-row,
+  .student-signal,
+  .student-note,
+  .inline-empty,
+  .empty-state,
+  .roster-row,
+  .participant-card,
+  .student-access-cell,
+  .student-preview-frame,
+  .student-preview-top,
+  .student-preview-card,
+  .student-preview-columns,
+  .student-picker-item,
+  .student-feedback-toast,
+  .visual-window,
+  .visual-cards,
+  .visual-cards span,
+  .visual-arrow,
+  .loader-card,
+  .recording-review,
+  .structured-transcript-header,
+  .transcript-segment-row,
+  .personal-automation-card,
+  .tour-popover
+) {
+  border-color: var(--readable-border);
+  color: var(--ink);
+  background: var(--readable-card);
+  box-shadow: 0 20px 70px rgba(0, 0, 0, 0.28);
+}
+
+:root[data-theme="abyssal"] :is(
+  .dashboard-hero,
+  .report-hero,
+  .review-banner,
+  .student-hero,
+  .analytics-header,
+  .student-session-header,
+  .today-card,
+  .appearance-hero
+),
+:root[data-theme="graphite"] :is(
+  .dashboard-hero,
+  .report-hero,
+  .review-banner,
+  .student-hero,
+  .analytics-header,
+  .student-session-header,
+  .today-card,
+  .appearance-hero
+) {
+  border-color: var(--readable-border);
+  color: var(--ink);
+}
+
+:root[data-theme="graphite"] .student-hero,
+:root[data-theme="graphite"] .student-preview-frame {
+  background: var(--hero-gradient);
+}
+
+:root[data-theme="abyssal"] :is(
+  .login-brand small,
+  .auth-mode-link span,
+  .login-copy p,
+  .modal-header p,
+  .login-help span,
+  .security-card p,
+  .reset-account-row span,
+  .profile-menu-header small,
+  .session-row small,
+  .assistant-action small,
+  .task-row small,
+  .resource-row small,
+  .attention-item small,
+  .student-line small,
+  .plan-row span,
+  .support-snapshot small,
+  .template-card small,
+  .template-detail-card small,
+  .capture-panel p,
+  .capture-panel small,
+  .capture-message,
+  .capture-controls small,
+  .capture-guidance small,
+  .delivery-card p,
+  .delivery-card small,
+  .integration-card small,
+  .settings-options-panel summary small,
+  .settings-option-button small,
+  .integration-note,
+  .upload-zone small,
+  .summary-card ul,
+  .editable-item small,
+  .signal-row small,
+  .student-note p,
+  .question-chips span,
+  .tag-row span,
+  .student-preview-top p,
+  .student-preview-card p,
+  .student-preview-columns p,
+  .student-preview-columns li,
+  .participant-card p,
+  .student-access-cell small,
+  .field-helper,
+  .recording-review small,
+  .structured-transcript-header small,
+  .personal-automation-card small,
+  .tour-popover p,
+  .loader-card p,
+  .inline-empty p,
+  .empty-state-content p,
+  .metric-card span,
+  .metric-card small,
+  .trend-bar small,
+  .analytics-bar-row > span,
+  .analytics-bar-row small,
+  th
+),
+:root[data-theme="graphite"] :is(
+  .login-brand small,
+  .auth-mode-link span,
+  .login-copy p,
+  .modal-header p,
+  .login-help span,
+  .security-card p,
+  .reset-account-row span,
+  .profile-menu-header small,
+  .session-row small,
+  .assistant-action small,
+  .task-row small,
+  .resource-row small,
+  .attention-item small,
+  .student-line small,
+  .plan-row span,
+  .support-snapshot small,
+  .template-card small,
+  .template-detail-card small,
+  .capture-panel p,
+  .capture-panel small,
+  .capture-message,
+  .capture-controls small,
+  .capture-guidance small,
+  .delivery-card p,
+  .delivery-card small,
+  .integration-card small,
+  .settings-options-panel summary small,
+  .settings-option-button small,
+  .integration-note,
+  .upload-zone small,
+  .summary-card ul,
+  .editable-item small,
+  .signal-row small,
+  .student-note p,
+  .question-chips span,
+  .tag-row span,
+  .student-preview-top p,
+  .student-preview-card p,
+  .student-preview-columns p,
+  .student-preview-columns li,
+  .participant-card p,
+  .student-access-cell small,
+  .field-helper,
+  .recording-review small,
+  .structured-transcript-header small,
+  .personal-automation-card small,
+  .tour-popover p,
+  .loader-card p,
+  .inline-empty p,
+  .empty-state-content p,
+  .metric-card span,
+  .metric-card small,
+  .trend-bar small,
+  .analytics-bar-row > span,
+  .analytics-bar-row small,
+  th
+) {
+  color: var(--readable-muted);
+}
+
+:root[data-theme="abyssal"] :is(
+  .input-with-icon,
+  .field input,
+  .field textarea,
+  .field select,
+  .editable-item input,
+  .editable-item textarea,
+  .editable-item select,
+  .inline-fields input,
+  .inline-fields select,
+  .signal-row input,
+  .link-student-control select,
+  .editable-line input,
+  .resource-edit-row input
+),
+:root[data-theme="graphite"] :is(
+  .input-with-icon,
+  .field input,
+  .field textarea,
+  .field select,
+  .editable-item input,
+  .editable-item textarea,
+  .editable-item select,
+  .inline-fields input,
+  .inline-fields select,
+  .signal-row input,
+  .link-student-control select,
+  .editable-line input,
+  .resource-edit-row input
+) {
+  border-color: var(--readable-border);
+  color: #f8fbff;
+  background: var(--readable-card-strong);
+}
+
+:root[data-theme="abyssal"] :is(input, textarea)::placeholder,
+:root[data-theme="graphite"] :is(input, textarea)::placeholder {
+  color: var(--readable-subtle);
+  opacity: 1;
+}
+
+:root[data-theme="abyssal"] :is(
+  .role-tabs,
+  .ghost-button,
+  .account-pill,
+  .student-identity,
+  .logout-button,
+  .icon-button,
+  .reset-code-card,
+  .reset-code-card button,
+  .progress-bar,
+  .analytics-bar-row div,
+  .snapshot-row div
+),
+:root[data-theme="graphite"] :is(
+  .role-tabs,
+  .ghost-button,
+  .account-pill,
+  .student-identity,
+  .logout-button,
+  .icon-button,
+  .reset-code-card,
+  .reset-code-card button,
+  .progress-bar,
+  .analytics-bar-row div,
+  .snapshot-row div
+) {
+  border-color: var(--readable-border);
+  color: var(--ink);
+  background: var(--readable-card-soft);
+}
+
+:root[data-theme="abyssal"] .auth-mode-link,
+:root[data-theme="graphite"] .auth-mode-link {
+  color: #7dd3fc;
+}
+
+:root[data-theme="abyssal"] :is(.role-tabs button, .password-control button),
+:root[data-theme="graphite"] :is(.role-tabs button, .password-control button) {
+  color: var(--readable-muted);
+}
+
+:root[data-theme="abyssal"] :is(.role-tabs button.active),
+:root[data-theme="graphite"] :is(.role-tabs button.active) {
+  color: #06111f;
+  background: linear-gradient(135deg, #bae6fd, #38bdf8);
+}
+
+:root[data-theme="abyssal"] :is(
+  .template-card.selected,
+  .student-picker-item.active,
+  .theme-option.selected,
+  .processing-step.active
+),
+:root[data-theme="graphite"] :is(
+  .template-card.selected,
+  .student-picker-item.active,
+  .theme-option.selected,
+  .processing-step.active
+) {
+  border-color: #7dd3fc;
+  color: #f8fbff;
+  background: var(--readable-chip-strong);
+}
+
+/* Accent-coloured text buttons on dark cards: a lighter tint of the accent keeps them above 4.5:1. */
+:root[data-theme="abyssal"] .text-button,
+:root[data-theme="graphite"] .text-button {
+  color: color-mix(in srgb, var(--green) 50%, #ffffff);
+}
+
+/* Selected and active cards: the :is() specificity beats the dark card lists so the state stays visible. */
+:root[data-theme="abyssal"] :is(
+  .roster-template-card.selected,
+  .preview-diff-row.active,
+  .session-row.active,
+  .capture-mode-card.active,
+  .integration-card.active
+),
+:root[data-theme="graphite"] :is(
+  .roster-template-card.selected,
+  .preview-diff-row.active,
+  .session-row.active,
+  .capture-mode-card.active,
+  .integration-card.active
+) {
+  border-color: #7dd3fc;
+  background: var(--readable-chip-strong);
+}
+
+:root[data-theme="abyssal"] :is(
+  .session-icon,
+  .assistant-action > span,
+  .resource-row > span,
+  .task-check,
+  .summary-icon,
+  .inline-empty > span,
+  .empty-state-content > span,
+  .security-card > span,
+  .attention-item > span,
+  .metric-card.green .metric-icon,
+  .metric-card.blue .metric-icon,
+  .metric-card.amber .metric-icon,
+  .metric-card.rose .metric-icon
+),
+:root[data-theme="graphite"] :is(
+  .session-icon,
+  .assistant-action > span,
+  .resource-row > span,
+  .task-check,
+  .summary-icon,
+  .inline-empty > span,
+  .empty-state-content > span,
+  .security-card > span,
+  .attention-item > span,
+  .metric-card.green .metric-icon,
+  .metric-card.blue .metric-icon,
+  .metric-card.amber .metric-icon,
+  .metric-card.rose .metric-icon
+) {
+  color: #dff8ff;
+  background: var(--readable-chip-strong);
+}
+
+:root[data-theme="abyssal"] :is(.question-chips span, .tag-row span),
+:root[data-theme="graphite"] :is(.question-chips span, .tag-row span) {
+  border: 1px solid var(--readable-border);
+  color: #f4fbff;
+  background: var(--readable-chip);
+}
+
+:root[data-theme="abyssal"] .status-pill.complete,
+:root[data-theme="graphite"] .status-pill.complete {
+  color: #ccfbf1;
+  background: rgba(20, 184, 166, 0.22);
+}
+
+:root[data-theme="abyssal"] .status-pill.in_progress,
+:root[data-theme="graphite"] .status-pill.in_progress {
+  color: #dbeafe;
+  background: rgba(59, 130, 246, 0.24);
+}
+
+:root[data-theme="abyssal"] .status-pill.submitted,
+:root[data-theme="graphite"] .status-pill.submitted {
+  color: #ede9fe;
+  background: rgba(139, 92, 246, 0.26);
+}
+
+:root[data-theme="abyssal"] .status-pill.reviewed,
+:root[data-theme="graphite"] .status-pill.reviewed {
+  color: #d1fae5;
+  background: rgba(16, 185, 129, 0.24);
+}
+
+:root[data-theme="abyssal"] .status-pill.todo,
+:root[data-theme="graphite"] .status-pill.todo {
+  color: #fef3c7;
+  background: rgba(245, 158, 11, 0.2);
+}
+
+:root[data-theme="abyssal"] .status-pill.overdue,
+:root[data-theme="graphite"] .status-pill.overdue {
+  color: #fecdd3;
+  background: rgba(244, 63, 94, 0.2);
+}
+
+:root[data-theme="abyssal"] .progress-bar small,
+:root[data-theme="graphite"] .progress-bar small {
+  color: #f8fbff;
+  text-shadow: 0 1px 8px rgba(0, 0, 0, 0.42);
+}
+
+:root[data-theme="abyssal"] .settings-message,
+:root[data-theme="graphite"] .settings-message {
+  border-color: rgba(125, 211, 252, 0.24);
+  color: #bae6fd;
+  background: rgba(14, 165, 233, 0.16);
+}
+
+:root[data-theme="abyssal"] :is(.settings-message.warning, .login-error),
+:root[data-theme="graphite"] :is(.settings-message.warning, .login-error) {
+  border-color: rgba(251, 191, 36, 0.28);
+  color: #fde68a;
+  background: rgba(217, 119, 6, 0.18);
+}
+
+:root[data-theme="abyssal"] :is(.settings-message.error, .login-error.critical),
+:root[data-theme="graphite"] :is(.settings-message.error, .login-error.critical) {
+  border-color: rgba(251, 113, 133, 0.28);
+  color: #fecdd3;
+  background: rgba(244, 63, 94, 0.18);
+}
+
+:root[data-theme="abyssal"] :is(.settings-message.success, .login-success),
+:root[data-theme="graphite"] :is(.settings-message.success, .login-success) {
+  border-color: rgba(45, 212, 191, 0.26);
+  color: #ccfbf1;
+  background: rgba(20, 184, 166, 0.18);
+}
+
+.empty-state {
+  display: grid;
+  justify-items: center;
+  gap: 12px;
+  width: min(620px, 100%);
+  margin: 80px auto;
+  padding: 36px;
+  border: 1px solid var(--line);
+  border-radius: 22px;
+  background: var(--surface-strong);
+  text-align: center;
+  box-shadow: var(--shadow);
+}
+
+.empty-state-content {
+  display: grid;
+  justify-items: center;
+  gap: 12px;
+  width: 100%;
+}

@@ -1,0 +1,537 @@
+@media (max-width: 920px) {
+  .landing-nav {
+    align-items: flex-start;
+    flex-direction: column;
+    top: 12px;
+    width: calc(100% - 36px);
+    margin-top: 12px;
+    padding: 14px;
+    border-radius: 28px;
+  }
+
+  .landing-links {
+    width: 100%;
+    gap: 10px;
+    overflow-x: auto;
+    padding-bottom: 2px;
+  }
+
+  .landing-nav-link,
+  .landing-link-button {
+    flex: 0 0 auto;
+  }
+
+  .landing-route-frame {
+    width: calc(100% - 36px);
+    padding-top: 28px;
+  }
+
+  .landing-hero {
+    grid-template-columns: 1fr;
+    min-height: auto;
+    gap: 24px;
+  }
+
+  .board-flow,
+  .landing-home-paths,
+  .landing-screenshot-card,
+  .landing-workflow-strip,
+  .landing-feature-band,
+  .landing-feature-matrix,
+  .landing-callout-grid,
+  .landing-pwa-checklist,
+  .landing-mobile-band,
+  .landing-docs-layout,
+  .landing-legal-grid,
+  .landing-support-layout,
+  .landing-download-band,
+  .landing-feedback-panel,
+  .landing-feedback-form {
+    grid-template-columns: 1fr;
+  }
+
+  .landing-docs-index {
+    position: static;
+  }
+
+  .board-flow > svg {
+    display: none;
+  }
+
+  .landing-platform-list {
+    grid-template-columns: 1fr;
+  }
+
+  .login-page {
+    grid-template-columns: 1fr;
+    padding: 18px;
+  }
+
+  .auth-entry-panel {
+    padding: 28px;
+  }
+
+  .auth-entry-copy h1 {
+    font-size: 3.4rem;
+  }
+
+  .auth-entry-actions {
+    grid-template-columns: 1fr;
+  }
+
+  .login-panel,
+  .login-side {
+    grid-template-columns: 1fr;
+  }
+
+  .demo-choice-grid {
+    grid-template-columns: 1fr;
+  }
+
+  .login-header,
+  .login-help,
+  .password-reset-panel {
+    grid-column: auto;
+  }
+
+  .cloud-confirmation-modal {
+    padding: 18px;
+  }
+
+  .cloud-confirmation-url {
+    grid-template-columns: 1fr;
+  }
+
+  .app-shell {
+    grid-template-columns: 1fr;
+  }
+
+  .app-shell::before {
+    display: none;
+  }
+
+  .sidebar {
+    position: sticky;
+    z-index: 30;
+    height: auto;
+    overflow-y: visible;
+    display: grid;
+    grid-template-columns: minmax(176px, auto) minmax(0, 1fr) auto;
+    align-items: center;
+    gap: 12px;
+    padding: 14px 18px;
+  }
+
+  .nav-list {
+    display: flex;
+    min-width: 0;
+    gap: 8px;
+    overflow-x: auto;
+    padding-bottom: 2px;
+    scrollbar-width: thin;
+  }
+
+  .nav-section {
+    display: flex;
+    flex: 0 0 auto;
+    align-items: center;
+    gap: 8px;
+  }
+
+  .nav-section-label {
+    display: none;
+  }
+
+  .nav-item {
+    width: auto;
+    min-width: max-content;
+    min-height: 40px;
+    padding: 0 12px;
+  }
+
+  .sidebar-panel {
+    display: none;
+  }
+
+  .logout-button {
+    min-width: max-content;
+  }
+
+  .dashboard-hero {
+    min-height: auto;
+  }
+
+  .dashboard-hero .transform-visual {
+    align-self: stretch;
+    flex-basis: auto;
+    min-height: 168px;
+    grid-template-columns: minmax(110px, 1fr) 42px minmax(110px, 1fr);
+  }
+
+  .dashboard-hero .visual-window,
+  .dashboard-hero .visual-cards {
+    padding: 12px;
+  }
+
+  .dashboard-hero .visual-cards span {
+    padding: 10px;
+  }
+
+  .topbar,
+  .dashboard-hero,
+  .report-hero,
+  .review-banner,
+  .student-hero,
+  .analytics-header,
+  .student-session-header,
+  .today-card,
+  .walkthrough-hero {
+    align-items: flex-start;
+    flex-direction: column;
+  }
+
+  .transform-visual {
+    width: 100%;
+  }
+
+  .two-columns,
+  .form-grid {
+    grid-template-columns: 1fr;
+  }
+
+  .theme-option-grid {
+    grid-template-columns: 1fr;
+  }
+
+  .review-tabs {
+    grid-template-columns: repeat(2, minmax(0, 1fr));
+  }
+
+  .student-preview-columns,
+  .student-visible-editor.compact-editor,
+  .template-detail-grid,
+  .capture-mode-grid,
+  .saved-roster-row,
+  .session-prep-grid {
+    grid-template-columns: repeat(2, minmax(0, 1fr));
+  }
+
+  .tour-highlight {
+    display: none;
+  }
+
+  .tour-popover,
+  .tour-popover.anchored,
+  .tour-popover.top-left,
+  .tour-popover.top-right,
+  .tour-popover.center,
+  .tour-popover.bottom-right {
+    inset: auto 18px 18px 18px !important;
+    top: auto !important;
+    right: 18px !important;
+    bottom: 18px !important;
+    left: 18px !important;
+    width: auto;
+    max-height: calc(100vh - 36px);
+    max-height: calc(100svh - 36px);
+    overflow: auto;
+    transform: none;
+  }
+}
+
+@media (max-width: 640px) {
+  .landing-links {
+    flex-wrap: wrap;
+    overflow-x: visible;
+  }
+
+  .landing-nav-link,
+  .landing-link-button {
+    flex: 1 1 calc(33.333% - 8px);
+    justify-content: center;
+  }
+
+  .landing-brand {
+    font-size: 1rem;
+  }
+
+  .landing-link-button {
+    min-height: 44px;
+    padding-inline: 14px;
+  }
+
+  .landing-hero.landing-home-upgrade h1 {
+    font-size: 2.8rem;
+    line-height: 1.2;
+    padding-bottom: 0.04em;
+  }
+
+  .landing-page-header {
+    padding-top: 24px;
+  }
+
+  .landing-page-header h1 {
+    font-size: 2.25rem;
+    line-height: 1.18;
+  }
+
+  .assistant-action {
+    grid-template-columns: auto minmax(0, 1fr);
+  }
+
+  .assistant-action .text-button {
+    grid-column: 2;
+    justify-self: start;
+  }
+
+  .landing-hero p,
+  .landing-page-header p {
+    font-size: 1rem;
+  }
+
+  .landing-actions,
+  .landing-actions.compact,
+  .landing-platform-list {
+    width: 100%;
+  }
+
+  .landing-primary,
+  .landing-secondary,
+  .landing-platform-list button {
+    min-height: 48px;
+    width: 100%;
+  }
+
+  .landing-stat-row {
+    grid-template-columns: 1fr;
+  }
+
+  .landing-stat {
+    border-right: 0;
+    border-bottom: 1px solid rgba(124, 139, 154, 0.2);
+  }
+
+  .landing-stat:last-child {
+    border-bottom: 0;
+  }
+
+  .landing-screenshot-preview,
+  .landing-screenshot-card,
+  .landing-workflow-strip article,
+  .landing-product-board,
+  .board-window,
+  .landing-feature-band article,
+  .landing-feature-matrix article,
+  .landing-callout-grid article,
+  .landing-pwa-checklist article,
+  .landing-doc-section,
+  .landing-docs-index,
+  .landing-mobile-card {
+    padding: 20px;
+  }
+
+  .landing-mobile-card h2 {
+    font-size: 1.65rem;
+  }
+
+  .landing-workflow-list article,
+  .mobile-step {
+    grid-template-columns: 44px minmax(0, 1fr);
+  }
+
+  .landing-workflow-list strong,
+  .mobile-step strong {
+    width: 44px;
+    height: 44px;
+    min-height: 44px;
+    padding: 0;
+    border-radius: 8px;
+    text-align: center;
+    white-space: normal;
+  }
+
+  .login-panel {
+    padding: 20px;
+  }
+
+  .login-header {
+    gap: 10px;
+  }
+
+  .auth-mode-link span {
+    display: none;
+  }
+
+  .loader-card {
+    padding: 22px;
+  }
+
+  .demo-download-card {
+    align-items: stretch;
+    flex-direction: column;
+  }
+
+  .demo-download-card .ghost-button {
+    width: 100%;
+  }
+
+  .main-area {
+    padding: 18px;
+  }
+
+  .sidebar {
+    grid-template-columns: minmax(0, 1fr) auto;
+    align-items: center;
+    gap: 8px 10px;
+    padding: 10px 14px;
+  }
+
+  .logout-button {
+    grid-column: 2;
+    grid-row: 1;
+    width: 42px;
+    min-width: 42px;
+    height: 42px;
+    padding: 0;
+  }
+
+  .logout-button > span {
+    display: none;
+  }
+
+  .nav-list {
+    grid-column: 1 / -1;
+    grid-row: 2;
+    display: flex;
+    gap: 6px;
+    overflow-x: auto;
+  }
+
+  .nav-item {
+    min-height: 36px;
+    padding-inline: 10px;
+  }
+
+  .metric-grid,
+  .followup-grid,
+  .assistant-brief-facts,
+  .student-picker {
+    grid-template-columns: 1fr;
+  }
+
+  .transform-visual {
+    grid-template-columns: 1fr;
+    gap: 12px;
+  }
+
+  .dashboard-hero .transform-visual {
+    display: none;
+  }
+
+  .visual-arrow {
+    transform: rotate(90deg);
+  }
+
+  .inline-fields,
+  .analytics-bar-row,
+  .readiness-row,
+  .snapshot-row,
+  .review-tabs,
+  .student-preview-columns,
+  .student-visible-editor.compact-editor,
+  .template-detail-grid,
+  .capture-mode-grid,
+  .capture-controls,
+  .saved-roster-row,
+  .resource-edit-row,
+  .personal-task-row,
+  .template-link-card,
+  .usage-grid,
+  .session-prep-grid,
+  .publish-preview-page .review-actions {
+    grid-template-columns: 1fr;
+  }
+
+  .roster-row {
+    grid-template-columns: auto 1fr auto;
+    grid-template-areas:
+      "avatar name remove"
+      "email email email"
+      "attendance attendance attendance"
+      "aliases aliases aliases"
+      "access access access";
+  }
+
+  .roster-row.without-attendance {
+    grid-template-columns: auto 1fr auto;
+    grid-template-areas:
+      "avatar name remove"
+      "email email email"
+      "aliases aliases aliases"
+      "access access access";
+  }
+
+  .app-shell::before {
+    display: none;
+  }
+
+  .profile-menu {
+    left: 0;
+    right: auto;
+  }
+
+  .topbar-actions,
+  .hero-actions,
+  .review-actions,
+  .report-actions,
+  .today-actions {
+    width: 100%;
+  }
+
+  .student-feedback-toast {
+    right: 12px;
+    bottom: 12px;
+    width: calc(100vw - 24px);
+  }
+
+  .primary-button,
+  .ghost-button {
+    width: 100%;
+  }
+
+  .report-export {
+    width: 100%;
+  }
+
+  .report-export-menu {
+    position: static;
+    margin-top: 8px;
+  }
+
+  .structured-transcript-header {
+    grid-template-columns: 1fr;
+  }
+}
+
+@media (prefers-reduced-motion: reduce) {
+  .tour-highlight {
+    animation: none;
+  }
+
+  .processing-orbit,
+  .processing-orbit svg {
+    animation: none;
+  }
+
+  .landing-nav,
+  .landing-nav-link,
+  .landing-link-button,
+  .demo-choice-card,
+  .primary-button,
+  .ghost-button,
+  .settings-options-panel summary > svg,
+  .switch span::after,
+  .walkthrough-progress-bar i {
+    transition: none;
+  }
+}

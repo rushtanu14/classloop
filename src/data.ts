@@ -355,9 +355,9 @@ function parseSpeakerLine(line: string): SpeakerLine | null {
 }
 
 const captionHeadingWordPattern = /^(?:the|a|an|my|our|your|their|his|her|this|that|these|those|final)$/i;
-// Classroom heading nouns anywhere in the label ("Exit Ticket", "Warm Up", "Key Idea", "Do Now").
+// Classroom heading nouns anywhere in the label ("Exit Ticket", "Warm Up", "Key Idea", "Do Now", "Part B").
 const captionHeadingNounPattern =
-  /^(?:answer|example|note|question|step|hint|tip|summary|idea|ticket|up|now|reminder|point|objective|goal|fact|recap|target)s?$/i;
+  /^(?:answer|example|note|question|step|hint|tip|summary|idea|ticket|up|now|reminder|point|objective|goal|fact|recap|target|part|problem|exercise|section)s?$/i;
 // Lowercase name particles ("Maria de la Cruz", "Anh van Dijk") do not make a name read as a sentence-case heading.
 const nameParticlePattern = /^(?:de|del|della|der|di|da|das|do|dos|du|la|le|van|von|bin|binti|ibn|al|el|y|e)$/;
 

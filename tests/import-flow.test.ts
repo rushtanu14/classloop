@@ -2,6 +2,7 @@ import { readFileSync } from "node:fs";
 import {
   createGeneratedSession,
   createPersonalMeetingDraft,
+  extractTranscriptSpeakers,
   extractUrls,
   readTranscriptFileText,
   sampleNotes,
@@ -2131,6 +2132,17 @@ Page One`,
   assertEqual(dueFor("Ms. Rivera: Homework: keep working on today's practice set."), "2026-05-01", "'on today's' is not a due date");
   assertEqual(dueFor("Ms. Rivera: Homework: focus on Monday's notes."), "2026-05-01", "'on Monday's' is not a due date");
   assertEqual(dueFor("Ms. Rivera: Homework: the fractions worksheet is due today."), "2026-04-28", "'due today' is the session day");
+}
+
+{
+  // review-13: a "Part B:" heading inside a caption cue continues the speaker's turn.
+  const speakers = extractTranscriptSpeakers(`WEBVTT
+
+00:00:01.000 --> 00:00:06.000
+Maya Chen: so for the second one
+Part B: the slope is two`);
+  assertEqual(speakers.map((line) => line.speaker).join(" | "), "Maya Chen", "'Part B' must not become a speaker");
+  assert(/slope is two/.test(speakers[0]?.text ?? ""), `Maya's turn should keep the Part B line: ${speakers[0]?.text}`);
 }
 
 console.log("import flow tests passed");

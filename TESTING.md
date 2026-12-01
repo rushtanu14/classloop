@@ -78,7 +78,7 @@
 - **Import Error Recovery**: Bad transcript format and malformed resource URLs show visible, non-blocking warnings; teachers can still generate a reviewable draft and corrected URLs are preserved while malformed lines are ignored.
 - **Startup / Storage Recovery**: Browser tests verify shared-state outages, non-JSON API responses, corrupt encrypted browser state, and browser storage write failures all produce visible recovery copy while keeping the app usable where possible.
 - **Publish Preview**: Teacher can open the preview, toggle recap email recipients, edit the class-wide Google Classroom post composer, and publish student follow-ups.
-- **Google Classroom / Zoom Scaffold**: Teacher can import one scaffolded Classroom course roster/resources, import a transcript-ready Zoom cloud transcript file, and verify raw Zoom transcript text is removed from the saved session while structured outputs remain.
+- **Google Classroom Scaffold**: Teacher can import one scaffolded Classroom course roster/resources. There is no Zoom cloud transcript import; Zoom transcripts are pasted or uploaded.
 - **Per-Student Preview Diffs**: Publish preview explains why each student receives different follow-up content.
 - **Roster Manager**: Publishing prompts the teacher to save the roster; saved rosters appear in the Rosters tab and auto-load for matching session templates.
 - **CSV Roster Import/Export**: Saved rosters and class groups accept CSV files and expose CSV export controls.
@@ -89,7 +89,7 @@
 - **Multi-Session E2E**: Fresh teacher/student accounts run Math review, CS workshop, and Club meeting imports through review, publish, student dashboard, completion, and teacher report export.
 - **Workspace Isolation**: Browser tests verify another teacher cannot see the first teacher's sessions, saved roster, or class group, and each student account sees only sessions rostered to that student's email.
 - **Teacher Review Loop**: Teacher preview can mark submitted student check-ins as reviewed.
-- **Capture Modes**: New session flow exposes transcript and Zoom cloud transcript import in Free, omits the removed in-person class mode, shows the Pro lock for online meeting capture, and verifies paid online capture uses unknown speaker segments without biometric voice identification claims.
+- **Capture Modes**: New session flow exposes transcript paste/upload in Free, omits the removed in-person class mode, shows the Pro lock for online meeting capture, and verifies paid online capture uses unknown speaker segments without biometric voice identification claims, says live text comes from this device's microphone, keeps Stop and the transcript box visible, and stops when the browser's share ends.
 - **Analytics Hiding And Direct Route Blocking**: Student navigation does not expose teacher analytics, and direct hashes for analytics, classes, rosters, report, billing, privacy, new-session, and review routes return to the student dashboard.
 - **Publish Audit**: Preview/report pages show publish audit evidence for class-wide and per-student follow-ups.
 - **Report Exports**: Session report exposes JSON, CSV, and print actions.
@@ -204,7 +204,7 @@ When the user says "use the testing script," run the saved ClassLoop QA sequence
 - browser workflow result
 - anything not verifiable without the configured Gmail/SMTP sender
 - whether paid/API-key/external-platform features remain honest scaffolds or absent, with no fake live Classroom/Zoom/LMS/OpenAI posting/transcription and Gmail/SMTP email through the configured ClassLoop sender only
-- whether class manager, CSV roster import/export, Classroom roster/resource scaffold import, Zoom cloud transcript scaffold import, publish audit, recipient toggles, student submitted/reviewed states, note/file links, and report exports are reachable
+- whether class manager, CSV roster import/export, Classroom roster/resource scaffold import, publish audit, recipient toggles, student submitted/reviewed states, note/file links, and report exports are reachable
 - whether student feedback popups stay hidden until completion, capture high and low usefulness ratings as transcript-attached creator product feedback, request improvement notes for low ratings, disclose creator/transcript routing, avoid separate roster/email/grade payloads, and stay out of teacher analytics/action queues
 - whether every supported noisy Zoom/CSV import variation still parses, including malformed rows, duplicate emails/names, mixed aliases, and transcript-only roster estimation
 - whether Supabase auth transitions, token expiry handling, conflict resolution, network-loss queueing, and missing-credential desktop fallback pass

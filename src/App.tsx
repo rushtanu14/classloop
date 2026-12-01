@@ -50,8 +50,8 @@ import {
   Wand2,
   X,
 } from "lucide-react";
-import { memo, useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState } from "react";
-import type { CSSProperties, FormEvent, KeyboardEvent as ReactKeyboardEvent } from "react";
+import { memo, useCallback, useDeferredValue, useEffect, useLayoutEffect, useMemo, useRef, useState } from "react";
+import type { CSSProperties, Dispatch, FormEvent, KeyboardEvent as ReactKeyboardEvent, SetStateAction } from "react";
 import { createPortal } from "react-dom";
 import {
   createPersonalMeetingDraft,
@@ -60,12 +60,15 @@ import {
   isFollowUpOverdue,
   readTranscriptFileText,
   transcriptFileMaxBytes,
+  absentCatchUpNote,
+  absentCatchUpTask,
+  presentCatchUpNote,
   sampleNotes,
   sampleRoster,
   sampleTranscript,
 } from "./data";
 import { createStructuredTranscriptFromText, formatTranscriptTime } from "./transcript";
-import { partitionSessionsAndDraftByRetention, partitionSessionsByRetention } from "./retention";
+import { partitionSessionsAndDraftByRetention } from "./retention";
 import {
   IntegrationImportWizard,
   type PreparedIntegrationImport,
@@ -419,7 +422,7 @@ type SpeechRecognitionLike = {
   interimResults: boolean;
   lang: string;
   onresult: ((event: SpeechRecognitionEventLike) => void) | null;
-  onerror: (() => void) | null;
+  onerror: ((event?: { error?: string }) => void) | null;
   onend: (() => void) | null;
   start: () => void;
   stop: () => void;
@@ -502,12 +505,22 @@ type IntegrationConnectResponse = Pick<
   redirectUrl?: string;
 };
 
-const emptyIntegrationImportForm: IntegrationImportFormState = {
+// The import page's fields that survive leaving and returning to New session.
+type ImportFormState = IntegrationImportFormState & {
+  template: SessionType;
+  templateDetails: Record<string, string>;
+  loadedClassGroupId: string;
+};
+
+const emptyIntegrationImportForm: ImportFormState = {
   title: "",
   transcript: "",
   notes: "",
   roster: "",
   resources: "",
+  template: "General classroom",
+  templateDetails: {},
+  loadedClassGroupId: "",
 };
 
 type IntegrationLifecycleLabel =
@@ -1555,19 +1568,6 @@ const captureModeLabels: Record<SessionCaptureMode, string> = {
 };
 
 type ClassroomPostType = "announcement" | "assignment" | "material";
-
-type ZoomCloudMeetingOption = {
-  id: string;
-  title: string;
-  date: string;
-  files: Array<{
-    id: string;
-    label: string;
-    transcript: string;
-  }>;
-};
-
-const zoomCloudMeetingOptions: ZoomCloudMeetingOption[] = [];
 
 function appendCapturedText(current: string, text: string) {
   const clean = text.replace(/\s+/g, " ").trim();
@@ -2892,7 +2892,7 @@ function App() {
   const [drafts, setDrafts] = useState<Record<string, Session>>({});
   const [generationLog, setGenerationLog] = useState<Record<string, string[]>>({});
   const [integrationImportForm, setIntegrationImportForm] =
-    useState<IntegrationImportFormState>(emptyIntegrationImportForm);
+    useState<ImportFormState>(emptyIntegrationImportForm);
   const [pendingIntegrationImport, setPendingIntegrationImport] =
     useState<PreparedIntegrationImport | null>(null);
   const [integrationImportReceipts, setIntegrationImportReceipts] =
@@ -3394,16 +3394,17 @@ function App() {
     ownerEmail: string,
     failureTitle: string,
     patch: (remote: Partial<CloudWorkspaceState>) => Partial<CloudWorkspaceState> | null,
-  ) => {
+  ): Promise<CloudCopySyncResult> => {
     // Free accounts do not sync, so there is no cloud copy to keep in step.
-    if (!isPaidPlan(billingProfile)) return;
+    if (!isPaidPlan(billingProfile)) return "skipped";
     const cloudSession = await getCloudSession().catch(() => null);
-    if (normalizeEmail(cloudSession?.user.email ?? "") !== normalizeEmail(ownerEmail)) return;
+    if (normalizeEmail(cloudSession?.user.email ?? "") !== normalizeEmail(ownerEmail)) return "skipped";
     try {
       await patchOwnerCloudState(ownerEmail, (remote) => (remote ? patch(remote) : null));
+      return "synced";
     } catch (error) {
       // The stale-tab warning explains why nothing saves here, so it must stay visible.
-      if (staleTabRef.current) return;
+      if (staleTabRef.current) return "failed";
       setWorkspaceNotice({
         severity: "warning",
         kind: "cloud",
@@ -3413,6 +3414,7 @@ function App() {
             ? error.message
             : "ClassLoop could not update the cloud copy. Reconnect cloud sync, then download or upload from Plan options before using another device.",
       });
+      return "failed";
     }
   };
 
@@ -3833,7 +3835,7 @@ function App() {
     updateSession(published);
     setDraft(published);
     appendAudit("publish_session", `Published ${published.title}.`);
-    triggerCelebration("Published to students", "Student follow-ups are live in their dashboards.");
+    triggerCelebration("Published to students", "Student follow-ups are live in this workspace's student portal.");
     if (
       published.students.length > 0 &&
       !teacherRosterTemplates.some((template) => template.sessionType === published.type)
@@ -3855,12 +3857,21 @@ function App() {
               student.id === studentId &&
               studentMatchesEmail(student, ownerEmail),
           ));
-    const mark = (session: Session): Session => ({
-      ...setStudentSubmission(session, studentId, "submitted", note || "Marked complete from the student portal.", attachmentUrl),
-      actionItems: session.actionItems.map((item) =>
-        item.ownerId === studentId ? { ...item, status: "submitted" } : item,
-      ),
-    });
+    const mark = (session: Session): Session => {
+      const existing = session.submissions?.find((submission) => submission.studentId === studentId);
+      // A repeat check-in with nothing new must not reset submittedAt or undo the teacher's review.
+      const nothingNew =
+        (!note || note === existing?.note) && (!attachmentUrl || attachmentUrl === existing?.attachmentUrl);
+      if (nothingNew && (existing?.status === "submitted" || existing?.status === "reviewed")) return session;
+      // The default note only fills an empty submission; it never replaces what the student wrote.
+      const nextNote = note || (existing?.note ? "" : "Marked complete from the student portal.");
+      return {
+        ...setStudentSubmission(session, studentId, "submitted", nextNote, attachmentUrl),
+        actionItems: session.actionItems.map((item) =>
+          item.ownerId === studentId ? { ...item, status: "submitted" } : item,
+        ),
+      };
+    };
     setSessions((current) => current.map((session) => (canMark(session) ? mark(session) : session)));
     // The teacher's lingering draft copy must carry the check-in too, or republishing it reverts the student's work.
     setDrafts((current) =>
@@ -4828,6 +4839,9 @@ function App() {
           <PrivacyControlsPage
             auth={auth}
             sessions={teacherSessions}
+            draft={visibleDraft}
+            classGroups={teacherClassGroups}
+            rosterTemplates={teacherRosterTemplates}
             account={activeAccount}
             privacySettings={privacySettings}
             setPrivacySettings={setPrivacySettings}
@@ -4856,7 +4870,7 @@ function App() {
               };
               if (!result.expired.length) {
                 void syncOwnerStateToCloud(ownerEmail, "Retention applied on this device", withoutExpiredCloudSessions);
-                return 0;
+                return { deleted: 0, cloud: "skipped" as const };
               }
               const nextSessions = sessions.filter(
                 (session) =>
@@ -4874,8 +4888,8 @@ function App() {
               await enqueueLocalStateWrite(nextState);
               setSessions(nextSessions);
               setDrafts(nextDrafts);
-              void syncOwnerStateToCloud(ownerEmail, "Retention applied on this device", withoutExpiredCloudSessions);
-              return result.expired.length;
+              const cloud = await syncOwnerStateToCloud(ownerEmail, "Retention applied on this device", withoutExpiredCloudSessions);
+              return { deleted: result.expired.length, cloud };
             }}
             clearClassData={async () => {
               const ownerEmail = normalizeEmail(auth.email);
@@ -4906,7 +4920,7 @@ function App() {
               setClassGroups(nextClassGroups);
               setRosterTemplates(nextRosterTemplates);
               setAuditLog(nextAuditLog);
-              void syncOwnerStateToCloud(ownerEmail, "Class data deleted on this device", (remote) => ({
+              return syncOwnerStateToCloud(ownerEmail, "Class data deleted on this device", (remote) => ({
                 ...remote,
                 sessions: [],
                 draft: null,
@@ -6971,7 +6985,7 @@ function MeetingCaptureHelpModal({ onClose, onStart }: { onClose: () => void; on
           </li>
           <li>
             <strong>Paste the platform transcript after class</strong>
-            <span>Live capture is useful for notes, but the meeting transcript is still the most reliable source.</span>
+            <span>Live text comes from this device's microphone, so it misses student voices in the meeting. The platform transcript is the source for student speech.</span>
           </li>
         </ol>
         <div className="modal-actions">
@@ -10130,27 +10144,21 @@ function ImportSession({
   dailySessionsUsed: number;
   planName: string;
   classTemplateCopyUrl?: string;
-  initialFormState: IntegrationImportFormState;
-  onFormStateChange: (state: IntegrationImportFormState) => void;
+  initialFormState: ImportFormState;
+  onFormStateChange: (state: ImportFormState) => void;
   pendingIntegrationImport: PreparedIntegrationImport | null;
   onClearPendingIntegrationImport: () => void;
   integrationImportReceipts: IntegrationImportReceipt[];
   onIntegrationImportApplied: (receipt: IntegrationImportReceipt) => void;
 }) {
   const [title, setTitle] = useState(initialFormState.title);
-  const [template, setTemplate] = useState<SessionType>("General classroom");
+  const [template, setTemplate] = useState<SessionType>(initialFormState.template);
   const [transcript, setTranscript] = useState(initialFormState.transcript);
   const [notes, setNotes] = useState(initialFormState.notes);
   const [roster, setRoster] = useState(initialFormState.roster);
   const [resources, setResources] = useState(initialFormState.resources);
   const [fileName, setFileName] = useState("");
-  const [templateDetails, setTemplateDetails] = useState<Record<string, string>>({});
-  const [zoomSearch, setZoomSearch] = useState("");
-  const [selectedZoomMeetingId, setSelectedZoomMeetingId] = useState("");
-  const [selectedZoomTranscriptFileId, setSelectedZoomTranscriptFileId] = useState("");
-  const [zoomPickerOpen, setZoomPickerOpen] = useState(false);
-  const [zoomCloudImported, setZoomCloudImported] = useState(false);
-  const [zoomMessage, setZoomMessage] = useState("");
+  const [templateDetails, setTemplateDetails] = useState<Record<string, string>>(initialFormState.templateDetails);
   const [integrationStatus, setIntegrationStatus] = useState<IntegrationStatus | null>(null);
   const [integrationConnectionsById, setIntegrationConnectionsById] = useState<
     Record<string, IntegrationConnection>
@@ -10205,18 +10213,6 @@ function ImportSession({
   const tasksConnectorReady = connectorHasReadConnection(tasksToolkit);
   const formsConnectorReady = connectorHasReadConnection(formsToolkit);
   const workspaceImportReady = driveConnectorReady || docsConnectorReady || sheetsConnectorReady;
-  const connectedZoomMeetings = useMemo(() => (zoomConnectorReady ? zoomCloudMeetingOptions : []), [zoomConnectorReady]);
-  const filteredZoomMeetings = useMemo(() => {
-    const query = zoomSearch.trim().toLowerCase();
-    if (!query) return connectedZoomMeetings;
-    return connectedZoomMeetings.filter((meeting) =>
-      [meeting.title, meeting.date].some((value) => value.toLowerCase().includes(query)),
-    );
-  }, [connectedZoomMeetings, zoomSearch]);
-  const selectedZoomMeeting =
-    connectedZoomMeetings.find((meeting) => meeting.id === selectedZoomMeetingId) ?? filteredZoomMeetings[0];
-  const selectedZoomTranscriptFile =
-    selectedZoomMeeting?.files.find((file) => file.id === selectedZoomTranscriptFileId) ?? selectedZoomMeeting?.files[0];
   const matchingRosterTemplates = useMemo(
     () => rosterTemplates.filter((templateItem) => templateItem.sessionType === template),
     [rosterTemplates, template],
@@ -10226,17 +10222,26 @@ function ImportSession({
     () => classGroups.filter((group) => group.defaultSessionType === template || !template),
     [classGroups, template],
   );
-  const [loadedClassGroupId, setLoadedClassGroupId] = useState("");
+  const [loadedClassGroupId, setLoadedClassGroupId] = useState(initialFormState.loadedClassGroupId);
+  const loadedTemplateRoster = rosterTemplates.find((templateItem) => templateItem.id === loadedRosterTemplateId);
+  const loadedRosterStudents =
+    classGroups.find((group) => group.id === loadedClassGroupId)?.students ?? loadedTemplateRoster?.students;
+  // The name/email text drops revoked access, guardians and email-less students, so draft from the saved
+  // students themselves while the teacher has not edited the preloaded text.
+  const rosterStudentsForDraft =
+    loadedRosterStudents && roster === formatRosterFromStudents(loadedRosterStudents) ? loadedRosterStudents : undefined;
 
   useEffect(() => {
-    onFormStateChange({ title, transcript, notes, roster, resources });
-  }, [notes, onFormStateChange, resources, roster, title, transcript]);
+    onFormStateChange({ title, transcript, notes, roster, resources, template, templateDetails, loadedClassGroupId });
+  }, [loadedClassGroupId, notes, onFormStateChange, resources, roster, template, templateDetails, title, transcript]);
+  // Speaker parsing walks every transcript line, so keep typing responsive on long pastes.
+  const deferredTranscript = useDeferredValue(transcript);
   const transcriptSpeakerCount = useMemo(
-    () => (transcript.trim() ? extractTranscriptSpeakers(transcript).length : 0),
-    [transcript],
+    () => (deferredTranscript.trim() ? extractTranscriptSpeakers(deferredTranscript).length : 0),
+    [deferredTranscript],
   );
   const transcriptFormatWarning =
-    transcript.trim().length > 80 && transcriptSpeakerCount === 0
+    deferredTranscript.trim().length > 80 && transcriptSpeakerCount === 0
       ? "No speaker labels were detected. ClassLoop can still draft from the roster, notes, and transcript text, but review matching before publishing."
       : "";
   const hasSessionContext = Boolean(transcript.trim() || notes.trim() || Object.values(templateDetails).some((value) => value.trim()));
@@ -10305,13 +10310,6 @@ function ImportSession({
     };
   }, [ownerEmail]);
 
-  useEffect(() => {
-    if (!selectedZoomMeeting) {
-      setSelectedZoomTranscriptFileId("");
-      return;
-    }
-    setSelectedZoomTranscriptFileId(selectedZoomMeeting.files[0]?.id ?? "");
-  }, [selectedZoomMeeting?.id]);
 
   useEffect(() => {
     const matchingTemplate = rosterTemplates.find((templateItem) => templateItem.sessionType === template);
@@ -10319,8 +10317,10 @@ function ImportSession({
       setLoadedRosterTemplateId("");
       return;
     }
-    if (!roster.trim()) {
-      setRoster(formatRosterFromStudents(matchingTemplate.students));
+    const templateRoster = formatRosterFromStudents(matchingTemplate.students);
+    // Also re-link on return to the page, so a preloaded roster still drafts from the saved students.
+    if (!roster.trim() || roster === templateRoster) {
+      setRoster(templateRoster);
       setLoadedRosterTemplateId(matchingTemplate.id);
     }
   }, [rosterTemplates, template]);
@@ -10330,8 +10330,9 @@ function ImportSession({
       mediaRecorderRef.current.stop();
     }
     mediaRecorderRef.current = null;
-    speechRecognitionRef.current?.stop();
+    const recognition = speechRecognitionRef.current;
     speechRecognitionRef.current = null;
+    recognition?.stop();
     mediaStreamRef.current?.getTracks().forEach((track) => track.stop());
     mediaStreamRef.current = null;
     if (captureTimerRef.current) window.clearInterval(captureTimerRef.current);
@@ -10347,8 +10348,11 @@ function ImportSession({
       `${captureModeLabels[captureMode]} stopped${transcriptionAvailable ? "." : ". Add notes if the browser did not create a live transcript."}`,
     );
   };
+  // Track "ended" handlers outlive the render that started capture, so they call the latest stopCapture.
+  const stopCaptureRef = useRef(stopCapture);
+  stopCaptureRef.current = stopCapture;
 
-  const startSpeechRecognition = (mode: SessionCaptureMode) => {
+  const startSpeechRecognition = () => {
     const SpeechRecognitionCtor = getSpeechRecognitionConstructor();
     if (!SpeechRecognitionCtor) {
       setTranscriptionAvailable(false);
@@ -10370,18 +10374,38 @@ function ImportSession({
       }
       if (finalText) {
         liveSegmentCountRef.current += 1;
-        const speakerLabel =
-          mode === "transcript"
-            ? captureModeLabels[mode]
-            : liveCaptureSpeakerLabel(liveSegmentCountRef.current);
+        rapidEnds = 0;
+        const speakerLabel = liveCaptureSpeakerLabel(liveSegmentCountRef.current);
         setTranscript((current) => appendCapturedText(current, `${speakerLabel}: ${finalText}`));
       }
     };
-    recognition.onerror = () => {
+    const pauseTranscription = () => {
+      if (speechRecognitionRef.current === recognition) speechRecognitionRef.current = null;
       setTranscriptionAvailable(false);
       setCaptureMessage("Capture is active, but transcription paused. Add short notes or paste the meeting transcript before generating.");
     };
-    recognition.onend = null;
+    let startedAt = Date.now();
+    let rapidEnds = 0;
+    recognition.onerror = (event) => {
+      // no-speech, network and aborted only end this listening session; onend restarts it.
+      if (["not-allowed", "service-not-allowed", "audio-capture"].includes(event?.error ?? "")) pauseTranscription();
+    };
+    recognition.onend = () => {
+      // Chrome ends continuous recognition after silence or a network blip; keep listening until Stop.
+      // stopCapture and unmount clear the ref before stop(), so this never restarts a finished capture.
+      if (speechRecognitionRef.current !== recognition) return;
+      rapidEnds = Date.now() - startedAt < 1000 ? rapidEnds + 1 : 0;
+      if (rapidEnds >= 3) {
+        pauseTranscription();
+        return;
+      }
+      try {
+        startedAt = Date.now();
+        recognition.start();
+      } catch {
+        pauseTranscription();
+      }
+    };
     recognition.start();
     speechRecognitionRef.current = recognition;
     setTranscriptionAvailable(true);
@@ -10416,31 +10440,42 @@ function ImportSession({
       const stream = await navigator.mediaDevices.getDisplayMedia({ video: true, audio: true });
       const startedMessage =
         stream.getAudioTracks().length > 0
-          ? "Online meeting capture is running. Share a tab or window with audio when your browser asks, and keep ClassLoop open."
-          : "Online meeting capture is running, but no meeting audio track was shared. Use platform captions/transcript if live text does not appear.";
+          ? "Online meeting capture is running and recording the shared audio for local playback. Live text comes from this device's microphone, so paste the platform transcript after class for student speech."
+          : "Online meeting capture is running, but no meeting audio track was shared. Live text comes from this device's microphone only; paste the platform transcript after class for student speech.";
 
       // Track the acquired source before constructing dependent resources so
       // every later failure path can release camera/microphone/screen tracks.
       mediaStreamRef.current = stream;
+      // The browser's own "Stop sharing" ends the tracks; finish the capture instead of showing Recording forever.
+      // onended rather than addEventListener so simple track mocks keep working.
+      stream.getTracks().forEach((track) => {
+        track.onended = () => {
+          if (mediaStreamRef.current === stream) stopCaptureRef.current();
+        };
+      });
       if (recordedAudioUrl) {
         setRecordedAudioUrl("");
         setRecordedAudioLabel("");
       }
       recordedChunksRef.current = [];
-      if (typeof MediaRecorder !== "undefined") {
-        const audioTracks = stream.getAudioTracks();
-        const recorderStream = audioTracks.length ? new MediaStream(audioTracks) : stream;
+      const audioTracks = stream.getAudioTracks();
+      // Without shared audio there is nothing to record; an audio recorder on the screen video would fail or buffer video.
+      if (typeof MediaRecorder !== "undefined" && audioTracks.length > 0) {
+        const recorderStream = new MediaStream(audioTracks);
         const mimeType = MediaRecorder.isTypeSupported("audio/webm") ? "audio/webm" : "";
         const recorder = new MediaRecorder(recorderStream, mimeType ? { mimeType } : undefined);
         recorder.ondataavailable = (event) => {
           if (event.data.size > 0) recordedChunksRef.current.push(event.data);
         };
+        const recorderStartedAt = Date.now();
         recorder.onstop = () => {
           if (!recordedChunksRef.current.length) return;
           const blob = new Blob(recordedChunksRef.current, { type: recorder.mimeType || "audio/webm" });
           const nextUrl = URL.createObjectURL(blob);
           setRecordedAudioUrl(nextUrl);
-          setRecordedAudioLabel(`${captureModeLabels[mode]} · ${Math.max(1, recordedSeconds || 1)}s`);
+          setRecordedAudioLabel(
+            `${captureModeLabels[mode]} · ${Math.max(1, Math.round((Date.now() - recorderStartedAt) / 1000))}s`,
+          );
         };
         mediaRecorderRef.current = recorder;
         recorder.start();
@@ -10457,7 +10492,7 @@ function ImportSession({
         }
       }, 1000);
 
-      startSpeechRecognition(mode);
+      startSpeechRecognition();
     } catch (error) {
       if (mediaRecorderRef.current && mediaRecorderRef.current.state !== "inactive") {
         try {
@@ -10467,8 +10502,9 @@ function ImportSession({
         }
       }
       mediaRecorderRef.current = null;
-      speechRecognitionRef.current?.stop();
+      const recognition = speechRecognitionRef.current;
       speechRecognitionRef.current = null;
+      recognition?.stop();
       mediaStreamRef.current?.getTracks().forEach((track) => track.stop());
       mediaStreamRef.current = null;
       if (captureTimerRef.current !== null) window.clearInterval(captureTimerRef.current);
@@ -10485,11 +10521,21 @@ function ImportSession({
 
   useEffect(() => {
     return () => {
-      if (mediaRecorderRef.current && mediaRecorderRef.current.state !== "inactive") {
-        mediaRecorderRef.current.stop();
+      // Detach the handlers first: after unmount onstop would create an object URL nobody revokes.
+      const recorder = mediaRecorderRef.current;
+      mediaRecorderRef.current = null;
+      if (recorder) {
+        recorder.onstop = null;
+        recorder.ondataavailable = null;
+        if (recorder.state !== "inactive") recorder.stop();
       }
-      speechRecognitionRef.current?.stop();
-      mediaStreamRef.current?.getTracks().forEach((track) => track.stop());
+      recordedChunksRef.current = [];
+      const recognition = speechRecognitionRef.current;
+      speechRecognitionRef.current = null;
+      recognition?.stop();
+      const stream = mediaStreamRef.current;
+      mediaStreamRef.current = null;
+      stream?.getTracks().forEach((track) => track.stop());
       if (captureTimerRef.current) window.clearInterval(captureTimerRef.current);
     };
   }, []);
@@ -10500,11 +10546,10 @@ function ImportSession({
   }, [recordedAudioUrl]);
 
   const loadSample = () => {
+    if (captureStatus === "recording") stopCapture();
     setTitle("Geometry Review: Similar Triangles + Algebra");
     setTemplate("Math review");
     setCaptureMode("transcript");
-    setZoomCloudImported(false);
-    setZoomMessage("");
     setIntegrationActionMessage("");
     setTranscript(sampleTranscript);
     setStructuredTranscript(
@@ -10543,7 +10588,6 @@ function ImportSession({
     setResources(nextForm.resources);
     if (nextForm.transcript !== transcript) {
       setStructuredTranscript(undefined);
-      setZoomCloudImported(false);
       setFileName("");
     }
     const selectedFields = Object.entries(pendingIntegrationImport.decisions)
@@ -10579,70 +10623,41 @@ function ImportSession({
     openConnectorSettings(connectorLabel);
   };
 
-  const importZoomCloudTranscript = () => {
-    if (!zoomConnectorReady) {
-      setZoomMessage("Connect Zoom before importing cloud transcripts.");
-      return;
-    }
-    if (!selectedZoomMeeting || !selectedZoomTranscriptFile) {
-      setZoomMessage("No Zoom transcript file is available from the connected account yet.");
-      return;
-    }
-    setCaptureMode("transcript");
-    setZoomCloudImported(true);
-    setTranscript(selectedZoomTranscriptFile.transcript);
-    setStructuredTranscript(
-      createStructuredTranscriptFromText(selectedZoomTranscriptFile.transcript, {
-        title: `${selectedZoomMeeting.title} transcript`,
-        source: "zoom_cloud_transcript",
-      }),
-    );
-    setFileName(`Zoom cloud: ${selectedZoomTranscriptFile.label}`);
-    if (!title.trim()) setTitle(selectedZoomMeeting.title);
-    setIntegrationActionMessage("");
-    setZoomMessage(`Imported ${selectedZoomTranscriptFile.label} from ${selectedZoomMeeting.title}.`);
-  };
-
   const handleTranscriptFile = async (file?: File) => {
     if (!file) return;
-    setFileName(file.name);
+    if (captureStatus === "recording") stopCapture();
     setCaptureMode("transcript");
-    setZoomCloudImported(false);
-    setZoomMessage("");
     setIntegrationActionMessage("");
-    if (isTextTranscriptFile(file)) {
-      try {
-        const text = await readTranscriptFileText(file);
-        if (!text.trim()) {
-          setCaptureMessage("");
-          setWhisperStatus(`${file.name} is empty. Choose another transcript or paste transcript text.`);
-          setTranscript("");
-          setStructuredTranscript(undefined);
-          return;
-        }
-        setStructuredTranscript(
-          createStructuredTranscriptFromText(text, {
-            title: `${title || file.name} transcript`,
-            source: "file",
-          }),
-        );
-        setCaptureMessage(`Loaded ${file.name}.`);
-        setWhisperStatus("");
-        setTranscript(text);
-      } catch (readError) {
-        setCaptureMessage("");
-        setWhisperStatus(
-          file.size > transcriptFileMaxBytes && readError instanceof Error
-            ? readError.message
-            : `ClassLoop could not read ${file.name}. Choose a .txt, .vtt, or .srt file, or paste the transcript.`,
-        );
-        setTranscript("");
-        setStructuredTranscript(undefined);
-      }
+    if (!isTextTranscriptFile(file)) {
+      setWhisperStatus("Upload a .txt, .vtt, or .srt transcript. ClassLoop does not send recordings to a paid transcription service.");
       return;
     }
-
-    setWhisperStatus("Upload a .txt, .vtt, or .srt transcript. ClassLoop does not send recordings to a paid transcription service.");
+    // A rejected, empty or unreadable file leaves the transcript already pasted or captured in place.
+    try {
+      const text = await readTranscriptFileText(file);
+      if (!text.trim()) {
+        setCaptureMessage("");
+        setWhisperStatus(`${file.name} is empty. Choose another transcript or paste transcript text.`);
+        return;
+      }
+      setFileName(file.name);
+      setStructuredTranscript(
+        createStructuredTranscriptFromText(text, {
+          title: `${title || file.name} transcript`,
+          source: "file",
+        }),
+      );
+      setCaptureMessage(`Loaded ${file.name}.`);
+      setWhisperStatus("");
+      setTranscript(text);
+    } catch (error) {
+      setCaptureMessage("");
+      setWhisperStatus(
+        file.size > transcriptFileMaxBytes && error instanceof Error
+          ? error.message
+          : `ClassLoop could not read ${file.name}. Choose a .txt, .vtt, or .srt file, or paste the transcript.`,
+      );
+    }
   };
 
   const generateDraft = () => {
@@ -10666,6 +10681,10 @@ function ImportSession({
     }
     if (!confirmReplaceDraft()) return;
     setPlanMessage("");
+    // Generating mid-capture unmounts this page, so measure the running capture here.
+    const captureSeconds = captureStartedAtRef.current
+      ? Math.max(1, Math.round((Date.now() - captureStartedAtRef.current) / 1000))
+      : recordedSeconds;
     const detailNotes = activeTemplateFields
       .map((field) => {
         const value = templateDetails[field.id]?.trim();
@@ -10678,24 +10697,20 @@ function ImportSession({
         ? ""
         : [
             `Capture method: ${captureModeLabels[captureMode]}.`,
-            recordedSeconds ? `Captured duration: ${recordedSeconds} seconds.` : "",
+            captureSeconds ? `Captured duration: ${captureSeconds} seconds.` : "",
             recordingConsent ? "Audio capture consent was confirmed before capture." : "",
             captureMode === "online_meeting"
-              ? "Online meeting capture used browser tab/window audio when available. Platform transcripts remain the most reliable source when live text is incomplete."
+              ? "Online meeting capture recorded shared tab/window audio for local playback only. Live text came from this device's microphone, so student speech needs the platform transcript."
               : "",
             transcriptionAvailable ? "Live transcript was added when available." : "No live transcript was available; teacher notes should guide the draft.",
           ]
             .filter(Boolean)
             .join("\n");
     const transcriptSource =
-      structuredTranscript?.source === "whisper_transcription" || structuredTranscript?.source === "screen_recording"
-        ? structuredTranscript.source
-        : captureMode !== "transcript"
+      captureMode !== "transcript"
         ? transcript.trim()
           ? "live_transcription"
           : "audio_recording"
-        : zoomCloudImported
-          ? "zoom_cloud_transcript"
         : fileName
           ? "file"
           : "paste";
@@ -10706,39 +10721,31 @@ function ImportSession({
         transcript,
         notes: [notes, detailNotes, captureNotes].filter(Boolean).join("\n\n"),
         roster,
+        rosterStudents: rosterStudentsForDraft,
         resources,
         captureMode,
         captureSourceLabel: captureModeLabels[captureMode],
-        captureDurationSeconds: recordedSeconds || undefined,
+        captureDurationSeconds: captureSeconds || undefined,
         transcriptSource,
         structuredTranscript:
           structuredTranscript ??
           createStructuredTranscriptFromText(transcript, {
             title: `${title || "Class session"} transcript`,
             source: transcriptSource,
-            durationSeconds: recordedSeconds || undefined,
+            durationSeconds: captureSeconds || undefined,
           }),
       }),
       integrationImports: [...integrationImportReceipts],
     };
-    const privacyAdjustedSession =
-      zoomCloudImported && session.capture?.transcriptSource === "zoom_cloud_transcript"
-        ? {
-            ...session,
-            transcript: "",
-            structuredTranscript: undefined,
-            notes: appendCapturedText(session.notes, "Raw Zoom cloud transcript auto-deleted after draft generation."),
-          }
-        : session;
     const selectedGroup = classGroups.find((group) => group.id === loadedClassGroupId);
     setDraft({
-      ...privacyAdjustedSession,
+      ...session,
       ownerEmail,
       classGroupId: selectedGroup?.id,
       classGroupName: selectedGroup?.name,
     });
-    onDraftCreated(privacyAdjustedSession);
-    navigate("processing", { session: privacyAdjustedSession.id });
+    onDraftCreated(session);
+    navigate("processing", { session: session.id });
   };
 
   const updateTemplateDetail = (id: string, value: string) => {
@@ -10768,7 +10775,10 @@ function ImportSession({
     setTemplate(option);
     setTemplateDetails({});
     const savedRoster = rosterTemplates.find((templateItem) => templateItem.sessionType === option);
-    if (savedRoster) {
+    // Only replace an empty roster or one still equal to the saved roster preloaded earlier, never pasted text.
+    const rosterIsReplaceable =
+      !roster.trim() || Boolean(loadedTemplateRoster && roster === formatRosterFromStudents(loadedTemplateRoster.students));
+    if (savedRoster && rosterIsReplaceable) {
       setRoster(formatRosterFromStudents(savedRoster.students));
       setLoadedRosterTemplateId(savedRoster.id);
       setLoadedClassGroupId("");
@@ -11038,7 +11048,10 @@ function ImportSession({
                 <button
                   type="button"
                   className={captureMode === "transcript" ? "capture-mode-card active" : "capture-mode-card"}
-                  onClick={() => setCaptureMode("transcript")}
+                  onClick={() => {
+                    if (captureStatus === "recording") stopCapture();
+                    setCaptureMode("transcript");
+                  }}
                 >
                   <UploadCloud size={18} />
                   <strong>Transcript</strong>
@@ -11073,7 +11086,7 @@ function ImportSession({
                   {!canUseLiveCapture && <small className="pro-lock-note">Pro only</small>}
                 </button>
               </div>
-              {captureMode !== "transcript" && (
+              {(captureMode !== "transcript" || captureStatus === "recording") && (
                 <div className="capture-controls">
                   <div>
                     <strong>
@@ -11126,7 +11139,7 @@ function ImportSession({
                     <small>{recordedAudioLabel || `${captureModeLabels[captureMode]} captured`}</small>
                   </div>
                   <audio controls src={recordedAudioUrl} />
-                  <small>Playback stays local. Live browser speech segments remain reviewable above.</small>
+                  <small>Playback stays local. Live browser speech segments stay reviewable in the transcript box below.</small>
                 </div>
               )}
               {captureMode !== "transcript" && (
@@ -11153,24 +11166,33 @@ function ImportSession({
                   <input
                     type="file"
                     accept=".txt,.vtt,.srt,text/plain,text/vtt"
-                    onChange={(event) => handleTranscriptFile(event.target.files?.[0])}
-                  />
-                </label>
-                <label className="field paste-field large-paste wide">
-                  <span>Paste transcript text</span>
-                  <textarea
-                    value={transcript}
                     onChange={(event) => {
-                      setTranscript(event.target.value);
-                      setStructuredTranscript(undefined);
-                      setZoomCloudImported(false);
-                      setFileName("");
-                      setZoomMessage("");
-                      setIntegrationActionMessage("");
+                      const input = event.currentTarget;
+                      // Clear the picker afterwards so the same file can be chosen again.
+                      void handleTranscriptFile(input.files?.[0]).finally(() => {
+                        input.value = "";
+                      });
                     }}
-                    placeholder="Paste the raw transcript here..."
                   />
                 </label>
+              </>
+            )}
+            {/* Shown in both modes: live capture text lands here and online mode can paste the platform transcript. */}
+            <label className="field paste-field large-paste wide">
+              <span>Paste transcript text</span>
+              <textarea
+                value={transcript}
+                onChange={(event) => {
+                  setTranscript(event.target.value);
+                  setStructuredTranscript(undefined);
+                  setFileName("");
+                  setIntegrationActionMessage("");
+                }}
+                placeholder="Paste the raw transcript here..."
+              />
+            </label>
+            {captureMode === "transcript" && (
+              <>
                 {internalIntegrationUiEnabled && (
                   <div className="capture-panel wide import-integration-panel" role="group" aria-label="Connect imports and follow-up integrations">
                   <div>
@@ -11195,52 +11217,6 @@ function ImportSession({
                       );
                     })}
                   </div>
-                  {zoomPickerOpen && zoomConnectorReady && (
-                    <div className="zoom-transcript-picker" role="group" aria-label="Zoom transcript picker">
-                      {connectedZoomMeetings.length > 0 ? (
-                        <>
-                          <div className="saved-roster-row">
-                            <label className="field compact">
-                              <span>Search date or title</span>
-                              <input value={zoomSearch} onChange={(event) => setZoomSearch(event.target.value)} placeholder="Search connected Zoom transcripts" />
-                            </label>
-                            <label className="field compact">
-                              <span>Transcript-ready meeting</span>
-                              <select value={selectedZoomMeeting?.id ?? ""} onChange={(event) => setSelectedZoomMeetingId(event.target.value)}>
-                                {filteredZoomMeetings.map((meeting) => (
-                                  <option key={meeting.id} value={meeting.id}>
-                                    {meeting.title} · {formatDate(meeting.date)}
-                                  </option>
-                                ))}
-                              </select>
-                            </label>
-                            <label className="field compact">
-                              <span>Transcript file</span>
-                              <select
-                                value={selectedZoomTranscriptFile?.id ?? ""}
-                                onChange={(event) => setSelectedZoomTranscriptFileId(event.target.value)}
-                              >
-                                {(selectedZoomMeeting?.files ?? []).map((file) => (
-                                  <option key={file.id} value={file.id}>
-                                    {file.label}
-                                  </option>
-                                ))}
-                              </select>
-                            </label>
-                          </div>
-                          <button className="ghost-button" type="button" onClick={importZoomCloudTranscript}>
-                            <Download size={17} />
-                            Import selected Zoom transcript
-                          </button>
-                        </>
-                      ) : (
-                        <p className="settings-message" role="status">
-                          Zoom is configured, but no transcript files are loaded from a connected account yet.
-                        </p>
-                      )}
-                    </div>
-                  )}
-                  {zoomMessage && <p className="settings-message success">{zoomMessage}</p>}
                   {integrationStatusMessage && <p className="settings-message">{integrationStatusMessage}</p>}
                   {transcript.trim() && (
                     <div className="post-transcript-actions" role="group" aria-label="Post-transcript integrations">
@@ -11400,7 +11376,11 @@ function Processing({ draft }: { draft: Session | null }) {
 
   useEffect(() => {
     if (step < steps.length - 1) return undefined;
-    const finish = window.setTimeout(() => navigate("review"), 650);
+    // Replace, not push, so browser Back from Review skips this transient page.
+    const finish = window.setTimeout(
+      () => window.location.replace(`${window.location.pathname}${window.location.search}#/review`),
+      650,
+    );
     return () => window.clearTimeout(finish);
   }, [step, steps.length]);
 
@@ -11433,7 +11413,7 @@ function ReviewDraft({
   studentAccountEmails,
 }: {
   draft: Session | null;
-  setDraft: (session: Session | null) => void;
+  setDraft: Dispatch<SetStateAction<Session | null>>;
   ownerEmail: string;
   studentAccountEmails: string[];
 }) {
@@ -11452,7 +11432,10 @@ function ReviewDraft({
     );
   }
 
-  const update = (changes: Partial<Session>) => setDraft({ ...draft, ...changes });
+  // Functional and id-guarded: a late async caller (resource upload) must neither drop edits made meanwhile
+  // nor bring back a draft that was published or replaced.
+  const update = (changes: Partial<Session>) =>
+    setDraft((current) => (current && current.id === draft.id ? { ...current, ...changes } : current));
 
   const updateAction = (id: string, changes: Partial<ActionItem>) => {
     update({ actionItems: draft.actionItems.map((item) => (item.id === id ? { ...item, ...changes } : item)) });
@@ -11479,16 +11462,16 @@ function ReviewDraft({
   };
 
   const addUploadedResource = (resource: Omit<Resource, "id">) => {
-    if (draft.resources.some((existing) => existing.url === resource.url)) return;
-    update({
-      resources: [
-        ...draft.resources,
-        {
-          ...resource,
-          id: `res-upload-${Date.now().toString(36)}`,
-        },
-      ],
-    });
+    // Runs after the upload and scan finish, so append to the draft as it is now, not as it was at file pick.
+    const draftId = draft.id;
+    setDraft((current) =>
+      !current || current.id !== draftId || current.resources.some((existing) => existing.url === resource.url)
+        ? current
+        : {
+            ...current,
+            resources: [...current.resources, { ...resource, id: `res-upload-${Date.now().toString(36)}` }],
+          },
+    );
   };
 
   const updateFollowUp = (studentId: string, changes: Partial<StudentFollowUp>) => {
@@ -11508,7 +11491,29 @@ function ReviewDraft({
   const updateRoster = (students: Student[]) => setDraft(syncSessionRoster(draft, students));
 
   const updateAttendance = (studentId: string, status: AttendanceStatus) => {
-    update({ attendance: { ...draft.attendance, [studentId]: status } });
+    const changes: Partial<Session> = { attendance: { ...draft.attendance, [studentId]: status } };
+    const nowAbsent = status === "absent";
+    if (nowAbsent !== (draft.attendance[studentId] === "absent")) {
+      // Swap the generated catch-up note and recap task only while the teacher has not rewritten the note.
+      const generatedNote = nowAbsent ? presentCatchUpNote : absentCatchUpNote;
+      changes.followUps = draft.followUps.map((followUp) =>
+        followUp.studentId !== studentId || followUp.catchUp !== generatedNote
+          ? followUp
+          : {
+              ...followUp,
+              catchUp: nowAbsent ? absentCatchUpNote : presentCatchUpNote,
+              tasks: nowAbsent
+                ? uniqueText([absentCatchUpTask, ...followUp.tasks])
+                : followUp.tasks.filter((task) => task !== absentCatchUpTask),
+            },
+      );
+      if (!nowAbsent) {
+        changes.participationEvents = draft.participationEvents.filter(
+          (event) => !(event.type === "absent" && event.id.startsWith(`p-${studentId}-absent-`)),
+        );
+      }
+    }
+    update(changes);
   };
 
   const reviewImportWarning = (warningId: string) => {
@@ -11879,8 +11884,21 @@ function RosterManager({
   const updateStudent = (studentId: string, changes: Partial<Student>) => {
     onStudentsChange(students.map((student) => (student.id === studentId ? { ...student, ...changes } : student)));
   };
-  const addStudent = () => onStudentsChange([...students, makeRosterStudent("", "", students.length)]);
-  const removeStudent = (studentId: string) => onStudentsChange(students.filter((student) => student.id !== studentId));
+  const addStudent = () => {
+    setRosterSearch("");
+    onStudentsChange([...students, makeRosterStudent("", "", students.length)]);
+  };
+  const removeStudent = (student: Student) => {
+    // Only the Review roster (showAttendance) carries per-student follow-ups and participation that removal discards.
+    if (
+      showAttendance &&
+      (student.name.trim() || student.email.trim()) &&
+      !window.confirm(`Remove ${student.name || student.email} from this session? Their follow-up and participation are removed too.`)
+    ) {
+      return;
+    }
+    onStudentsChange(students.filter((item) => item.id !== student.id));
+  };
   const toggleAccountLink = (student: Student) => {
     updateStudent(student.id, {
       linkedAccountEmail: student.linkedAccountEmail ? "" : normalizeEmail(student.email),
@@ -12036,7 +12054,7 @@ function RosterManager({
                 </button>
               </div>
             </div>
-            <button className="icon-button danger roster-remove-button" type="button" onClick={() => removeStudent(student.id)} aria-label={`Remove ${student.name}`}>
+            <button className="icon-button danger roster-remove-button" type="button" onClick={() => removeStudent(student)} aria-label={`Remove ${student.name}`}>
               <Trash2 size={17} />
             </button>
           </article>
@@ -12424,6 +12442,7 @@ function RosterTemplatesPage({
             </button>
           </div>
           <RosterManager
+            key={activeClassGroup.id}
             students={activeClassGroup.students}
             attendance={activeClassAttendance}
             studentAccountEmails={[]}
@@ -12525,6 +12544,7 @@ function RosterTemplatesPage({
             {csvMessage && <p className="settings-message" role="status">{csvMessage}</p>}
           </div>
           <RosterManager
+            key={activeTemplate.id}
             students={activeTemplate.students}
             attendance={activeAttendance}
             studentAccountEmails={[]}
@@ -12794,6 +12814,10 @@ function ImportQualityPanel({
   );
 }
 
+// Session ids with a recap send in progress. Module-level so leaving and reopening the page mid-send
+// cannot enable the button and mail every student twice.
+const recapEmailSendsInFlight = new Set<string>();
+
 function PublishPreview({
   draft,
   ownerEmail,
@@ -12879,6 +12903,7 @@ function PublishPreview({
     }))
     .filter((option) => undeliveredEmails.includes(option.email));
   const recipientCount = selectedEmailRecipients.length;
+  const sendInFlight = isSendingEmail || recapEmailSendsInFlight.has(draft.id);
   const classroomToolkit = integrationStatus?.composio?.toolkits.find((toolkit) => toolkit.id === "google_classroom");
   const classroomComposioContextReady = Boolean(
     integrationStatus?.composio?.configured &&
@@ -12901,11 +12926,13 @@ function PublishPreview({
     );
   };
   const sendStudentEmails = async () => {
-    if (emailSent || recipientCount === 0 || isSendingEmail) return;
+    if (emailSent || recipientCount === 0 || sendInFlight) return;
     if (!isPublished) {
       setDeliveryMessage("Publish the session before sending recap emails.");
       return;
     }
+    const sendingSessionId = draft.id;
+    recapEmailSendsInFlight.add(sendingSessionId);
     setIsSendingEmail(true);
     setDeliveryMessage("");
     try {
@@ -12963,6 +12990,7 @@ function PublishPreview({
     } catch (error) {
       setDeliveryMessage(error instanceof Error ? error.message : "Unable to send recap emails.");
     } finally {
+      recapEmailSendsInFlight.delete(sendingSessionId);
       setIsSendingEmail(false);
     }
   };
@@ -13042,7 +13070,9 @@ function PublishPreview({
                   <span>
                     <strong>Include student sign-in instructions</strong>
                     <small>
-                      Recap emails can include the roster email, student sign-in path, and ClassLoop access instructions when email delivery is available.
+                      Recap emails can include the roster email and sign-in steps. Published follow-ups open in the student
+                      portal on devices signed in to this ClassLoop workspace; students cannot see them from their own
+                      devices yet.
                     </small>
                   </span>
                 </label>
@@ -13080,10 +13110,10 @@ function PublishPreview({
               className="primary-button full"
               type="button"
               onClick={sendStudentEmails}
-              disabled={!isPublished || emailSent || recipientCount === 0 || isSendingEmail}
+              disabled={!isPublished || emailSent || recipientCount === 0 || sendInFlight}
             >
               {emailSent ? <CheckCircle2 size={17} /> : <Send size={17} />}
-              {emailSent ? "Emails sent" : isSendingEmail ? "Sending..." : "Send recap emails"}
+              {emailSent ? "Emails sent" : sendInFlight ? "Sending..." : "Send recap emails"}
             </button>
           </div>
         </Panel>
@@ -13177,6 +13207,17 @@ function PublishPreview({
         </div>
       </Panel>
 
+      {draft.students.length === 0 ? (
+        // studentById would invent a student from a stale id, so say there is no one to preview instead.
+        <InlineEmpty
+          icon={Users}
+          title="No students to preview"
+          detail="This draft has no roster yet. Add students on the Roster & matching tab before previewing student dashboards."
+          action="Open roster matching"
+          onAction={() => navigate("review")}
+        />
+      ) : (
+      <>
       <section className="content-grid two-columns align-start">
         <Panel title="Choose student preview" icon={GraduationCap}>
           <div className="student-picker preview-picker">
@@ -13289,6 +13330,8 @@ function PublishPreview({
           </div>
         </div>
       </section>
+      </>
+      )}
     </div>
   );
 }
@@ -13311,7 +13354,11 @@ function SessionReport({
     if (exportMenuOpen) exportMenuRef.current?.querySelector<HTMLElement>('[role="menuitem"]')?.focus();
   }, [exportMenuOpen]);
   const sessionId = getParam("session");
-  const session = sessionId ? sessions.find((item) => item.id === sessionId) : fallback;
+  const requestedSession = sessionId ? sessions.find((item) => item.id === sessionId) : undefined;
+  // A purged, deleted or bookmarked session id falls back to the latest report and says so,
+  // instead of telling a teacher with sessions that there are none.
+  const requestedSessionMissing = Boolean(sessionId && !requestedSession);
+  const session = requestedSession ?? fallback;
 
   if (!session) {
     return (
@@ -13331,6 +13378,12 @@ function SessionReport({
 
   return (
     <div className="page-stack">
+      {requestedSessionMissing && (
+        <p className="settings-message" role="status">
+          That session was not found. It may have been deleted or removed by data retention, so this is your latest
+          report.
+        </p>
+      )}
       <section className="report-hero">
         <div>
           <span className="eyebrow">{formatDate(session.date)}</span>
@@ -13658,6 +13711,10 @@ function ProductFeedbackPrompt({
   return createPortal(prompt, document.body);
 }
 
+function isFollowUpDone(status?: string) {
+  return status === "submitted" || status === "reviewed" || status === "complete";
+}
+
 function StudentDashboard({
   sessions,
   selectedStudentId,
@@ -13723,11 +13780,15 @@ function StudentDashboard({
   const activeStudentId = matchedStudent?.id ?? (roster.some((student) => student.id === selectedStudentId) ? selectedStudentId : roster[0].id);
   const student = studentById(activeStudentId, roster);
   const latestFollowUp = latest?.followUps.find((followUp) => followUp.studentId === activeStudentId);
-  const latestFollowUpCompleted = ["submitted", "reviewed", "complete"].includes(latestFollowUp?.status ?? "");
-  // Ids are name slugs that can differ per session, so a signed-in student is found in each session by email.
+  const latestFollowUpCompleted = isFollowUpDone(latestFollowUp?.status);
+  // Student ids differ between sessions (slugs, -2 suffixes, added rows), so a student account is
+  // found in each session by email; the teacher preview follows the picked id.
+  const studentIdIn = (session: Session) =>
+    auth.role === "student"
+      ? session.students.find((item) => studentMatchesEmail(item, auth.email))?.id
+      : activeStudentId;
   const studentTasks = visibleSessions.flatMap((session) => {
-    const sessionStudentId =
-      auth.role === "student" ? session.students.find((item) => studentMatchesEmail(item, auth.email))?.id : activeStudentId;
+    const sessionStudentId = studentIdIn(session);
     return session.followUps
       .filter((followUp) => followUp.studentId === sessionStudentId)
       .map((followUp) => ({ session, followUp }));
@@ -13737,10 +13798,8 @@ function StudentDashboard({
     const bTime = new Date(b.followUp.dueDate).getTime();
     return (Number.isNaN(aTime) ? Number.POSITIVE_INFINITY : aTime) - (Number.isNaN(bTime) ? Number.POSITIVE_INFINITY : bTime);
   });
-  const dueSoonTasks = sortedStudentTasks.slice(0, 3);
-  const completedStudentTasks = sortedStudentTasks.filter(({ followUp }) =>
-    ["submitted", "reviewed", "complete"].includes(followUp.status),
-  ).length;
+  const nextDueTask = sortedStudentTasks.find(({ followUp }) => !isFollowUpDone(followUp.status));
+  const completedStudentTasks = sortedStudentTasks.filter(({ followUp }) => isFollowUpDone(followUp.status)).length;
   const studentPulse = [
     {
       icon: ListChecks,
@@ -13757,8 +13816,8 @@ function StudentDashboard({
     {
       icon: CalendarDays,
       label: "Next due",
-      value: dueSoonTasks[0] ? formatDate(dueSoonTasks[0].followUp.dueDate) : "None",
-      detail: dueSoonTasks[0]?.session.title ?? "Nothing waiting",
+      value: nextDueTask ? formatDate(nextDueTask.followUp.dueDate) : "None",
+      detail: nextDueTask?.session.title ?? "Nothing waiting",
     },
     {
       icon: BookOpen,
@@ -13829,7 +13888,7 @@ function StudentDashboard({
                 onClick={() => navigate("student-session", { session: session.id })}
               >
                 <span className="task-check">
-                  {["submitted", "reviewed", "complete"].includes(followUp.status) ? <CheckCircle2 size={18} /> : <Clock3 size={18} />}
+                  {isFollowUpDone(followUp.status) ? <CheckCircle2 size={18} /> : <Clock3 size={18} />}
                 </span>
                 <span>
                   <strong>{followUp.tasks[0]}</strong>
@@ -13878,9 +13937,13 @@ function StudentDashboard({
               <BookOpen size={17} />
               Open detail
             </button>
-            <button className="primary-button" onClick={() => markFollowUpComplete(latest.id, activeStudentId)}>
+            <button
+              className="primary-button"
+              onClick={() => markFollowUpComplete(latest.id, activeStudentId)}
+              disabled={latestFollowUpCompleted}
+            >
               <CheckCircle2 size={17} />
-              Mark complete
+              {latestFollowUpCompleted ? "Completed" : "Mark complete"}
             </button>
           </div>
         </section>
@@ -13955,7 +14018,7 @@ function StudentSessionDetail({
   const student = studentById(activeStudentId, roster);
   const followUp = session?.followUps.find((item) => item.studentId === activeStudentId);
   const events = session ? studentVisibleEvents(session, activeStudentId) : [];
-  const isFollowUpCompleted = ["submitted", "reviewed", "complete"].includes(followUp?.status ?? "");
+  const isFollowUpCompleted = isFollowUpDone(followUp?.status);
   const submission = session?.submissions?.find((item) => item.studentId === activeStudentId);
   const [isCelebratingCheckIn, setIsCelebratingCheckIn] = useState(false);
   const [completionNote, setCompletionNote] = useState("");
@@ -14327,24 +14390,40 @@ function TeacherAnalytics({ sessions }: { sessions: Session[] }) {
 
   const latest = published[0];
   const totalFollowUps = published.flatMap((session) => session.followUps);
-  const completed = totalFollowUps.filter((followUp) => ["submitted", "reviewed", "complete"].includes(followUp.status)).length;
+  const completed = totalFollowUps.filter((followUp) => isFollowUpDone(followUp.status)).length;
   const overdue = totalFollowUps.filter((followUp) => isFollowUpOverdue(followUp)).length;
-  const roster = Array.from(new Map(published.flatMap((session) => session.students).map((student) => [student.id, student])).values());
-  const participationTotals = roster.map((student) => {
-    const events = published.flatMap((session) =>
+  // One learner per roster email (id only when there is no email): ids are per-session slugs, so the same
+  // student can carry different ids and two same-name students in different classes can share one.
+  const learners = new Map<string, { student: Student; appearances: Array<{ session: Session; studentId: string }> }>();
+  for (const session of published) {
+    for (const student of session.students) {
+      const key = normalizeEmail(student.email) || `id:${student.id}`;
+      const learner = learners.get(key) ?? { student, appearances: [] };
+      learner.appearances.push({ session, studentId: student.id });
+      learners.set(key, learner);
+    }
+  }
+  const participationTotals = Array.from(learners, ([key, { student, appearances }]) => {
+    const events = appearances.flatMap(({ session, studentId }) =>
       session.participationEvents.filter(
-        (event) => event.studentId === student.id && event.approved && !["quiet", "absent"].includes(event.type),
+        (event) => event.studentId === studentId && event.approved && !["quiet", "absent"].includes(event.type),
       ),
     );
-    const quiet = published.flatMap((session) =>
-      session.participationEvents.filter((event) => event.studentId === student.id && event.approved && event.type === "quiet"),
+    const followUps = appearances.flatMap(({ session, studentId }) =>
+      session.followUps.filter((followUp) => followUp.studentId === studentId),
     );
-    const absent = published.filter((session) => session.attendance[student.id] === "absent");
-    const followUps = totalFollowUps.filter((followUp) => followUp.studentId === student.id);
     const avgScore = followUps.length
       ? Math.round(followUps.reduce((sum, followUp) => sum + followUp.score, 0) / followUps.length)
       : 0;
-    return { student, eventCount: events.length, quiet: quiet.length, absent: absent.length, avgScore };
+    return {
+      key,
+      student,
+      eventCount: events.filter((event) => !["quiet", "absent"].includes(event.type)).length,
+      quiet: events.filter((event) => event.type === "quiet").length,
+      absent: appearances.filter(({ session, studentId }) => session.attendance[studentId] === "absent").length,
+      followUpCount: followUps.length,
+      avgScore,
+    };
   });
 
   return (
@@ -14373,14 +14452,14 @@ function TeacherAnalytics({ sessions }: { sessions: Session[] }) {
           accent="blue"
         />
         <MetricCard icon={Clock3} label="Overdue" value={overdue.toString()} detail="Needs follow-up" accent="amber" />
-        <MetricCard icon={Users} label="Tracked learners" value={roster.length.toString()} detail="Current roster" accent="rose" />
+        <MetricCard icon={Users} label="Tracked learners" value={learners.size.toString()} detail="Current roster" accent="rose" />
       </section>
 
       <section className="content-grid two-columns align-start">
         <Panel title="Participation distribution" icon={BarChart3}>
           <div className="analytics-bars">
-            {participationTotals.map(({ student, eventCount, quiet, absent }) => (
-              <div key={student.id} className="analytics-bar-row">
+            {participationTotals.map(({ key, student, eventCount, quiet, absent }) => (
+              <div key={key} className="analytics-bar-row">
                 <span>{student.name.split(" ")[0]}</span>
                 <div>
                   <i style={{ width: eventCount > 0 ? `${Math.min(eventCount * 22, 100)}%` : "0%" }} />
@@ -14401,11 +14480,12 @@ function TeacherAnalytics({ sessions }: { sessions: Session[] }) {
           <p className="panel-helper">
             Readiness starts at 52% for present students, 45% for late students, and 22% for absent students. ClassLoop
             adds 6 for useful chat, 7 for asking a question, and 13 for answering. It subtracts 18 for quiet and 16 for
-            a possible misconception. The analytics page averages those session scores for each student.
+            a possible misconception. The analytics page averages those session scores for each student. The action
+            queue lists quiet or absent students and anyone averaging below 52%, the starting score for a present student.
           </p>
           <div className="readiness-list">
-            {participationTotals.map(({ student, avgScore }) => (
-              <div key={student.id} className="readiness-row">
+            {participationTotals.map(({ key, student, avgScore }) => (
+              <div key={key} className="readiness-row">
                 <span className="table-student">
                   <Avatar student={student} />
                   {student.name}
@@ -14420,10 +14500,12 @@ function TeacherAnalytics({ sessions }: { sessions: Session[] }) {
       <Panel title="Teacher action queue" icon={Search}>
         <div className="action-queue">
           {participationTotals
-            .filter((row) => row.quiet || row.absent || row.avgScore < 70)
+            // Below the present-student baseline (52) still catches misconception (36) and late (45) scores
+            // without flagging every untouched present student.
+            .filter((row) => row.quiet || row.absent || (row.followUpCount > 0 && row.avgScore < 52))
             .map((row) => (
               <AttentionItem
-                key={row.student.id}
+                key={row.key}
                 icon={row.absent ? UserX : row.quiet ? Mic2 : AlertTriangle}
                 title={`${row.student.name} may need a teacher touchpoint`}
                 detail={
@@ -14431,7 +14513,7 @@ function TeacherAnalytics({ sessions }: { sessions: Session[] }) {
                     ? "Missed a recent session and has assigned catch-up."
                     : row.quiet
                       ? "Quiet participation pattern detected."
-                      : "Follow-through readiness is below the class target."
+                      : "Follow-through readiness averages below 52%, the starting score for a present student."
                 }
               />
             ))}
@@ -14441,9 +14523,22 @@ function TeacherAnalytics({ sessions }: { sessions: Session[] }) {
   );
 }
 
+type CloudCopySyncResult = "synced" | "skipped" | "failed";
+
+// The client cannot tell whether a cloud copy exists, so only say it may be untouched.
+function cloudCopyUnchangedNote(result: CloudCopySyncResult) {
+  if (result === "synced" || !getBackendStatus().supabaseConfigured) return "";
+  return result === "failed"
+    ? " The ClassLoop cloud copy could not be updated, so another device may still restore this data."
+    : " Any ClassLoop cloud copy was not changed because cloud sync is not signed in on this device; sign in to cloud sync and repeat this to remove it there.";
+}
+
 function PrivacyControlsPage({
   auth,
   sessions,
+  draft,
+  classGroups,
+  rosterTemplates,
   account,
   privacySettings,
   setPrivacySettings,
@@ -14454,13 +14549,16 @@ function PrivacyControlsPage({
 }: {
   auth: AuthSession;
   sessions: Session[];
+  draft: Session | null;
+  classGroups: ClassGroup[];
+  rosterTemplates: RosterTemplate[];
   account?: Account;
   privacySettings: PrivacySettings;
   setPrivacySettings: React.Dispatch<React.SetStateAction<PrivacySettings>>;
   auditLog: AuditLogEntry[];
   appendAudit: (action: string, detail: string, actor?: AuthSession | null) => void;
-  purgeExpiredSessions: () => Promise<number>;
-  clearClassData: () => Promise<void>;
+  purgeExpiredSessions: () => Promise<{ deleted: number; cloud: CloudCopySyncResult }>;
+  clearClassData: () => Promise<CloudCopySyncResult>;
 }) {
   const [statusMessage, setStatusMessage] = useState("");
   const [busyAction, setBusyAction] = useState<"retention" | "delete" | "">("");
@@ -14468,22 +14566,23 @@ function PrivacyControlsPage({
     const exportAccount = account
       ? (({ passwordHash: _passwordHash, ...safeAccount }) => safeAccount)(account)
       : undefined;
+    // Everything "Delete all class data" removes, so an export taken first can restore it.
     const payload = {
       exportedAt: new Date().toISOString(),
       teacher: { email: auth.email, name: auth.name },
       sessions,
+      draft,
+      classGroups,
+      rosterTemplates,
       account: exportAccount,
       privacySettings,
       auditLog,
     };
-    const blob = new Blob([JSON.stringify(payload, null, 2)], { type: "application/json" });
-    const url = URL.createObjectURL(blob);
-    const link = document.createElement("a");
-    link.href = url;
-    link.download = `classloop-export-${new Date().toISOString().slice(0, 10)}.json`;
-    link.click();
-    // Delayed for the macOS app's async download decision (see downloadTextFile).
-    window.setTimeout(() => URL.revokeObjectURL(url), 60_000);
+    downloadTextFile(
+      `classloop-export-${new Date().toISOString().slice(0, 10)}.json`,
+      JSON.stringify(payload, null, 2),
+      "application/json",
+    );
     appendAudit("export_data", "Exported teacher workspace data.");
     setStatusMessage("Workspace export downloaded.");
   };
@@ -14498,9 +14597,11 @@ function PrivacyControlsPage({
     }
     setBusyAction("delete");
     try {
-      await clearClassData();
+      const cloud = await clearClassData();
       appendAudit("delete_class_data", "Deleted class sessions and current draft from the teacher workspace.");
-      setStatusMessage("This teacher account's class sessions, draft, classes, and saved rosters were deleted.");
+      setStatusMessage(
+        `This teacher account's class sessions, draft, classes, and saved rosters were deleted on this device.${cloudCopyUnchangedNote(cloud)}`,
+      );
     } catch {
       setStatusMessage("Class data was not deleted because this device could not save the change. Check storage access and try again.");
     } finally {
@@ -14509,24 +14610,33 @@ function PrivacyControlsPage({
   };
 
   const enforceRetention = async () => {
-    const preview = partitionSessionsByRetention(sessions, privacySettings.retentionDays);
+    // Same partition as the purge, so the confirm counts the expired draft it will delete.
+    const preview = partitionSessionsAndDraftByRetention(sessions, draft, privacySettings.retentionDays);
     if (!preview.expired.length) {
       appendAudit("retention_review", `No sessions exceeded the ${privacySettings.retentionDays}-day retention window.`);
       setStatusMessage(`No sessions exceed the ${privacySettings.retentionDays}-day retention window.`);
       return;
     }
+    const includesDraft = Boolean(draft && preview.expired.some((session) => session.id === draft.id));
+    const expiredSessionCount = preview.expired.length - (includesDraft ? 1 : 0);
+    const expiredLabel = [
+      expiredSessionCount ? `${expiredSessionCount} session${expiredSessionCount === 1 ? "" : "s"}` : "",
+      includesDraft ? "the unpublished draft" : "",
+    ]
+      .filter(Boolean)
+      .join(" and ");
     if (
       !window.confirm(
-        `Delete ${preview.expired.length} session${preview.expired.length === 1 ? "" : "s"} older than ${privacySettings.retentionDays} days? This cannot be undone.`,
+        `Delete ${expiredLabel} older than ${privacySettings.retentionDays} days? This cannot be undone.`,
       )
     ) {
       return;
     }
     setBusyAction("retention");
     try {
-      const deleted = await purgeExpiredSessions();
+      const { deleted, cloud } = await purgeExpiredSessions();
       appendAudit("retention_enforced", `Deleted ${deleted} expired session${deleted === 1 ? "" : "s"}.`);
-      setStatusMessage(`Deleted ${deleted} expired session${deleted === 1 ? "" : "s"}.`);
+      setStatusMessage(`Deleted ${deleted} expired session${deleted === 1 ? "" : "s"}.${cloudCopyUnchangedNote(cloud)}`);
     } catch {
       setStatusMessage("No sessions were deleted because this device could not save the change. Check storage access and try again.");
     } finally {
@@ -14548,7 +14658,7 @@ function PrivacyControlsPage({
         <Panel title="Data retention" icon={ShieldCheck}>
           <div className="settings-stack">
             <label className="field compact">
-              <span>Keep class session data for this many days</span>
+              <span>Keep class session data for this many days (older sessions are removed when you click Enforce retention)</span>
               <input
                 type="number"
                 min={30}
@@ -14712,7 +14822,7 @@ function TutorialPage({ auth }: { auth: AuthSession }) {
     {
       title: "Open your portal",
       eyebrow: "Your class hub",
-      detail: "Sign in with the email your teacher used on the roster or the invite sent to you.",
+      detail: "On a device signed in to your teacher's ClassLoop workspace, sign in with the email your teacher used on the roster.",
       checklist: ["Use your roster email", "Open My portal", "Choose the latest class"],
       action: "Open my portal",
       route: "student" as RouteKey,

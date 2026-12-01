@@ -57,6 +57,8 @@ export type ImportDraftInput = {
   transcript: string;
   notes: string;
   roster: string;
+  // Saved class/roster students used as-is, so revoked access, guardians and email-less rows survive.
+  rosterStudents?: Student[];
   resources: string;
   captureMode?: SessionCaptureMode;
   captureSourceLabel?: string;
@@ -71,6 +73,12 @@ export type TranscriptTextFile = {
   size?: number;
   text: () => Promise<string>;
 };
+
+// Generated catch-up notes that Review swaps when the teacher corrects attendance.
+export const absentCatchUpNote =
+  "You were marked absent for this session. Start with the recap, then use the resources and assigned work to catch up.";
+export const presentCatchUpNote = "You were marked present. Use the recap and resources to confirm the main takeaways.";
+export const absentCatchUpTask = "Read the catch-up recap";
 
 const avatarColors = ["#f59e0b", "#0ea5e9", "#8b5cf6", "#10b981", "#ef4444", "#14b8a6", "#6366f1", "#d946ef"];
 
@@ -1820,7 +1828,10 @@ export function createGeneratedSession(input: ImportDraftInput): Session {
   // fractions" are not speaker turns. Notes still feed topics, assignment, attendance and resources.
   const transcriptTextWithPrivateMessages = stripCaptureMetadata(input.transcript);
   const transcriptText = stripPrivateMessages(transcriptTextWithPrivateMessages);
-  const explicitRoster = parseExplicitRoster(input.roster);
+  // A saved class roster keeps revoked access, guardians and email-less rows that the text form would drop.
+  const explicitRoster = input.rosterStudents?.length
+    ? { students: input.rosterStudents, ambiguousEmails: [] }
+    : parseExplicitRoster(input.roster);
   const rosterTextProvided = Boolean(input.roster.trim());
   const hasExplicitRoster = explicitRoster.students.length > 0;
   const roster = hasExplicitRoster ? explicitRoster.students : estimateRosterFromTranscript(input.transcript);
@@ -1943,7 +1954,7 @@ export function createGeneratedSession(input: ImportDraftInput): Session {
     const usefulChat = events.some((event) => event.type === "chat");
     const misconceptionEvent = events.find((event) => detectsMisconception(event.text));
     const baseTasks = [assignment];
-    if (isAbsent) baseTasks.unshift("Read the catch-up recap");
+    if (isAbsent) baseTasks.unshift(absentCatchUpTask);
     if (isQuiet) baseTasks.push("Submit a quick confidence check-in");
     if (askedQuestion) baseTasks.push(`Review the answer to your question: ${shortText(askedQuestion.text.replace(/^Asked:\s*/i, ""), 72)}`);
     if (misconceptionEvent) baseTasks.push(`Redo the step connected to: ${shortText(misconceptionEvent.text.replace(/^(Asked|Contributed|Shared):\s*/i, ""), 72)}`);
@@ -1970,14 +1981,14 @@ export function createGeneratedSession(input: ImportDraftInput): Session {
               ? `Start with the answer to your question, then complete the shared class follow-up.`
               : `Review ${topics[0]} and complete the assigned follow-up.`,
       catchUp: isAbsent
-        ? "You were marked absent for this session. Start with the recap, then use the resources and assigned work to catch up."
+        ? absentCatchUpNote
         : events.length
           ? misconceptionEvent
             ? "Your dashboard includes the shared class recap plus extra review for the part that seemed confusing during class."
             : askedQuestion
               ? "Your dashboard includes the shared class recap plus a review task tied to the question you asked."
               : "Your dashboard connects your class participation to the follow-up work."
-          : "You were marked present. Use the recap and resources to confirm the main takeaways.",
+          : presentCatchUpNote,
       tasks: unique(baseTasks),
       dueDate,
       status: "todo",

@@ -93,6 +93,15 @@ test("teacher explicitly uploads an already-shareable resource through signed Fi
   let sessionAuthorization = "";
   let finalizeAuthorization = "";
   let filestackUploadUrl = "";
+  // Finalize (upload + malware scan) is held open so the teacher can edit the draft meanwhile.
+  let markFinalizeStarted!: () => void;
+  const finalizeStarted = new Promise<void>((resolve) => {
+    markFinalizeStarted = resolve;
+  });
+  let releaseFinalize!: () => void;
+  const finalizeReleased = new Promise<void>((resolve) => {
+    releaseFinalize = resolve;
+  });
   const removeBodies: unknown[] = [];
 
   await page.route("**/api/file-uploads/remove", async (route) => {
@@ -132,6 +141,8 @@ test("teacher explicitly uploads an already-shareable resource through signed Fi
       uploadReceipt: "signed-upload-receipt",
       originalFilename: "Worksheet -1-.pdf",
     });
+    markFinalizeStarted();
+    await finalizeReleased;
     await fulfillJson(route, {
       title: "Worksheet 1",
       url: "https://cdn.filestackcontent.com/AbCdEfGhIjKlMnOpQrSt?policy=read-policy&signature=read-signature",
@@ -167,7 +178,14 @@ test("teacher explicitly uploads an already-shareable resource through signed Fi
     buffer: Buffer.from("%PDF-1.7\nClass worksheet"),
   });
 
+  await finalizeStarted;
+  const actionDescription = page.locator(".editable-item textarea").first();
+  await actionDescription.fill("Edited while the upload was scanned");
+  releaseFinalize();
+
   await expect(page.locator('input[value="Worksheet 1"]')).toBeVisible();
+  // The finished upload appends to the current draft instead of restoring the copy from file pick.
+  await expect(actionDescription).toHaveValue("Edited while the upload was scanned");
   await expect(page.locator(".filestack-resource-upload .settings-message")).toContainText(
     /no malware was detected by clamav/i,
   );

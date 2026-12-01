@@ -656,6 +656,11 @@ await assertRejects(
   /request timed out/i,
   "a stalled request should time out with a retry message",
 );
+// A timed-out recap send may already have mailed students, so the caller must be able to tell it got no answer.
+const unansweredRecapSend = (await cloudRequest("/api/email/send-recaps", { method: "POST" }, "teacher@classloop.test").catch(
+  (error: unknown) => error,
+)) as { status?: unknown };
+assertEqual(unansweredRecapSend.status, 0, "a request that got no answer should carry status 0");
 getSessionFails = true;
 await assertRejects(
   cloudRequest("/api/cloud-state", { method: "GET" }, "teacher@classloop.test"),

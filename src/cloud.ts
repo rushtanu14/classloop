@@ -71,6 +71,8 @@ const cloudTimeoutMessage = "The request timed out. Try again.";
 const cloudRequestTimeoutMs = 30_000;
 // A 3.5 MB workspace upload on a slow school uplink needs longer than a read.
 const cloudUploadTimeoutMs = 60_000;
+// Recap delivery runs up to the server's 40 s send budget inside a 60 s function, so outlast both.
+const recapEmailTimeoutMs = 75_000;
 
 export const planCatalog = [
   {
@@ -343,7 +345,12 @@ function clearSupabaseLocalSessionStorage() {
 clearLegacyCloudQueue();
 
 async function authorizedCloudFetch(path: string, operation: RequestInit, accessToken: string) {
-  const timeoutMs = (operation.method ?? "GET").toUpperCase() === "PUT" ? cloudUploadTimeoutMs : cloudRequestTimeoutMs;
+  const timeoutMs =
+    path === "/api/email/send-recaps"
+      ? recapEmailTimeoutMs
+      : (operation.method ?? "GET").toUpperCase() === "PUT"
+        ? cloudUploadTimeoutMs
+        : cloudRequestTimeoutMs;
   return fetch(path, {
     ...operation,
     signal: operation.signal ?? AbortSignal.timeout(timeoutMs),
@@ -680,7 +687,10 @@ export async function cloudRequest<T>(path: string, options: RequestInit = {}, e
     response = await authorizedCloudFetch(path, options, authState.accessToken);
   } catch (error) {
     const name = (error as { name?: unknown } | null)?.name;
-    throw new Error(name === "TimeoutError" || name === "AbortError" ? cloudTimeoutMessage : cloudConnectionMessage);
+    // status 0: the request may have reached the server, so callers cannot assume it did nothing.
+    throw Object.assign(new Error(name === "TimeoutError" || name === "AbortError" ? cloudTimeoutMessage : cloudConnectionMessage), {
+      status: 0,
+    });
   }
   const data = await response.json().catch(() => ({}));
   if (!response.ok) {

@@ -23,6 +23,7 @@ import { applyManualProGrantToRow } from "../server/backend/api/billing/manual-p
 import {
   assertRecapEmailAuthorization,
   emailConfig,
+  RECAP_SEND_BUDGET_MS,
   sendRecapEmails,
   studentEmail,
 } from "../server/backend/api/email/send-recaps.js";
@@ -1008,6 +1009,25 @@ const deliverySession = validCloudSession({
     );
     assert.deepEqual(authDown.transport.sent, ["maya@classloop.test"]);
     assert.equal(authDown.transport.closed, true);
+    // A slow provider spends the time budget: no new send starts after it, and the rest come back as not sent.
+    let clock = 0;
+    const slow = fakeTransport(async () => {
+      clock += 30_000;
+    });
+    const threeStudents = validCloudSession({
+      students: ["maya", "jordan", "lena"].map((id) => ({ id, name: id, email: `${id}@classloop.test`, avatarColor: "#10b981", aliases: [] })),
+    });
+    const budgetResult = await sendRecapEmails(threeStudents, undefined, false, {
+      config: smtpConfig,
+      createTransport: slow.createTransport,
+      now: () => clock,
+    });
+    assert.deepEqual(slow.transport.sent, ["maya@classloop.test", "jordan@classloop.test"]);
+    assert.deepEqual(budgetResult.recipients, ["maya@classloop.test", "jordan@classloop.test"]);
+    assert.deepEqual(budgetResult.failed, ["lena@classloop.test: not attempted"]);
+    assert.equal(slow.transport.closed, true);
+    const vercelFunctions = JSON.parse(fs.readFileSync(new URL("../vercel.json", import.meta.url), "utf8")).functions;
+    assert.ok(RECAP_SEND_BUDGET_MS + 15_000 <= vercelFunctions["api/index.js"].maxDuration * 1000, "the send budget must end well before the function is killed");
   } finally {
     console.error = quietError;
   }

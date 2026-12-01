@@ -21,6 +21,9 @@ const MAX_DELIVERY_LOGS = 500;
 export const SMTP_TIMEOUTS = Object.freeze({ connectionTimeout: 10_000, greetingTimeout: 10_000, socketTimeout: 10_000 });
 // These mean the server or account is unusable, so every later student would fail the same way.
 const FATAL_SMTP_CODES = new Set(["EAUTH", "ECONNECTION", "ETIMEDOUT", "ESOCKET", "EDNS", "ECONNREFUSED"]);
+// Stop starting sends well inside vercel.json's 60 s maxDuration (one send can still take a 10 s socket timeout),
+// so the teacher always gets a result listing who was and was not sent instead of a cut-off request.
+export const RECAP_SEND_BUDGET_MS = 40_000;
 
 function normalizeEmail(value) {
   return String(value || "").trim().toLowerCase();
@@ -156,7 +159,12 @@ export async function sendRecapEmails(
   session,
   onlyRecipients,
   includeAccessInstructions = false,
-  { config = emailConfig(), createTransport = (options) => nodemailer.createTransport(options) } = {},
+  {
+    config = emailConfig(),
+    createTransport = (options) => nodemailer.createTransport(options),
+    budgetMs = RECAP_SEND_BUDGET_MS,
+    now = Date.now,
+  } = {},
 ) {
   if (!config.configured) {
     throw httpError(503, "Email delivery is not available right now.");
@@ -181,8 +189,13 @@ export async function sendRecapEmails(
   const transporter = createTransport({ ...config.transport, pool: true, maxConnections: 1, ...SMTP_TIMEOUTS });
   const recipients = [];
   const failed = [];
+  const startedAt = now();
   try {
     for (const [index, student] of students.entries()) {
+      if (now() - startedAt >= budgetMs) {
+        students.slice(index).forEach((rest) => failed.push(`${studentEmail(rest)}: not attempted`));
+        break;
+      }
       const to = studentEmail(student);
       try {
         await transporter.sendMail({

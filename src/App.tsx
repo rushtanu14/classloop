@@ -11734,7 +11734,16 @@ function PublishPreview({
         }`,
       );
     } catch (error) {
-      setDeliveryMessage(error instanceof Error ? error.message : "Unable to send recap emails.");
+      const status = (error as { status?: unknown } | null)?.status;
+      // No answer (timeout, dropped connection, gateway timeout): the server may have sent some emails before it stopped.
+      if (status === 0 || status === 504 || error instanceof TypeError) {
+        setSelectedEmailRecipients([]);
+        setDeliveryMessage(
+          "ClassLoop lost contact before delivery finished, so some recap emails may already have been sent. Check with students before selecting anyone to send again.",
+        );
+      } else {
+        setDeliveryMessage(error instanceof Error ? error.message : "Unable to send recap emails.");
+      }
     } finally {
       recapEmailSendsInFlight.delete(sendingSessionId);
       setIsSendingEmail(false);

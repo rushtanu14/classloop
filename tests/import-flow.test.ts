@@ -1873,6 +1873,23 @@ Danny Reyes: Why do we subtract three first?`,
       `${otherName}'s line inside Keisha's cue should be its own event`,
     );
   }
+  // Title Case classroom headings ("Exit Ticket:", "Warm Up:") continue the cue like "The answer:".
+  for (const heading of ["Exit Ticket", "Warm Up", "Key Idea"]) {
+    const titleHeadingSession = createGeneratedSession({
+      title: "Title Case heading in cue",
+      template: "General classroom",
+      transcript: `00:10:31.000 --> 00:10:40.000\nKeisha Brown: I solved the equation as follows.\n${heading}: write one sentence about balancing.`,
+      notes: "",
+      roster: headingCueRoster,
+      resources: "",
+    });
+    const keishaTitleText = titleHeadingSession.participationEvents
+      .filter((event) => event.studentId === studentNamed(titleHeadingSession, "Keisha Brown"))
+      .map((event) => event.text)
+      .join(" ");
+    assert(/one sentence about balancing/.test(keishaTitleText), `the '${heading}:' line should stay in Keisha's event: ${keishaTitleText}`);
+    assertEqual(titleHeadingSession.unmatchedParticipants?.length ?? 0, 0, `'${heading}' must not become an unmatched speaker`);
+  }
 }
 
 {

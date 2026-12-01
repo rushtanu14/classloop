@@ -12,6 +12,7 @@
   "scripts": {
     "postinstall": "node scripts/postinstall-playwright.cjs",
     "dev": "vite --host 127.0.0.1",
+    "preview": "vite preview --host 127.0.0.1",
     "start": "electron .",
     "build": "tsc && vite build && node scripts/strip-dist-trailing-whitespace.cjs",
     "typecheck": "tsc --noEmit",
@@ -44,11 +45,12 @@
     "test:package:init": "node scripts/package-init-failure-smoke.cjs",
     "bootstrap": "node scripts/bootstrap-dependencies.cjs",
     "test:stripe": "node scripts/run-playwright.cjs tests/browser/classloop.spec.ts -g \"Stripe payment link|Stripe-backed Pro|included manual Pro\"",
-    "test:browser:critical": "node scripts/run-playwright.cjs tests/browser/classloop.spec.ts --project=chromium --grep \"public Upgrade to Pro|cloud signup confirmation|live capture modes stay locked|Stripe payment link starts checkout|Stripe-backed Pro|included manual Pro\"",
+    "test:browser:critical": "node scripts/run-playwright.cjs --project=chromium --grep @critical",
     "test:browser": "node scripts/run-playwright.cjs --workers=1",
     "test:browser:integrations:internal": "node scripts/run-playwright.cjs -c playwright.internal-integrations.config.ts --workers=1",
     "test:web": "node scripts/run-playwright.cjs -c playwright.web.config.ts",
     "test:web:local": "CLASSLOOP_WEB_TEST_URL=http://127.0.0.1:5177 node scripts/run-playwright.cjs -c playwright.web.config.ts",
+    "test:web:preview": "CLASSLOOP_WEB_TEST_URL=http://127.0.0.1:4177 CLASSLOOP_WEB_TEST_SERVER=preview node scripts/run-playwright.cjs -c playwright.web.config.ts",
     "verify:deploy:assets": "node scripts/verify-live-asset-hashes.cjs",
     "deploy:prod": "vercel deploy --prod --yes",
     "deploy:prod:verify": "npm run deploy:prod && npm run verify:deploy:assets && npm run test:web",
@@ -114,7 +116,9 @@
     "files": [
       "dist/**/*",
       "desktop/**/*",
-      "package.json"
+      "package.json",
+      "!node_modules/**/*",
+      "node_modules/nodemailer/**/*"
     ],
     "extraMetadata": {
       "main": "desktop/main.cjs"

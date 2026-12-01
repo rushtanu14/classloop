@@ -345,3 +345,30 @@ test("hosted public screenshots and privacy routes expose compliance boundaries"
   expect(supportFeedbackPayloads[0].metadata.issueType).toBe("app_wont_open");
   expect(JSON.stringify(supportFeedbackPayloads[0])).not.toContain("maya@classloop.demo");
 });
+
+test("service worker refreshes mutable files and the offline shell", async ({ page }) => {
+  await gotoHostedRoute(page, "/?demoOnly=1");
+  // Loopback builds never register the worker on their own, so register it here to exercise the real fetch handler.
+  await page.evaluate(async () => {
+    await navigator.serviceWorker.register("/sw.js");
+    await navigator.serviceWorker.ready;
+  });
+  await expect.poll(() => page.evaluate(() => Boolean(navigator.serviceWorker.controller))).toBe(true);
+
+  const templateLinks = await page.evaluate(async () => {
+    const shellCache = (await caches.keys()).find((name) => name.startsWith("classloop-mobile-shell"));
+    const cache = await caches.open(shellCache!);
+    await cache.put("/classloop-template-links.json", new Response('{"stale":true}', { headers: { "Content-Type": "application/json" } }));
+    await cache.put("/", new Response("stale offline shell", { headers: { "Content-Type": "text/html" } }));
+    const response = await fetch("/classloop-template-links.json", { cache: "no-store" });
+    return response.json();
+  });
+  expect(templateLinks.stale, "template links must come from the network, not a stale cache entry").toBeUndefined();
+
+  await gotoHostedRoute(page, "/?demoOnly=1");
+  await expect
+    .poll(() => page.evaluate(async () => (await (await caches.match("/"))?.text()) ?? ""), {
+      message: "a successful navigation must refresh the cached offline shell",
+    })
+    .toContain('<div id="root">');
+});

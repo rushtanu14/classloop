@@ -354,13 +354,26 @@ function parseSpeakerLine(line: string): SpeakerLine | null {
   return speakerLineResult(speaker, match[2].trim(), trimmed);
 }
 
+const captionHeadingWordPattern =
+  /^(?:the|a|an|my|our|your|their|his|her|this|that|these|those|final|answer|example|note|question|step|hint|tip|summary)$/i;
+
+// "Danny Reyes" reads as a name; caption headings like "The answer" or "Final Answer" do not.
+function looksLikeSpeakerName(label: string) {
+  const words = label.replace(/\([^)]*\)/g, " ").split(/\s+/).filter(Boolean);
+  return words.length > 0 && !captionHeadingWordPattern.test(words[0]) && words.every((word) => /^[\p{Lu}\p{Lt}]/u.test(word));
+}
+
 // Within a cue, a new "Label:" line from any plausible speaker (students, teachers, staff) starts a new turn.
 function startsNewSpeakerTurn(line: string) {
   if (/^<v[\s.]/i.test(line)) return true;
   const parsed = parseSpeakerLine(line);
   // "Step 1:" or "Question 2:" continues the cue; numbered generic or live-capture labels ("Speaker 2") still start a turn.
   if (parsed) {
-    return !/\d/.test(parsed.speaker) || genericSpeakerLabelPattern.test(parsed.speaker) || isClassLoopLiveCaptureSpeakerLabel(parsed.speaker);
+    return (
+      genericSpeakerLabelPattern.test(parsed.speaker) ||
+      isClassLoopLiveCaptureSpeakerLabel(parsed.speaker) ||
+      (!/\d/.test(parsed.speaker) && looksLikeSpeakerName(parsed.speaker))
+    );
   }
   const label = cleanSpeakerLabel(line.match(/^(?:\[[^\]]+\]\s*)?([^:\n]{2,80}):(?!\/\/)\s*\S/)?.[1] ?? "");
   return Boolean(
@@ -369,7 +382,7 @@ function startsNewSpeakerTurn(line: string) {
       (isTeacherLikeSpeaker(label) ||
         isStaffOrBotSpeaker(label) ||
         // Bare labels need two words and no digits, so "Answer:" stays in the cue.
-        (label.split(/\s+/).length >= 2 && !/\d/.test(label) && isPlausibleTranscriptSpeakerLabel(label))),
+        (label.split(/\s+/).length >= 2 && !/\d/.test(label) && isPlausibleTranscriptSpeakerLabel(label) && looksLikeSpeakerName(label))),
   );
 }
 

@@ -1823,6 +1823,33 @@ Step 2: open the jar`,
   assertEqual(keishaEvents.length, 1, `Keisha's multi-line cue should be one event: ${JSON.stringify(keishaEvents.map((event) => event.text))}`);
   assert(/Step 2/.test(keishaEvents[0]?.text ?? ""), `Keisha's event should keep the Step 2 line: ${keishaEvents[0]?.text}`);
   assertEqual(stepsSession.unmatchedParticipants?.length ?? 0, 0, "'Step 1'/'Step 2' must not become unmatched speakers");
+  // A two-word caption heading ("The answer:") continues the cue; a real two-word name ("Danny Reyes:") still splits it.
+  const headingCueRoster = "Keisha Brown, keisha@classloop.test\nDanny Reyes, danny@classloop.test";
+  const headingCueSession = createGeneratedSession({
+    title: "Caption heading in cue",
+    template: "General classroom",
+    transcript: `00:10:31.000 --> 00:10:40.000
+Keisha Brown: I solved the equation as follows.
+The answer: x equals five because we subtract three.
+Danny Reyes: Why do we subtract three first?`,
+    notes: "",
+    roster: headingCueRoster,
+    resources: "",
+  });
+  const keishaHeadingText = headingCueSession.participationEvents
+    .filter((event) => event.studentId === studentNamed(headingCueSession, "Keisha Brown"))
+    .map((event) => event.text)
+    .join(" ");
+  assert(/x equals five/.test(keishaHeadingText), `the explanation should stay in Keisha's event: ${keishaHeadingText}`);
+  assert(!/subtract three first/.test(keishaHeadingText), `Danny's line must not join Keisha's turn: ${keishaHeadingText}`);
+  assert(
+    !(headingCueSession.unmatchedParticipants ?? []).some((participant) => /the answer/i.test(participant.name)),
+    "'The answer' must not become an unmatched speaker",
+  );
+  assert(
+    headingCueSession.participationEvents.some((event) => event.studentId === studentNamed(headingCueSession, "Danny Reyes")),
+    "Danny's line inside Keisha's cue should be credited to Danny",
+  );
 }
 
 {

@@ -154,6 +154,30 @@ assert.match(unicodeOutputs, /Student 3 paired with Student 4/, "Longest names m
   const reminder = sessionReport(sharedWorkspace, sharedSession.id, { mode: "strict" }).studentFollowUps[0].reminder;
   assert.equal(reminder, "Student, finish the lab. Student family emailed.", "Shared name parts must not point at another student");
 }
+{
+  // Finding 11: the parser folds accents when matching speakers, so redaction must catch both spellings.
+  const accentStudents = [student("jose-garcia", "José García", "jose@school.example"), student("zoe-ng", "Zoe Ng", "zoe@school.example")];
+  const accentSession = {
+    ...unicodeSession,
+    id: "accent-session",
+    title: "Period 4 with Jose Garcia",
+    recap: "Jose Garcia asked first. Zoë Ng answered.",
+    students: accentStudents,
+    resources: [],
+    followUps: [followUp("jose-garcia", "", "Can Jose Garcia and I work together?")],
+  };
+  const accentWorkspace = { ...unicodeWorkspace, sessions: [accentSession] };
+  // Balanced mode labels students by first name, so only full names and surnames must disappear there.
+  for (const [mode, leaks] of [
+    ["strict", ["Jose", "José", "Garcia", "García", "Zoë", "Zoe"]],
+    ["balanced", ["Garcia", "García", "Zoë Ng", "Zoe Ng"]],
+  ]) {
+    const report = JSON.stringify(sessionReport(accentWorkspace, accentSession.id, { mode }));
+    for (const name of leaks) {
+      assert.ok(!report.includes(name), `${mode} MCP output must not contain the accent variant ${name}`);
+    }
+  }
+}
 const unknownFollowUp = sessionReport(unicodeWorkspace, unicodeSession.id, { mode: "strict" }).studentFollowUps.at(-1);
 assert.equal(unknownFollowUp.studentId, "student-unknown");
 assert.equal(unknownFollowUp.student, "Unknown student");

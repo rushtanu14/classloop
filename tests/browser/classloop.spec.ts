@@ -1424,8 +1424,9 @@ test("individual account can paste personal meeting minutes and track due-date s
   await expect(page.locator(".personal-dashboard .metric-card")).toHaveCount(0);
   await page.getByRole("button", { name: /new personal meeting/i }).first().click();
   await expect(page.getByText(/Session template/i)).toHaveCount(0);
-  await expect(page.getByLabel(/google docs personal template/i)).toBeVisible();
-  await expect(page.getByText(/template link is not connected yet/i)).toBeVisible();
+  // The shipped manifest has no personal template URL, so the card stays hidden instead of showing setup instructions.
+  await expect(page.getByLabel(/google docs personal template/i)).toHaveCount(0);
+  await expect(page.getByText(/template link is not connected yet/i)).toHaveCount(0);
 
   await page.getByLabel(/meeting title/i).fill(`Personal Launch Sync ${runId}`);
   await page.getByLabel(/paste meeting minutes/i).fill(`Meeting title: Personal Launch Sync ${runId}

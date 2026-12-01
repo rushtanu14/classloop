@@ -366,6 +366,38 @@ for (const fixture of [
 }
 
 {
+  // Meet conference records only carry a resource name, so the fallback title includes the record date.
+  const listed = await listIntegrationRecords(
+    teacher,
+    "googlemeet",
+    "",
+    importOptions({
+      googlemeet: previewFor("googlemeet", {
+        conferenceRecords: [
+          { name: "conferenceRecords/first-record", startTime: "2026-07-28T15:00:00Z" },
+          { name: "conferenceRecords/second-record", startTime: "2026-07-30T15:00:00Z" },
+        ],
+      }),
+    }),
+  );
+  assert.deepEqual(listed.records.map((record) => record.title), [
+    "Google Meet classroom record · 2026-07-28",
+    "Google Meet classroom record · 2026-07-30",
+  ]);
+}
+
+{
+  // A new record arriving above the teacher's pick shifts list positions but must not invalidate an unchanged record.
+  const data = { meetings: [{ topic: "Picked meeting", agenda: "Keep me" }] };
+  const options = importOptions({ zoom: () => previewFor("zoom", structuredClone(data)) });
+  const listed = await listIntegrationRecords(teacher, "zoom", "", options);
+  data.meetings.unshift({ topic: "Brand new meeting", agenda: "Arrived later" });
+  const imported = await previewIntegrationDraft(teacher, "zoom", "", listed.records[0].selectionKey, options);
+  assert.match(JSON.stringify(imported), /Picked meeting/);
+  assert.doesNotMatch(JSON.stringify(imported), /Brand new meeting/);
+}
+
+{
   const listed = await listIntegrationRecords(
     teacher,
     "zoom",
@@ -766,6 +798,11 @@ async function loadDetails(integrationId, record, fixtures, binding = connection
     },
   );
   assert.equal(calls[0].args.calendarId, "primary");
+  // A bounded window, so orderBy=startTime does not import the calendar's oldest events.
+  const windowStart = Date.parse(calls[0].args.timeMin);
+  const windowEnd = Date.parse(calls[0].args.timeMax);
+  assert.ok(windowStart < Date.now() && windowEnd > Date.now());
+  assert.equal(Math.round((windowEnd - windowStart) / 86_400_000), 44);
   assert.match(details.fields.notes.join("\n"), /Chemistry review/);
   assert.deepEqual(details.fields.resources, [
     { title: "Chemistry review", url: "https://calendar.google.com/calendar/event?eid=safe" },
@@ -787,15 +824,24 @@ async function loadDetails(integrationId, record, fixtures, binding = connection
         assert.equal(args.conference_record_id, "conference-provider-id");
         assert.equal(args.transcript_id, "transcript-provider-id");
         return {
+          // Real Meet entries name the speaker only by participant resource path.
           transcriptEntries: [
-            { participant: "Maya", text: "I need help with geometric proofs." },
+            {
+              participant: "conferenceRecords/conference-provider-id/participants/participant-provider-id",
+              text: "I need help with geometric proofs.",
+            },
           ],
         };
       },
     },
   );
   assert.equal(calls[0].args.name, "conferenceRecords/conference-provider-id");
-  assert.match(details.fields.transcript, /Maya: I need help with geometric proofs/);
+  assert.equal(details.fields.transcript, "I need help with geometric proofs.");
+  assert.ok(
+    details.warnings.some((warning) => warning.code === "speakers_unavailable"),
+    "Dropped speakers must be flagged instead of silently marking every student quiet.",
+  );
+  assert.equal(JSON.stringify(details).includes("participant-provider-id"), false);
   assert.equal(JSON.stringify(details).includes("transcript-provider-id"), false);
 }
 
@@ -1032,6 +1078,37 @@ await assertRejectsStatus(
   409,
   /connection|refresh/i,
 );
+
+{
+  // An operator who narrows the allowlist loses only optional details, not the whole import.
+  const disabled = Object.assign(new Error("read tool is disabled by the server allowlist."), {
+    statusCode: 409,
+    code: "tool_disabled",
+  });
+  const { details } = await loadDetails(
+    "googlecalendar",
+    { id: "primary", summary: "Primary calendar" },
+    { GOOGLECALENDAR_EVENTS_LIST: disabled },
+  );
+  assert.ok(details.warnings.length >= 1);
+}
+
+{
+  // HTML-aware cleaning: a long <style> block no longer crowds out the text, and plain "<" / ">" text survives.
+  const { details } = await loadDetails(
+    "notion",
+    { id: "11111111-2222-4333-8444-555555555555", title: "Unit plan" },
+    {
+      NOTION_GET_PAGE_MARKDOWN: {
+        markdown: `<!DOCTYPE html><style>${".x{color:red}".repeat(300)}</style><!-- hidden --><p>Check if a &lt; b &amp;&amp; c &gt; d.</p><br/>Compare a < b and c > d too.`,
+      },
+    },
+  );
+  const notes = details.fields.notes.join("\n");
+  assert.match(notes, /Check if a < b && c > d\./);
+  assert.match(notes, /Compare a < b and c > d too\./);
+  assert.doesNotMatch(notes, /color:red|hidden|DOCTYPE|<p>|<br/);
+}
 
 {
   const providerFailure = Object.assign(new Error("raw provider secret"), { statusCode: 502 });

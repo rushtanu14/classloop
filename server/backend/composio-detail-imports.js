@@ -32,18 +32,27 @@ const PROVIDER_LABELS = Object.freeze({
   notion: "Notion",
 });
 
+// Strip markup on a bounded prefix first, then cut to max, so a long <style> block cannot crowd out the text.
+const MAX_PRE_STRIP_CHARS = 20_000;
+
 function cleanText(value, max = MAX_TEXT_CHARS) {
   if (typeof value !== "string") return "";
-  const bounded = value.length > max ? value.slice(0, max) : value;
+  const bound = Math.max(max, MAX_PRE_STRIP_CHARS);
+  const bounded = value.length > bound ? value.slice(0, bound) : value;
   return bounded
     .normalize("NFC")
     .replace(/<script\b[^>]*>[\s\S]*?<\/script>/gi, " ")
     .replace(/<style\b[^>]*>[\s\S]*?<\/style>/gi, " ")
-    .replace(/<[^>]+>/g, " ")
+    .replace(/<!--[\s\S]*?-->/g, " ")
+    .replace(/<![^>]*>/g, " ")
+    // Only real tags: plain text such as "a < b and c > d" keeps its words.
+    .replace(/<\/?[a-z][a-z0-9-]*(?:[\s/][^<>]*)?>/gi, " ")
     .replace(/&nbsp;/gi, " ")
-    .replace(/&amp;/gi, "&")
     .replace(/&lt;/gi, "<")
     .replace(/&gt;/gi, ">")
+    .replace(/&quot;/gi, '"')
+    .replace(/&#39;/g, "'")
+    .replace(/&amp;/gi, "&")
     .replace(/[\u0000-\u0008\u000B\u000C\u000E-\u001F\u007F]/g, "")
     .replace(/[ \t]+/g, " ")
     .replace(/\n{3,}/g, "\n\n")
@@ -377,7 +386,8 @@ export async function loadIntegrationRecordDetails(
       truncated = truncated || Boolean(result.truncated);
       return result.data ?? {};
     } catch (error) {
-      if (error?.statusCode === 409 || error?.statusCode === 401 || error?.statusCode === 403) throw error;
+      // A detail tool the operator left off the allowlist only loses optional details; binding and auth errors still abort.
+      if (error?.code !== "tool_disabled" && [401, 403, 409].includes(error?.statusCode)) throw error;
       warnings.push(genericWarning(integrationId));
       return null;
     }
@@ -445,12 +455,16 @@ export async function loadIntegrationRecordDetails(
   } else if (integrationId === "googlecalendar") {
     const calendarId = firstIdentifier(record, ["id", "calendarId", "calendar_id"]);
     if (calendarId) {
+      // Without a window, orderBy=startTime returns the calendar's oldest events first.
+      const now = Number.isFinite(options.nowMs) ? options.nowMs : Date.now();
       const events = await run("GOOGLECALENDAR_EVENTS_LIST", {
         calendarId: String(calendarId),
         maxResults: 50,
         singleEvents: true,
         showDeleted: false,
         orderBy: "startTime",
+        timeMin: new Date(now - 14 * 24 * 60 * 60 * 1000).toISOString(),
+        timeMax: new Date(now + 30 * 24 * 60 * 60 * 1000).toISOString(),
       });
       const items = allArrays(events, ["items", "events"]);
       fields = mergeFields(fields, {
@@ -480,6 +494,14 @@ export async function loadIntegrationRecordDetails(
           page_size: 100,
         });
         entrySets.push(...allArrays(entries, ["transcriptEntries", "transcript_entries", "entries"]));
+      }
+      // shortcut: Meet entries name speakers only as conferenceRecords/.../participants/... resource paths, which are
+      // dropped; resolve them through a live-validated Meet participants read before claiming speaker attribution.
+      if (entrySets.length && !/^[^:\n]{1,120}: /m.test(transcriptFromEntries(entrySets))) {
+        warnings.push({
+          code: "speakers_unavailable",
+          message: "Google Meet did not return speaker names, so the transcript was imported without speakers. Check participation before publishing.",
+        });
       }
       fields = mergeFields(fields, {
         transcript: transcriptFromEntries(entrySets),

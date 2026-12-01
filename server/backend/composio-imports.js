@@ -320,12 +320,13 @@ function firstText(record, paths, max) {
   }
   return "";
 }
-function titleFor(record, providerLabel) {
+function titleFor(record, providerLabel, occurredAt) {
   for (const path of TITLE_PATHS) {
     const title = firstText(record, [path], MAX_TITLE_CHARS);
     if (title && !PROVIDER_RESOURCE_NAME_PATTERN.test(title)) return title;
   }
-  return `${providerLabel} classroom record`;
+  // Records with only a resource path (e.g. Meet conference records) would otherwise all share one title.
+  return occurredAt ? `${providerLabel} classroom record · ${occurredAt.slice(0, 10)}` : `${providerLabel} classroom record`;
 }
 function validOccurredAt(value) {
   const safe = cleanString(value, 80);
@@ -596,9 +597,9 @@ function normalizeFields(record, integrationId, title) {
 }
 function candidateFor(record, integrationId) {
   const providerLabel = PROVIDER_LABELS[integrationId] ?? "Connected provider";
-  const title = titleFor(record, providerLabel);
-  const subtitle = firstText(record, SUBTITLE_PATHS, MAX_SUBTITLE_CHARS);
   const occurredAt = occurredAtFor(record);
+  const title = titleFor(record, providerLabel, occurredAt);
+  const subtitle = firstText(record, SUBTITLE_PATHS, MAX_SUBTITLE_CHARS);
   const fields = normalizeFields(record, integrationId, title);
   const availableFields = Object.keys(fields);
   return {
@@ -755,8 +756,9 @@ export async function previewIntegrationDraft(
     throw httpError(409, "The provider preview changed. Refresh the records and choose it again.");
   }
   const { candidates, truncated } = sanitizedCandidates(preview, integrationId);
-  const selected = candidates[selection.recordIndex];
-  if (!selected || !safeEqual(selected.fingerprint, selection.fingerprint)) {
+  // The fingerprint binds the record, so a new item arriving above it does not invalidate an unchanged pick.
+  const selected = candidates.find((candidate) => safeEqual(candidate.fingerprint, selection.fingerprint));
+  if (!selected) {
     throw httpError(409, "The selected provider record changed. Refresh the records and choose it again.");
   }
   const detailLoader = options.detailLoader ?? loadIntegrationRecordDetails;
@@ -768,6 +770,7 @@ export async function previewIntegrationDraft(
     {
       executeReadTool: options.executeReadTool,
       runtimeOptions: options.detailRuntimeOptions ?? options.previewOptions,
+      nowMs: Math.trunc(nowMs(options)),
     },
   );
   const fields = mergeIntegrationDraftFields(

@@ -280,7 +280,6 @@ export function classLoopIntegrationCallbackUrl(integrationId, env = process.env
 
 export async function listTeacherConnections(user, options = {}) {
   const env = options.env ?? process.env;
-  const composio = options.composio ?? createComposioRuntimeClient();
   const configured = classLoopComposioIntegrations
     .map((integration) => ({
       integration,
@@ -289,7 +288,9 @@ export async function listTeacherConnections(user, options = {}) {
     .filter(({ authConfigId }) => Boolean(authConfigId));
   const userId = classLoopComposioUserId(user);
   let response = { items: [] };
+  // Only build the client when something is configured, so an unconfigured deployment lists nothing instead of 503.
   if (configured.length) {
+    const composio = options.composio ?? createComposioRuntimeClient();
     try {
       response = await composio.connectedAccounts.list(
         {
@@ -336,13 +337,15 @@ export async function connectTeacherIntegration(user, integrationId, options = {
     return { integrationId, toolkit: integration.toolkit, ...state };
   }
 
+  // Outside the try so a missing CLASSLOOP_PUBLIC_URL surfaces as its 503 instead of a transient-looking 502.
+  const callbackUrl = classLoopIntegrationCallbackUrl(integrationId, env);
   let request;
   try {
     request = await composio.connectedAccounts.link(
       userId,
       authConfigId,
       {
-        callbackUrl: classLoopIntegrationCallbackUrl(integrationId, env),
+        callbackUrl,
         alias: `classloop-${integration.id}`,
         allowMultiple: false,
         experimental: { accountType: "PRIVATE" },
@@ -387,15 +390,11 @@ export function googleResourceId(value, resourceType) {
   }
   const pathParts = url.pathname.split("/").filter(Boolean);
   const dIndex = pathParts.indexOf("d");
-  const eIndex = pathParts.indexOf("e");
-  const candidate =
-    resourceType === "form" && dIndex >= 0 && pathParts[dIndex + 1] === "e"
-      ? pathParts[dIndex + 2]
-      : dIndex >= 0
-        ? pathParts[dIndex + 1]
-        : resourceType === "form" && eIndex >= 0
-          ? pathParts[eIndex + 1]
-          : "";
+  // A published form link (/forms/d/e/... or /forms/e/...) carries a responder id the Forms API cannot read.
+  if (resourceType === "form" && (pathParts[dIndex + 1] === "e" || (dIndex < 0 && pathParts.includes("e")))) {
+    throw httpError(400, "That is the published form link. Paste the form's edit link (docs.google.com/forms/d/<id>/edit) instead.");
+  }
+  const candidate = dIndex >= 0 ? pathParts[dIndex + 1] : "";
   if (!candidate || !/^[A-Za-z0-9_-]{10,200}$/.test(candidate)) {
     throw httpError(400, `Paste a valid Google ${resourceType} link or id.`);
   }
@@ -469,6 +468,10 @@ function sanitizeValue(value, budget, depth = 0) {
         .replace(/([a-z0-9])([A-Z])/g, "$1_$2")
         .replace(/[^a-zA-Z0-9]+/g, "_")
         .toLowerCase();
+      // A non-empty page token means the provider has more records; flag it before the token itself is redacted.
+      if (/(?:next_page_token|next_cursor|next_link)$/.test(normalizedKey) && entryValue !== "" && entryValue != null) {
+        budget.truncated = true;
+      }
       if (SECRET_KEY_PATTERN.test(normalizedKey)) {
         safe[displayKey] = "[redacted]";
       } else {
@@ -564,7 +567,9 @@ export async function executeTeacherIntegrationReadTool(
   const { integration } = integrationForId(integrationId, env);
   const allowedTools = allowedToolsForIntegration(integration, env);
   if (!allowedTools.includes(toolSlug)) {
-    throw httpError(409, `${integration.label} read tool is disabled by the server allowlist.`);
+    throw Object.assign(httpError(409, `${integration.label} read tool is disabled by the server allowlist.`), {
+      code: "tool_disabled",
+    });
   }
   if (/(?:^|_)(?:CREATE|UPDATE|DELETE|SEND|POST|PUBLISH|SHARE)(?:_|$)/.test(toolSlug)) {
     throw httpError(409, `${integration.label} detail import must use a read-only tool.`);

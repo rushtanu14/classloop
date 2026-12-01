@@ -6,7 +6,6 @@ import {
   serializeIntegrationRoster,
   type IntegrationDraftPatch,
   type IntegrationImportFormState,
-  type IntegrationRecordCandidate,
 } from "../src/integration-imports.js";
 
 const emptyForm: IntegrationImportFormState = {
@@ -69,7 +68,7 @@ function makePatch(fields: IntegrationDraftPatch["fields"]): IntegrationDraftPat
   assert.equal(
     serialized.value,
     [
-      "Lesson plan — https://example.com/lesson",
+      "Lesson plan — https://example.com/lesson#section",
       "https://example.com/worksheet?week=2",
     ].join("\n"),
   );
@@ -192,15 +191,41 @@ function makePatch(fields: IntegrationDraftPatch["fields"]): IntegrationDraftPat
 }
 
 {
-  const candidate: IntegrationRecordCandidate = {
-    selectionKey: "record-1",
-    integrationId: "google-drive",
-    title: "Unit 3 lesson",
-    subtitle: "Updated today",
-    occurredAt: "2026-07-29T18:00:00.000Z",
-    availableFields: ["title", "notes", "resources"],
-  };
-  assert.equal(candidate.availableFields[1], "notes");
+  // Two students can share a name; different emails keep both (with a warning), in serialization and in merges.
+  const serialized = serializeIntegrationRoster([
+    { name: "Jordan Lee", email: "jordan.one@example.edu" },
+    { name: "Jordan Lee", email: "jordan.two@example.edu" },
+    { name: "Jordan Lee" },
+  ]);
+  assert.equal(serialized.value, ["Jordan Lee, jordan.one@example.edu", "Jordan Lee, jordan.two@example.edu"].join("\n"));
+  assert.equal(serialized.warnings.length, 1);
+  assert.match(serialized.warnings[0] ?? "", /separate student/);
+
+  const merged = applyIntegrationDraftPatch(
+    { ...emptyForm, roster: "Jordan Lee, jordan.one@example.edu" },
+    makePatch({ roster: [{ name: "Jordan Lee", email: "jordan.two@example.edu" }] }),
+    { ...createDefaultIntegrationFieldDecisions(makePatch({ roster: "x" })), roster: { include: true, mode: "append" } },
+  );
+  assert.equal(merged.roster, ["Jordan Lee, jordan.one@example.edu", "Jordan Lee, jordan.two@example.edu"].join("\n"));
+}
+
+{
+  // Fragments are kept on the stored URL but ignored for duplicates; URLs inside provider titles are dropped.
+  const serialized = serializeIntegrationResources([
+    { title: "Doc heading", url: "https://docs.example.com/edit#heading=h.x" },
+    { title: "Same doc", url: "https://docs.example.com/edit" },
+    { title: "notes https://evil.example/x", url: "https://example.com/notes" },
+  ]);
+  assert.equal(
+    serialized.value,
+    ["Doc heading — https://docs.example.com/edit#heading=h.x", "notes — https://example.com/notes"].join("\n"),
+  );
+  const merged = applyIntegrationDraftPatch(
+    { ...emptyForm, resources: "Doc — https://docs.example.com/edit#heading=h.x" },
+    makePatch({ resources: [{ title: "Doc again", url: "https://docs.example.com/edit#other" }] }),
+    { ...createDefaultIntegrationFieldDecisions(makePatch({ resources: "x" })), resources: { include: true, mode: "append" } },
+  );
+  assert.equal(merged.resources, "Doc — https://docs.example.com/edit#heading=h.x", "fragment-only differences are duplicates");
 }
 
 console.log("integration import merge tests passed");

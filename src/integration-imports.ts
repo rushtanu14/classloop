@@ -1,3 +1,5 @@
+import { extractUrls } from "./data.js";
+
 export const INTEGRATION_IMPORT_FIELDS = [
   "title",
   "transcript",
@@ -120,13 +122,39 @@ function normalizeHttpUrl(value: unknown): string | null {
       return null;
     }
 
-    parsed.hash = "";
     if (parsed.pathname.length > 1) {
       parsed.pathname = parsed.pathname.replace(/\/+$/u, "");
     }
+    // The fragment stays ("#heading=h.x", hash-routed lessons); urlDedupeKey ignores it.
     return parsed.toString();
   } catch {
     return null;
+  }
+}
+
+function urlDedupeKey(url: string): string {
+  return url.replace(/#.*$/u, "");
+}
+
+// Same-name rows are one student only when either row lacks an email; two "Jordan Lee" rows with
+// different emails are two students (the core parser then raises its duplicate-name review).
+class RosterSeen {
+  private readonly emails = new Set<string>();
+  private readonly namesToEmails = new Map<string, Set<string>>();
+
+  isDuplicate(name: string, email: string | null) {
+    if (email && this.emails.has(email)) return true;
+    const seen = name ? this.namesToEmails.get(name) : undefined;
+    return Boolean(seen && (!email || seen.has("")));
+  }
+
+  sharesNameWithOtherEmail(name: string) {
+    return Boolean(name && this.namesToEmails.has(name));
+  }
+
+  add(name: string, email: string | null) {
+    if (email) this.emails.add(email);
+    if (name) this.namesToEmails.set(name, (this.namesToEmails.get(name) ?? new Set()).add(email ?? ""));
   }
 }
 
@@ -135,8 +163,7 @@ export function serializeIntegrationRoster(
 ): SerializedIntegrationField {
   const lines: string[] = [];
   const warnings: string[] = [];
-  const seenEmails = new Set<string>();
-  const seenNames = new Set<string>();
+  const seen = new RosterSeen();
 
   entries.forEach((entry, index) => {
     const name = cleanSingleLine(entry.name, 160);
@@ -153,15 +180,12 @@ export function serializeIntegrationRoster(
     }
 
     const nameKey = normalizeName(name);
-    if (
-      (email && seenEmails.has(email)) ||
-      (nameKey && seenNames.has(nameKey))
-    ) {
-      return;
+    if (seen.isDuplicate(nameKey, email)) return;
+    if (seen.sharesNameWithOtherEmail(nameKey)) {
+      warnings.push(`Kept roster item ${index + 1} as a separate student: another "${name}" has a different email.`);
     }
 
-    if (email) seenEmails.add(email);
-    if (nameKey) seenNames.add(nameKey);
+    seen.add(nameKey, email);
     lines.push(name && email ? `${name}, ${email}` : name || email || "");
   });
 
@@ -181,10 +205,14 @@ export function serializeIntegrationResources(
       warnings.push(`Skipped resource item ${index + 1} because its URL is invalid.`);
       return;
     }
-    if (seenUrls.has(url)) return;
+    if (seenUrls.has(urlDedupeKey(url))) return;
 
-    seenUrls.add(url);
-    const title = cleanSingleLine(entry.title, 200);
+    seenUrls.add(urlDedupeKey(url));
+    // A provider title like "notes https://evil.example" must not add a second link to the line.
+    const title = cleanSingleLine(
+      typeof entry.title === "string" ? entry.title.replace(/https?:\/\/\S+/giu, " ") : entry.title,
+      200,
+    );
     lines.push(title ? `${title} — ${url}` : url);
   });
 
@@ -226,12 +254,11 @@ function resourceRecordsFromText(value: string): IntegrationResourceRecord[] {
     .map((line) => line.trim())
     .filter(Boolean)
     .map((line) => {
-      const urlMatch = line.match(/https?:\/\/[^\s<>"']+/iu);
-      if (!urlMatch) return { title: line, url: "" };
+      const [rawUrl] = extractUrls(line);
+      if (!rawUrl) return { title: line, url: "" };
 
-      const rawUrl = urlMatch[0].replace(/[),.;!?]+$/u, "");
       const title = line
-        .slice(0, urlMatch.index)
+        .slice(0, line.indexOf(rawUrl))
         .replace(/[\s:–—-]+$/u, "")
         .trim();
       return { title, url: rawUrl };
@@ -343,22 +370,16 @@ function appendRoster(existingValue: string, patchValue: string): string {
   if (!additions.length) return existing;
 
   const existingLines = existing ? existing.split("\n").filter(Boolean) : [];
-  const seenEmails = new Set<string>();
-  const seenNames = new Set<string>();
+  const seen = new RosterSeen();
   existingLines.forEach((line) => {
     const identity = rosterIdentity(line);
-    if (identity.email) seenEmails.add(identity.email);
-    if (identity.name) seenNames.add(identity.name);
+    seen.add(identity.name, identity.email);
   });
 
   const newLines = additions.filter((line) => {
     const identity = rosterIdentity(line);
-    const duplicate =
-      Boolean(identity.email && seenEmails.has(identity.email)) ||
-      Boolean(identity.name && seenNames.has(identity.name));
-    if (duplicate) return false;
-    if (identity.email) seenEmails.add(identity.email);
-    if (identity.name) seenNames.add(identity.name);
+    if (seen.isDuplicate(identity.name, identity.email)) return false;
+    seen.add(identity.name, identity.email);
     return true;
   });
 
@@ -367,7 +388,8 @@ function appendRoster(existingValue: string, patchValue: string): string {
 
 function resourceUrlFromLine(line: string): string | null {
   const [entry] = resourceRecordsFromText(line);
-  return entry ? normalizeHttpUrl(entry.url) : null;
+  const url = entry ? normalizeHttpUrl(entry.url) : null;
+  return url ? urlDedupeKey(url) : null;
 }
 
 function appendResources(existingValue: string, patchValue: string): string {

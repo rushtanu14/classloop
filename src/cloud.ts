@@ -101,7 +101,6 @@ const passwordResetRequestMessage =
   "If a ClassLoop cloud account exists for that email, a password reset email will be sent.";
 
 let supabaseClient: SupabaseClient | null = null;
-let supabaseClientPromise: Promise<SupabaseClient> | null = null;
 let passwordRecoverySessionPromise: Promise<SupabaseSession | null> | null = null;
 
 export function getBackendStatus(): BackendStatus {
@@ -137,19 +136,28 @@ function timedFetch(input: RequestInfo | URL, init?: RequestInit) {
   return fetch(input, { ...init, signal: init?.signal ?? AbortSignal.timeout(cloudRequestTimeoutMs) });
 }
 
+// Shares one in-flight load but forgets a failed one, so a chunk that failed to download once is fetched again next call.
+export function memoizeUntilRejected<T>(load: () => Promise<T>) {
+  let pending: Promise<T> | null = null;
+  return () =>
+    (pending ??= load().catch((error: unknown) => {
+      pending = null;
+      throw error;
+    }));
+}
+
+const importSupabase = memoizeUntilRejected(() => import("@supabase/supabase-js"));
+
 export async function getSupabaseClient() {
   if (supabaseClient) return supabaseClient;
   if (!supabaseUrl || !supabaseAnonKey) return null;
-  supabaseClientPromise ??= import("@supabase/supabase-js").then(({ createClient }) => {
-    supabaseClient ??= createClient(supabaseUrl, supabaseAnonKey, { global: { fetch: timedFetch } });
-    return supabaseClient;
-  });
-  return supabaseClientPromise;
+  const { createClient } = await importSupabase();
+  supabaseClient ??= createClient(supabaseUrl, supabaseAnonKey, { global: { fetch: timedFetch } });
+  return supabaseClient;
 }
 
 export function __setSupabaseClientForTests(client: SupabaseClient | null) {
   supabaseClient = client;
-  supabaseClientPromise = null;
   passwordRecoverySessionPromise = null;
 }
 

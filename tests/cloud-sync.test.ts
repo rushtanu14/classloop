@@ -14,6 +14,7 @@ import {
   isCloudConflictError,
   isSameCloudVersion,
   isStripeBillingPortalUrl,
+  memoizeUntilRejected,
   patchCloudWorkspaceState,
   putCloudWorkspaceState,
   rememberSyncedCloudVersion,
@@ -798,3 +799,15 @@ delete recoveryWindow.location;
 
 globalThis.fetch = originalFetch;
 __setSupabaseClientForTests(null);
+
+// A failed Supabase chunk import must not stick: the next sign-in or sync call retries it.
+let supabaseImports = 0;
+const importOnce = memoizeUntilRejected(async () => {
+  supabaseImports += 1;
+  if (supabaseImports === 1) throw new Error("Failed to fetch dynamically imported module");
+  return "supabase-module";
+});
+await assertRejects(importOnce(), /dynamically imported module/, "the first, failing import should reject");
+assertEqual(await importOnce(), "supabase-module", "the next call should retry the failed import");
+assertEqual(await importOnce(), "supabase-module", "a loaded module should stay cached");
+assertEqual(supabaseImports, 2, "only the failed import should be retried");

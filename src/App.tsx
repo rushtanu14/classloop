@@ -3395,10 +3395,10 @@ function App() {
     failureTitle: string,
     patch: (remote: Partial<CloudWorkspaceState>) => Partial<CloudWorkspaceState> | null,
   ): Promise<CloudCopySyncResult> => {
-    // Free accounts do not sync, so there is no cloud copy to keep in step.
-    if (!isPaidPlan(billingProfile)) return "skipped";
     const cloudSession = await getCloudSession().catch(() => null);
     if (normalizeEmail(cloudSession?.user.email ?? "") !== normalizeEmail(ownerEmail)) return "skipped";
+    // Checked after the session: without one the plan is unknown, so signing in is the right advice.
+    if (!isPaidPlan(billingProfile)) return "pro_required";
     try {
       await patchOwnerCloudState(ownerEmail, (remote) => (remote ? patch(remote) : null));
       return "synced";
@@ -14516,14 +14516,15 @@ function TeacherAnalytics({ sessions }: { sessions: Session[] }) {
   );
 }
 
-type CloudCopySyncResult = "synced" | "skipped" | "failed";
+type CloudCopySyncResult = "synced" | "skipped" | "pro_required" | "failed";
 
 // The client cannot tell whether a cloud copy exists, so only say it may be untouched.
 function cloudCopyUnchangedNote(result: CloudCopySyncResult) {
   if (result === "synced" || !getBackendStatus().supabaseConfigured) return "";
-  return result === "failed"
-    ? " The ClassLoop cloud copy could not be updated, so another device may still restore this data."
-    : " Any ClassLoop cloud copy was not changed because cloud sync is not signed in on this device; sign in to cloud sync and repeat this to remove it there.";
+  if (result === "failed") return " The ClassLoop cloud copy could not be updated, so another device may still restore this data.";
+  if (result === "pro_required")
+    return " Any ClassLoop cloud copy was not changed because cloud sync is a Pro feature; to remove it there, upgrade to Pro and repeat this, or contact ClassLoop support.";
+  return " Any ClassLoop cloud copy was not changed because cloud sync is not signed in on this device; sign in to cloud sync and repeat this to remove it there.";
 }
 
 function PrivacyControlsPage({

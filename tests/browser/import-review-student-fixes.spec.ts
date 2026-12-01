@@ -456,8 +456,8 @@ test.describe("import, review, publish, student and privacy fixes", () => {
     );
     const retentionStatus = page.getByRole("status").filter({ hasText: /Deleted 1 expired session/i });
     await expect(retentionStatus).toBeVisible();
-    // Playwright builds with Supabase configured, and this local teacher has no cloud session.
-    await expect(retentionStatus).toContainText(/cloud copy was not changed/i);
+    // Playwright builds with Supabase configured, and this local teacher has no cloud session, so the plan is unknown.
+    await expect(retentionStatus).toContainText(/cloud copy was not changed because cloud sync is not signed in/i);
 
     await respondToConfirm(
       page,
@@ -467,7 +467,7 @@ test.describe("import, review, publish, student and privacy fixes", () => {
     );
     const deleteStatus = page.getByRole("status").filter({ hasText: /deleted on this device/i });
     await expect(deleteStatus).toBeVisible();
-    await expect(deleteStatus).toContainText(/cloud copy was not changed/i);
+    await expect(deleteStatus).toContainText(/cloud copy was not changed because cloud sync is not signed in/i);
   });
 
   test("retention does not call a published session that is also the open draft an unpublished draft", async ({ page }) => {

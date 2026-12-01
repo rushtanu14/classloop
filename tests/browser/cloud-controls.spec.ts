@@ -664,6 +664,15 @@ test.describe("Cloud workspace controls", () => {
     await expect(page.getByText("Downloaded this account's cloud workspace to this device.")).toBeVisible();
     await page.getByRole("button", { name: /^classes$/i }).click();
     await expect(page.getByText(cloudClassName, { exact: true })).toBeVisible();
+
+    // A signed-in Free teacher must hear that cloud deletion needs Pro, not that they should sign in again.
+    await page.getByRole("button", { name: /^privacy$/i }).click();
+    const clearConfirm = handleNextConfirm(page, "accept");
+    await page.getByRole("button", { name: /delete all class data/i }).click();
+    await expect(clearConfirm).resolves.toMatch(/Delete this teacher workspace's sessions/);
+    const clearStatus = page.getByRole("status").filter({ hasText: /deleted on this device/i });
+    await expect(clearStatus).toContainText(/cloud copy was not changed because cloud sync is a Pro feature/i);
+    await expect(clearStatus).not.toContainText(/sign in/i);
     expect(cloud.cloudStateCalls.filter((call) => call.method === "PUT")).toEqual([]);
     expect(cloud.cloudStateCalls.filter((call) => call.method === "GET")).toHaveLength(1);
   });

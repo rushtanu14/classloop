@@ -1,5 +1,5 @@
 import { createCipheriv, createDecipheriv, createHash, randomBytes, timingSafeEqual } from "node:crypto";
-import { loadIntegrationRecordDetails, mergeIntegrationDraftFields } from "./composio-detail-imports.js";
+import { loadIntegrationRecordDetails, mergeIntegrationDraftFields, rosterFromRows } from "./composio-detail-imports.js";
 import { classLoopComposioUserId, previewTeacherIntegration } from "./composio-runtime.js";
 import { httpError } from "./api/_shared.js";
 const SELECTION_PREFIX = "clsi1";
@@ -528,20 +528,7 @@ function sheetRoster(record) {
   if (values.every((row) => row && typeof row === "object" && !Array.isArray(row))) {
     return values.map(rosterPerson).filter(Boolean);
   }
-  if (!values.every(Array.isArray)) return [];
-  const rows = values.slice(0, MAX_ROSTER_ITEMS + 1);
-  const header = rows[0].map((cell) => cleanString(cell, 80).toLowerCase());
-  const nameIndex = header.findIndex((cell) => /(?:student\s*)?name/.test(cell));
-  const emailIndex = header.findIndex((cell) => /e-?mail/.test(cell));
-  const hasHeader = nameIndex >= 0 || emailIndex >= 0;
-  return rows.slice(hasHeader ? 1 : 0).map((row) => {
-    const name = cleanString(row[nameIndex >= 0 ? nameIndex : 0], 120);
-    const rawEmail = cleanString(row[emailIndex >= 0 ? emailIndex : 1], 254);
-    const email = safeEmail(rawEmail);
-    if (rawEmail && !email) return null;
-    if (!name) return null;
-    return email ? { name, email } : { name };
-  }).filter(Boolean);
+  return rosterFromRows(values);
 }
 function rosterFor(record, integrationId) {
   let people = [];

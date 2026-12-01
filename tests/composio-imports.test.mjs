@@ -704,7 +704,9 @@ async function loadDetails(integrationId, record, fixtures, binding = connection
         ],
       },
       GOOGLE_CLASSROOM_COURSE_WORK_LIST: {
-        courseWork: [{ title: "Cell division essay", description: "Due Friday" }],
+        courseWork: [
+          { title: "Cell division essay", description: "Due Friday", dueDate: { year: 2026, month: 7, day: 31 } },
+        ],
       },
       GOOGLE_CLASSROOM_COURSE_WORK_MATERIALS_LIST: {
         courseWorkMaterial: [
@@ -723,7 +725,7 @@ async function loadDetails(integrationId, record, fixtures, binding = connection
   ]);
   assert.equal(calls.every((call) => call.args.courseId === "course-provider-id"), true);
   assert.deepEqual(details.fields.roster, [{ name: "Priya Mehta", email: "priya@example.edu" }]);
-  assert.match(details.fields.notes.join("\n"), /Cell division essay/);
+  assert.match(details.fields.notes.join("\n"), /Cell division essay — Due Friday · 2026-07-31/);
   assert.deepEqual(details.fields.resources, [
     { title: "Slides", url: "https://school.example/mitosis" },
   ]);
@@ -803,7 +805,7 @@ async function loadDetails(integrationId, record, fixtures, binding = connection
   const windowEnd = Date.parse(calls[0].args.timeMax);
   assert.ok(windowStart < Date.now() && windowEnd > Date.now());
   assert.equal(Math.round((windowEnd - windowStart) / 86_400_000), 44);
-  assert.match(details.fields.notes.join("\n"), /Chemistry review/);
+  assert.match(details.fields.notes.join("\n"), /Chemistry review — Bring goggles\. · 2026-07-30T17:00:00Z/);
   assert.deepEqual(details.fields.resources, [
     { title: "Chemistry review", url: "https://calendar.google.com/calendar/event?eid=safe" },
   ]);
@@ -893,17 +895,43 @@ async function loadDetails(integrationId, record, fixtures, binding = connection
 }
 
 {
+  // "Name | Period" has no e-mail column: column B must not be read as an e-mail (which dropped every row).
+  const sheet = { spreadsheetId: "sheet-provider-id", properties: { title: "Period 4 roster" } };
+  const namePeriod = await loadDetails("googlesheets", sheet, {
+    GOOGLESHEETS_VALUES_GET: { values: [["Name", "Period"], ["Aaliyah Carter", "4"], ["Danny Reyes", "4"]] },
+  });
+  assert.deepEqual(namePeriod.details.fields.roster, [{ name: "Aaliyah Carter" }, { name: "Danny Reyes" }]);
+  // First/Last sheets keep full names instead of first names only.
+  const firstLast = await loadDetails("googlesheets", sheet, {
+    GOOGLESHEETS_VALUES_GET: {
+      values: [["First Name", "Last Name", "Email"], ["Aaliyah", "Carter", "aaliyah@example.edu"]],
+    },
+  });
+  assert.deepEqual(firstLast.details.fields.roster, [{ name: "Aaliyah Carter", email: "aaliyah@example.edu" }]);
+  // "Username" or "Parent name" is not the student-name column.
+  const parentFirst = await loadDetails("googlesheets", sheet, {
+    GOOGLESHEETS_VALUES_GET: { values: [["Parent name", "Student Name", "Email"], ["Pat Carter", "Aaliyah Carter", "aaliyah@example.edu"]] },
+  });
+  assert.deepEqual(parentFirst.details.fields.roster, [{ name: "Aaliyah Carter", email: "aaliyah@example.edu" }]);
+  // An invalid value in a real Email column still drops the row.
+  const badEmail = await loadDetails("googlesheets", sheet, {
+    GOOGLESHEETS_VALUES_GET: { values: [["Name", "Email"], ["Aaliyah Carter", "not-an-email"], ["Danny Reyes", "danny@example.edu"]] },
+  });
+  assert.deepEqual(badEmail.details.fields.roster, [{ name: "Danny Reyes", email: "danny@example.edu" }]);
+}
+
+{
   const { calls, details } = await loadDetails(
     "googletasks",
     { id: "task-list-provider-id", title: "Teacher follow-ups" },
     {
       GOOGLETASKS_LIST_TASKS: {
-        items: [{ title: "Check lab reports", notes: "Before Friday" }],
+        items: [{ title: "Check lab reports", notes: "Before Friday", due: "2026-07-31T00:00:00.000Z" }],
       },
     },
   );
   assert.equal(calls[0].args.tasklistId, "task-list-provider-id");
-  assert.match(details.fields.notes.join("\n"), /Check lab reports/);
+  assert.match(details.fields.notes.join("\n"), /Check lab reports — Before Friday · 2026-07-31/);
 }
 
 {
@@ -928,7 +956,7 @@ async function loadDetails(integrationId, record, fixtures, binding = connection
     { id: 42, name: "Physics" },
     {
       CANVAS_GET_ALL_ASSIGNMENTS: {
-        assignments: [{ name: "Momentum worksheet", description: "Due next class" }],
+        assignments: [{ name: "Momentum worksheet", description: "Due next class", due_at: "2026-08-03T23:59:00Z" }],
       },
       CANVAS_LIST_ANNOUNCEMENTS: {
         announcements: [{ title: "Lab reminder", message: "Bring goggles" }],
@@ -937,7 +965,7 @@ async function loadDetails(integrationId, record, fixtures, binding = connection
   );
   assert.equal(calls[0].args.course_id, "42");
   assert.deepEqual(calls[1].args.context_codes, ["course_42"]);
-  assert.match(details.fields.notes.join("\n"), /Momentum worksheet/);
+  assert.match(details.fields.notes.join("\n"), /Momentum worksheet — Due next class · 2026-08-03T23:59:00Z/);
   assert.match(details.fields.notes.join("\n"), /Lab reminder/);
 }
 

@@ -235,8 +235,9 @@ function redactFreeText(session: Session, value: unknown, mode: RedactionMode, m
       ...(student.aliases ?? []),
       ...(mode === "strict" ? strictNameVariants(student.name) : []),
     ])
-      .map((name) => name.normalize("NFC").replace(/\s+/g, " ").trim().toLowerCase())
-      .filter((name) => name.length >= 2)
+      .map((name) => foldMarks(name).replace(/\s+/g, " ").trim().toLowerCase())
+      // Length is counted composed: NFD splits a one-syllable Hangul name (이, 김) into jamo.
+      .filter((name) => name.normalize("NFC").length >= 2)
       // A variant two students share ("Maya", "Reyes") names neither of them.
       .forEach((name) => labels.set(name, labels.has(name) && labels.get(name) !== label ? "Student" : label));
   });
@@ -244,15 +245,25 @@ function redactFreeText(session: Session, value: unknown, mode: RedactionMode, m
 
   // One longest-first pass so "Mary" cannot split "Mary-Kate Olsen"; Unicode guards because \b is ASCII-only.
   // Chinese and Japanese names sit inside unspaced text, so they match without word guards.
+  // Text is matched in NFD with optional marks after each character, so "Jose Garcia" and "José García" both hit,
+  // the same accent folding the parser uses when it resolves speakers to the roster.
   const names = [...labels.keys()]
     .sort((left, right) => right.length - left.length)
-    .map((name) =>
-      /[\p{Script=Han}\p{Script=Hiragana}\p{Script=Katakana}]/u.test(name)
-        ? escapeRegExp(name)
-        : `(?<![\\p{L}\\p{N}_])${escapeRegExp(name)}(?![\\p{L}\\p{N}_])`,
-    );
+    .map((name) => {
+      const body = [...name].map((char) => `${escapeRegExp(char)}\\p{M}*`).join("");
+      return /[\p{Script=Han}\p{Script=Hiragana}\p{Script=Katakana}]/u.test(name)
+        ? body
+        : `(?<![\\p{L}\\p{M}\\p{N}_])${body}(?![\\p{L}\\p{M}\\p{N}_])`;
+    });
   const pattern = new RegExp(names.join("|"), "giu");
-  return text.replace(pattern, (match) => labels.get(match.toLowerCase()) ?? "Student");
+  return text
+    .normalize("NFD")
+    .replace(pattern, (match) => labels.get(foldMarks(match).toLowerCase()) ?? "Student")
+    .normalize("NFC");
+}
+
+function foldMarks(value: string) {
+  return value.normalize("NFD").replace(/\p{M}/gu, "");
 }
 
 function countParticipationByType(session: Session) {

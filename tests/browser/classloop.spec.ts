@@ -526,6 +526,7 @@ async function mockLiveCaptureDevices(page: Page) {
           constructor(kind = "audio") {
             this.kind = kind;
             this.stopped = false;
+            this.onended = null;
             this.id = "capture-track-" + (captureTracks.length + 1);
             captureTracks.push(this);
           }
@@ -546,6 +547,12 @@ async function mockLiveCaptureDevices(page: Page) {
         }
         const makeStream = (kind = "audio") => new MockMediaStream([new MockMediaStreamTrack(kind)]);
         window.__CLASSLOOP_CAPTURE_TRACKS__ = captureTracks;
+        // Simulates the browser's own "Stop sharing" button: the track ends without ClassLoop calling stop().
+        window.__CLASSLOOP_END_SHARE__ = () => {
+          const track = captureTracks[captureTracks.length - 1];
+          track.stopped = true;
+          if (track.onended) track.onended();
+        };
         Object.defineProperty(window, "MediaStream", { configurable: true, value: MockMediaStream });
         Object.defineProperty(navigator, "mediaDevices", {
           configurable: true,
@@ -554,13 +561,14 @@ async function mockLiveCaptureDevices(page: Page) {
               window.__CLASSLOOP_GET_USER_MEDIA_CALLS__ = (window.__CLASSLOOP_GET_USER_MEDIA_CALLS__ || 0) + 1;
               return makeStream("audio");
             },
-            getDisplayMedia: async () => makeStream("video"),
+            getDisplayMedia: async () => makeStream(window.__CLASSLOOP_DISPLAY_KIND__ || "video"),
           },
         });
 
         class MockMediaRecorder {
           static isTypeSupported() { return true; }
           constructor() {
+            window.__CLASSLOOP_RECORDERS__ = (window.__CLASSLOOP_RECORDERS__ || 0) + 1;
             this.state = "inactive";
             this.mimeType = "audio/webm";
             this.ondataavailable = null;
@@ -590,6 +598,8 @@ async function mockLiveCaptureDevices(page: Page) {
             this.onend = null;
           }
           start() {
+            window.__CLASSLOOP_SPEECH__ = this;
+            window.__CLASSLOOP_SPEECH_STARTS__ = (window.__CLASSLOOP_SPEECH_STARTS__ || 0) + 1;
             setTimeout(() => {
               if (!this.onresult) return;
               const result = { isFinal: true, 0: { transcript: "Maya said um the ratio is noisy but clear enough for Friday homework" } };
@@ -2256,8 +2266,23 @@ test("verified Pro can use online live capture with missing-audio and recorder-f
   await page.getByLabel(/permission to capture audio notes/i).check();
   await page.getByRole("button", { name: /start capture/i }).click();
   await expect(page.getByText(/no meeting audio track was shared/i)).toBeVisible();
+  await expect(page.getByText(/Live text comes from this device's microphone only/i)).toBeVisible();
   await expect(page.getByText(/No voiceprints are created/i)).toBeVisible();
   await expect(page.getByText(/unknown voice segments/i)).toBeVisible();
+  // Live text is reviewable in online mode, and a video-only share never starts an audio recorder.
+  await expect(page.getByLabel(/paste transcript text/i)).toHaveValue(/ratio is noisy/);
+  expect(await page.evaluate(() => (window as unknown as { __CLASSLOOP_RECORDERS__?: number }).__CLASSLOOP_RECORDERS__ ?? 0)).toBe(0);
+  // Chrome ends continuous recognition after silence; ClassLoop listens again while capture runs.
+  const speechStarts = () =>
+    page.evaluate(() => (window as unknown as { __CLASSLOOP_SPEECH_STARTS__?: number }).__CLASSLOOP_SPEECH_STARTS__ ?? 0);
+  const endSpeech = () =>
+    page.evaluate(() => {
+      const recognition = (window as unknown as { __CLASSLOOP_SPEECH__?: { onend: (() => void) | null } }).__CLASSLOOP_SPEECH__;
+      recognition?.onend?.();
+    });
+  expect(await speechStarts()).toBe(1);
+  await endSpeech();
+  expect(await speechStarts()).toBe(2);
   await expect
     .poll(() =>
       page.evaluate(() => {
@@ -2270,9 +2295,23 @@ test("verified Pro can use online live capture with missing-audio and recorder-f
       }),
     )
     .toBe(false);
+  // Ending the share from the browser bar finishes the capture, and recognition is not restarted afterwards.
+  await page.evaluate(() => (window as unknown as { __CLASSLOOP_END_SHARE__: () => void }).__CLASSLOOP_END_SHARE__());
+  await expect(page.getByText(/Online meeting capture stopped/i)).toBeVisible();
+  await expect(page.getByRole("button", { name: /start capture/i })).toBeEnabled();
+  await endSpeech();
+  expect(await speechStarts()).toBe(2);
+
+  // With shared audio the recording is kept for local playback.
+  await page.evaluate(() => {
+    (window as unknown as { __CLASSLOOP_DISPLAY_KIND__: string }).__CLASSLOOP_DISPLAY_KIND__ = "audio";
+  });
+  await page.getByRole("button", { name: /start capture/i }).click();
+  await expect(page.getByText(/recording the shared audio for local playback/i)).toBeVisible();
   await page.waitForTimeout(80);
   await page.getByRole("button", { name: /^stop$/i }).click();
   await expect(page.getByText(/Online meeting capture stopped/i)).toBeVisible();
+  await expect(page.getByText(/Recording ready/i)).toBeVisible();
 
   await page.evaluate(() => {
     Object.defineProperty(window, "MediaRecorder", {
@@ -2318,7 +2357,8 @@ test("verified Pro can use online live capture with missing-audio and recorder-f
   await page.getByRole("button", { name: /generate draft/i }).click();
   await expect(page.locator(".review-page")).toBeVisible({ timeout: 20_000 });
   await page.getByRole("tab", { name: /roster & matching/i }).click();
-  await expect(page.getByRole("heading", { name: /Unknown meeting voice/i })).toBeVisible();
+  // Restarted recognition and the second capture add more unknown voice segments.
+  await expect(page.getByRole("heading", { name: /Unknown meeting voice/i }).first()).toBeVisible();
 });
 
 test("Stripe payment link starts checkout without unlocking Pro first", async ({ page }, testInfo) => {

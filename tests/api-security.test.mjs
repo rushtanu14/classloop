@@ -529,8 +529,6 @@ try {
   });
   assert.equal(JSON.stringify(publicEmailStatus).includes("private-"), false);
   assert.equal("localMcp" in publicStatus, false, "Public status must not expose local MCP diagnostics.");
-  assert.equal("composio" in publicStatus, false, "Public status must not expose Composio setup diagnostics.");
-  assert.equal(JSON.stringify(publicStatus).includes("COMPOSIO_"), false, "Public status must not expose operator env names.");
 } finally {
   for (const [key, value] of Object.entries(preservedPublicStatusEmailEnv)) {
     if (value === undefined) delete process.env[key];
@@ -1171,23 +1169,6 @@ assert.deepEqual(
   ["", "", "https://docs.google.com/d/abc"],
   "Submission links must be http(s); older free-text values are blanked instead of failing the whole sync",
 );
-
-const preservedIntegrationsFlag = process.env.CLASSLOOP_INTERNAL_INTEGRATIONS;
-try {
-  delete process.env.CLASSLOOP_INTERNAL_INTEGRATIONS;
-  for (const route of ["integrations/connect", "integrations/connections", "integrations/import-preview", "integrations/records"]) {
-    const gatedResponse = mockResponse();
-    await apiDispatcher({ ...mockRequest({ method: "POST" }), query: { route } }, gatedResponse);
-    assert.equal(gatedResponse.statusCode, 404, `${route} must stay dark without CLASSLOOP_INTERNAL_INTEGRATIONS=1`);
-  }
-  process.env.CLASSLOOP_INTERNAL_INTEGRATIONS = "1";
-  const enabledResponse = mockResponse();
-  await apiDispatcher({ ...mockRequest({ method: "GET" }), query: { route: "integrations/connect" } }, enabledResponse);
-  assert.equal(enabledResponse.statusCode, 405, "With the internal flag the Composio route reaches its handler");
-} finally {
-  if (preservedIntegrationsFlag === undefined) delete process.env.CLASSLOOP_INTERNAL_INTEGRATIONS;
-  else process.env.CLASSLOOP_INTERNAL_INTEGRATIONS = preservedIntegrationsFlag;
-}
 
 const preservedFeedbackEnv = {
   SUPABASE_URL: process.env.SUPABASE_URL,

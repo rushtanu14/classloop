@@ -11,10 +11,6 @@ import {
   filestackUploadSessionHandler,
 } from "../server/backend/api/file-uploads.js";
 import freeResources from "../server/backend/api/free-resources.js";
-import integrationsConnect from "../server/backend/api/integrations/connect.js";
-import integrationsConnections from "../server/backend/api/integrations/connections.js";
-import integrationsImportPreview from "../server/backend/api/integrations/import-preview.js";
-import integrationsRecords from "../server/backend/api/integrations/records.js";
 import integrationsStatus from "../server/backend/api/integrations/status.js";
 import profile from "../server/backend/api/profile.js";
 import supabaseKeepalive from "../server/backend/api/ops/supabase-keepalive.js";
@@ -38,10 +34,6 @@ const handlers = new Map([
   ["file-uploads/remove", filestackRemoveHandler],
   ["file-uploads/session", filestackUploadSessionHandler],
   ["free-resources", freeResources],
-  ["integrations/connect", integrationsConnect],
-  ["integrations/connections", integrationsConnections],
-  ["integrations/import-preview", integrationsImportPreview],
-  ["integrations/records", integrationsRecords],
   ["integrations/status", integrationsStatus],
   ["ops/supabase-keepalive", supabaseKeepalive],
   ["profile", profile],
@@ -56,19 +48,10 @@ function routeFromRequest(request) {
   return requestUrl.pathname.replace(/^\/api\/?/, "").replace(/^\/+|\/+$/g, "");
 }
 
-// Composio provider routes are unfinished internal tooling; keep them dark unless the operator opts in.
-const internalIntegrationRoutes = new Set([
-  "integrations/connect",
-  "integrations/connections",
-  "integrations/import-preview",
-  "integrations/records",
-]);
-
 export default function handler(request, response) {
   const route = routeFromRequest(request);
   const routeHandler = handlers.get(route);
-  const integrationsDisabled = internalIntegrationRoutes.has(route) && process.env.CLASSLOOP_INTERNAL_INTEGRATIONS !== "1";
-  if (!routeHandler || integrationsDisabled) {
+  if (!routeHandler) {
     return json(response, 404, { error: "API route not found." });
   }
   return routeHandler(request, response);

@@ -30,7 +30,6 @@ function runCoverage() {
     "tests/free-resources.test.mjs",
     "tests/supabase-policy.test.mjs",
     "tests/clamav-scanner.test.mjs",
-    "tests/composio-manifest.test.mjs",
   ];
   const result = spawnSync(
     process.execPath,

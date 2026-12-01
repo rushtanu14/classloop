@@ -13,7 +13,6 @@ const SECURITY_HEADERS = Object.freeze({
   "Permissions-Policy": "camera=(), microphone=(), geolocation=(), payment=(), usb=()",
   "Strict-Transport-Security": "max-age=31536000; includeSubDomains",
 });
-const MAX_RATE_BUCKETS = 10_000;
 const HEALTH_CACHE_MS = 15_000;
 
 function json(response, statusCode, payload, headers = {}) {
@@ -45,14 +44,7 @@ function configured(env) {
     timeoutMs: positiveInteger(env.CLAMD_TIMEOUT_MS, 15_000, { min: 100, max: 60_000 }),
     // The ClassLoop backend rejects receipts with signatures older than 48 hours, so the gateway cannot allow more.
     maxSignatureAgeMs: positiveInteger(env.MAX_SIGNATURE_AGE_HOURS, 48, { min: 1, max: 48 }) * 60 * 60 * 1000,
-    rateLimit: positiveInteger(env.SCANNER_RATE_LIMIT_PER_MINUTE, 30, { max: 120 }),
   };
-}
-
-function clientIp(request) {
-  const forwarded = request.headers["x-forwarded-for"];
-  const raw = Array.isArray(forwarded) ? forwarded[0] : forwarded;
-  return String(raw || request.socket.remoteAddress || "unknown").split(",")[0].trim();
 }
 
 async function readBody(request, maxFileBytes) {
@@ -100,7 +92,6 @@ function validReceipt(receipt) {
 }
 
 export function createScannerServer({ env = process.env, scanImpl = scanBufferWithClamd, healthImpl = getClamdVersionReceipt, now = Date.now } = {}) {
-  const rateBuckets = new Map();
   // /health stays unauthenticated for the container healthcheck, so one clamd round trip serves 15 seconds of callers.
   let healthCache = { expiresAt: 0, result: null };
   let config;
@@ -146,23 +137,7 @@ export function createScannerServer({ env = process.env, scanImpl = scanBufferWi
         return json(response, 401, { error: "Scanner authorization failed." });
       }
 
-      const rateKey = clientIp(request);
-      const nowMs = now();
-      for (const [key, value] of rateBuckets) {
-        if (value.resetAt <= nowMs) rateBuckets.delete(key);
-      }
-      if (rateBuckets.size >= MAX_RATE_BUCKETS && !rateBuckets.has(rateKey)) {
-        rateBuckets.delete(rateBuckets.keys().next().value);
-      }
-      const previous = rateBuckets.get(rateKey);
-      const bucket = previous && previous.resetAt > nowMs ? previous : { count: 0, resetAt: nowMs + 60_000 };
-      bucket.count += 1;
-      rateBuckets.set(rateKey, bucket);
-      if (bucket.count > config.rateLimit) {
-        request.resume();
-        return json(response, 429, { error: "Too many scan requests." }, { "Retry-After": String(Math.max(1, Math.ceil((bucket.resetAt - nowMs) / 1000))) });
-      }
-
+      // No per-IP limit: every scan arrives from the backend's shared egress IP, which already limits each teacher.
       const contentType = String(request.headers["content-type"] || "").toLowerCase().split(";")[0].trim();
       if (contentType !== "application/octet-stream") {
         request.resume();

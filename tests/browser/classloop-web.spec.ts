@@ -237,7 +237,7 @@ test("hosted web landing and sample-only demo are usable", async ({ page }) => {
   await expect(page.getByRole("status").filter({ hasText: /Demo account upgrades are disabled/i })).toBeVisible();
   await expect(page.getByRole("heading", { level: 2, name: /^plan options\.$/i })).toBeVisible();
   await expect(page.locator(".nav-list").getByRole("button", { name: /^Integrations$/i })).toHaveCount(0);
-  await expect(page.getByText(/MCP and Composio connectors|Setup status|Composio API|MCP config id/i)).toHaveCount(0);
+  await expect(page.getByText(/Setup status|MCP config id/i)).toHaveCount(0);
   await page.evaluate(() => {
     window.location.hash = "#/integrations";
   });

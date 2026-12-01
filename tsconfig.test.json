@@ -18,7 +18,6 @@
     "tests/**/*.ts",
     "vite.config.ts",
     "playwright.config.ts",
-    "playwright.web.config.ts",
-    "playwright.internal-integrations.config.ts"
+    "playwright.web.config.ts"
   ]
 }

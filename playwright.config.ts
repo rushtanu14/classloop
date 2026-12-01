@@ -13,7 +13,7 @@ const browserTestEnv = {
 
 export default defineConfig({
   testDir: "./tests/browser",
-  testIgnore: ["**/classloop-web.spec.ts", "**/composio-runtime.spec.ts"],
+  testIgnore: ["**/classloop-web.spec.ts"],
   timeout: 45_000,
   forbidOnly: !!process.env.CI,
   expect: {

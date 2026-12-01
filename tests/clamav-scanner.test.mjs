@@ -137,11 +137,10 @@ try {
   await staleClamd.close();
 }
 
-async function startGateway({ scanImpl, healthImpl, rateLimit = "30", maxFileBytes = "10485760", now = () => nowMs, env = {} }) {
+async function startGateway({ scanImpl, healthImpl, maxFileBytes = "10485760", now = () => nowMs, env = {} }) {
   const server = createScannerServer({
     env: {
       SCANNER_AUTH_TOKEN: token,
-      SCANNER_RATE_LIMIT_PER_MINUTE: rateLimit,
       MAX_FILE_BYTES: maxFileBytes,
       ...env,
     },
@@ -239,7 +238,6 @@ const failureGateway = await startGateway({
   scanImpl: async () => {
     throw new Error("raw clamd socket detail must stay private");
   },
-  rateLimit: "1",
 });
 try {
   const failure = await fetch(`${failureGateway.url}/scan`, {
@@ -256,16 +254,20 @@ try {
   assert.match(failureBody, /could not complete/i);
   assert.doesNotMatch(failureBody, /raw clamd|socket detail/i);
 
-  const limited = await fetch(`${failureGateway.url}/scan`, {
-    method: "POST",
-    headers: {
-      Authorization: `Bearer ${token}`,
-      "Content-Type": "application/octet-stream",
-      "Content-Length": "4",
-    },
-    body: "file",
-  });
-  assert.equal(limited.status, 429);
+  // All scans share the backend's egress IP, so a busy minute across teachers must not be rejected here.
+  for (let scan = 0; scan < 40; scan += 1) {
+    const busy = await fetch(`${failureGateway.url}/scan`, {
+      method: "POST",
+      headers: {
+        Authorization: `Bearer ${token}`,
+        "Content-Type": "application/octet-stream",
+        "Content-Length": "4",
+      },
+      body: "file",
+    });
+    assert.notEqual(busy.status, 429, "the gateway must not rate-limit the shared backend IP");
+    await busy.arrayBuffer();
+  }
 } finally {
   await failureGateway.close();
 }

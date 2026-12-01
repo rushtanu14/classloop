@@ -15,7 +15,7 @@
 | Entitlements | billing handlers, `src/cloud.ts` | `npm run test:entitlements` |
 | Database/RLS | `supabase/schema.sql` | `npm run test:security` |
 | Email delivery | email handler | security tests and delivery Playwright spec |
-| MCP/Composio | `mcp/`, integration server | `npm run test:mcp` |
+| Local MCP server | `mcp/` | `npm run test:mcp` |
 | Electron state/security | `desktop/main.cjs` | `npm run test:desktop:state` |
 | Swift wrapper | `macos-swift/ClassLoopSwift/` | `npm run test:swift:mac` on macOS |
 | PWA/install metadata | `public/` | `npm run test:web:local` |

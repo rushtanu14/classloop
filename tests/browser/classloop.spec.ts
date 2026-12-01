@@ -1066,9 +1066,7 @@ test("unfinished integration setup stays hidden while manual transcript import r
 
   await expect(page.locator(".nav-list").getByRole("button", { name: /^Integrations$/i })).toHaveCount(0);
   await page.locator(".nav-list").getByRole("button", { name: /^Plan options$/i }).click();
-  await expect(page.getByText(/MCP and Composio connectors/i)).toHaveCount(0);
   await expect(page.getByText(/Local MCP server/i)).toHaveCount(0);
-  await expect(page.getByText(/COMPOSIO_API_KEY|auth config ids|auth configuration/i)).toHaveCount(0);
 
   await page.evaluate(() => {
     window.location.hash = "#/integrations";

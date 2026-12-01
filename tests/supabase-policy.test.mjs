@@ -51,8 +51,8 @@ const profileColumnGrants = [...sql.matchAll(
 )].map((match) => match[1].split(",").map((column) => column.trim()).filter(Boolean));
 assert.deepEqual(
   profileColumnGrants,
-  [["no_training_on_student_data"]],
-  "Authenticated profile updates must be limited to the supported privacy preference",
+  [],
+  "Profiles are written only by service-role APIs, so authenticated clients get no column update grants",
 );
 for (const serverOwnedColumn of [
   "role",

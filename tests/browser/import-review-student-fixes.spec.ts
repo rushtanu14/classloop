@@ -293,7 +293,7 @@ test.describe("import, review, publish, student and privacy fixes", () => {
       route.fulfill({
         status: 200,
         contentType: "application/json",
-        body: JSON.stringify({ email: { configured: true, provider: "Gmail SMTP" }, composio: { configured: false, toolkits: [] } }),
+        body: JSON.stringify({ email: { configured: true, provider: "Gmail SMTP" } }),
       }),
     );
     await page.route("**/api/email/send-recaps", async (route) => {

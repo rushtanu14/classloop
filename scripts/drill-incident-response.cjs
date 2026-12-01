@@ -45,7 +45,6 @@ const blankEnv = {
   CLASSLOOP_SMTP_HOST: "",
   CLASSLOOP_SMTP_USER: "",
   CLASSLOOP_SMTP_PASS: "",
-  COMPOSIO_API_KEY: "",
   FILESTACK_API_KEY: "",
   FILESTACK_APP_SECRET: "",
 };
@@ -193,7 +192,7 @@ function verifySupabaseSchema() {
     ["feedback RLS", /alter table public\.classloop_pilot_feedback enable row level security/i],
     ["own-profile policy", /profiles_select_own/i],
     ["own-workspace policy", /workspace_state_select_own/i],
-    ["own-feedback policy", /feedback_insert_own/i],
+    ["feedback insert revoke", /revoke insert on table public\.classloop_pilot_feedback from anon, authenticated;/i],
   ];
   for (const [label, pattern] of checks) {
     if (!pattern.test(schema)) fail(`Supabase schema is missing ${label}.`);

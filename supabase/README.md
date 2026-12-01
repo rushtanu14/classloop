@@ -64,9 +64,8 @@ Do not point an IPv4-only runner at the direct `db.<project-ref>.supabase.co:543
 Use the Supabase SQL Editor or managed migration API for this repository's schema. If a CLI-only workflow is required, copy the **Session pooler** connection string from the project's **Connect** panel instead: it uses the shared `aws-<region>.pooler.supabase.com:5432` host, the `postgres.<project-ref>` user, and TLS. Keep that URL and its password out of the repository, shell history, and `VITE_*` variables.
 
 Local account password hashes and billing entitlements must never be copied into `classloop_workspace_state`.
-Authenticated clients cannot directly create profile rows and may update only
-the `no_training_on_student_data` privacy preference on their own existing
-profile, and the check constraint only accepts `true`. Role, billing, Stripe, subscription, and hosted-email-delivery columns
+Authenticated clients cannot directly create or update profile rows; the
+`no_training_on_student_data` check constraint only accepts `true`. Role, billing, Stripe, subscription, and hosted-email-delivery columns
 remain server-owned and are changed only by service-role APIs, verified
 webhooks, or an administrator.
 

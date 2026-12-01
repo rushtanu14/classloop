@@ -202,8 +202,6 @@ revoke update (
   updated_at,
   no_training_on_student_data
 ) on public.classloop_profiles from anon, authenticated;
-grant update (no_training_on_student_data)
-  on public.classloop_profiles to authenticated;
 
 -- Cloud workspace writes go through /api/cloud-state, where the authenticated
 -- user and payload schema are validated before the service-role write.
@@ -247,10 +245,6 @@ create policy "profiles_select_own"
 drop policy if exists "profiles_insert_own" on public.classloop_profiles;
 
 drop policy if exists "profiles_update_own" on public.classloop_profiles;
-create policy "profiles_update_own"
-  on public.classloop_profiles for update
-  using ((select auth.uid()) = id)
-  with check ((select auth.uid()) = id);
 
 drop policy if exists "workspace_state_select_own" on public.classloop_workspace_state;
 create policy "workspace_state_select_own"
@@ -262,9 +256,6 @@ drop policy if exists "workspace_state_insert_own" on public.classloop_workspace
 drop policy if exists "workspace_state_update_own" on public.classloop_workspace_state;
 
 drop policy if exists "feedback_insert_own" on public.classloop_pilot_feedback;
-create policy "feedback_insert_own"
-  on public.classloop_pilot_feedback for insert
-  with check ((select auth.uid()) = owner_id);
 
 drop policy if exists "feedback_select_own" on public.classloop_pilot_feedback;
 create policy "feedback_select_own"

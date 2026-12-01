@@ -5,7 +5,7 @@
 **App.tsx Organization**:
 - Top-level routing and auth state in `App`
 - View components are function components in the same file: `TeacherDashboard`, `ImportSession`, `ReviewDraft`, `PublishPreview`, `SessionReport`, `StudentDashboard`, `SyncBillingPage`, `TeacherAnalytics`, and others
-- A few self-contained pieces live in `src/components/` (`FreeResourceSearch`, `FilestackResourceUpload`, `IntegrationImportWizard`)
+- A few self-contained pieces live in `src/components/` (`FreeResourceSearch`, `FilestackResourceUpload`)
 - State management: React hooks only (useState, useEffect, useMemo)
 - No Redux or external state libraries
 

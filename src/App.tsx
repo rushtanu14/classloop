@@ -70,20 +70,12 @@ import {
 } from "./data";
 import { createStructuredTranscriptFromText, formatTranscriptTime, slugify } from "./transcript";
 import { partitionSessionsAndDraftByRetention } from "./retention";
-import {
-  IntegrationImportWizard,
-  type PreparedIntegrationImport,
-} from "./components/IntegrationImportWizard";
 import { FreeResourceSearch, type FreeLearningResource } from "./components/FreeResourceSearch";
 import {
   FilestackResourceUpload,
   filestackHandleFromUrl,
   removeUploadedResourceFile,
 } from "./components/FilestackResourceUpload";
-import {
-  applyIntegrationDraftPatch,
-  type IntegrationImportFormState,
-} from "./integration-imports";
 import {
   mergeOwnerCloudWorkspaceState,
   reassignOwnerEmailInWorkspace,
@@ -130,7 +122,6 @@ import type {
   ClassGroup,
   DeliveryLog,
   ImportQualityWarning,
-  IntegrationImportReceipt,
   ParticipationEvent,
   ParticipationType,
   PersonalMeeting,
@@ -156,11 +147,6 @@ const filestackResourceUploadsEnabled = ["1", "true"].includes(
   String(import.meta.env.VITE_CLASSLOOP_FILESTACK_UPLOAD_ENABLED || "").toLowerCase(),
 );
 
-// Unfinished provider tooling is available only to local developers running the
-// dedicated internal QA suite. Production builds fail closed and never render it.
-const internalIntegrationUiEnabled =
-  import.meta.env.DEV && import.meta.env.VITE_CLASSLOOP_INTERNAL_INTEGRATION_UI === "1";
-
 type RouteKey =
   | "dashboard"
   | "personal-dashboard"
@@ -176,7 +162,6 @@ type RouteKey =
   | "classes"
   | "rosters"
   | "analytics"
-  | "integrations"
   | "billing"
   | "checkout"
   | "tutorial"
@@ -449,70 +434,21 @@ type IntegrationStatus = {
     configured: boolean;
     provider: string;
   };
-  localMcp?: {
-    available: boolean;
-    transport: string;
-    command: string;
-    args: string[];
-    redactionDefault: string;
-    resources: string[];
-    tools: string[];
-    prompts: string[];
-  };
-  composio?: {
-    configured: boolean;
-    serverName: string;
-    mcpConfigIdConfigured: boolean;
-    userIdConfigured: boolean;
-    configuredToolkitCount?: number;
-    coreToolkitCount?: number;
-    configuredCoreToolkitCount?: number;
-    toolkits: Array<{
-      id: string;
-      toolkit?: string;
-      label: string;
-      category?: string;
-      priority?: string;
-      purpose?: string;
-      authConfigEnv: string;
-      authConfigured: boolean;
-      mode: string;
-      allowedToolsEnv?: string;
-      allowedTools: string[];
-      authProvisioning?: string;
-    }>;
-  };
-};
-
-type ComposioToolkitStatus = NonNullable<IntegrationStatus["composio"]>["toolkits"][number];
-
-type IntegrationConnection = {
-  integrationId: string;
-  toolkit: string;
-  connectionStatus: string;
-  connected: boolean;
-  updatedAt?: string;
-};
-
-type IntegrationConnectionsResponse = {
-  connections: IntegrationConnection[];
-};
-
-type IntegrationConnectResponse = Pick<
-  IntegrationConnection,
-  "integrationId" | "connectionStatus" | "connected"
-> & {
-  redirectUrl?: string;
 };
 
 // The import page's fields that survive leaving and returning to New session.
-type ImportFormState = IntegrationImportFormState & {
+type ImportFormState = {
+  title: string;
+  transcript: string;
+  notes: string;
+  roster: string;
+  resources: string;
   template: SessionType;
   templateDetails: Record<string, string>;
   loadedClassGroupId: string;
 };
 
-const emptyIntegrationImportForm: ImportFormState = {
+const emptyImportForm: ImportFormState = {
   title: "",
   transcript: "",
   notes: "",
@@ -522,288 +458,6 @@ const emptyIntegrationImportForm: ImportFormState = {
   templateDetails: {},
   loadedClassGroupId: "",
 };
-
-type IntegrationLifecycleLabel =
-  | "Needs setup"
-  | "Ready to connect"
-  | "Connecting"
-  | "Connected"
-  | "Reconnect";
-
-type ClassLoopIntegrationWorkflow = {
-  id: string;
-  label: string;
-  icon: typeof Link2;
-  summary: string;
-  importUse?: string;
-  followUpUse?: string;
-  reviewRule: string;
-  unlocks: string[];
-};
-
-const classLoopIntegrationWorkflows: ClassLoopIntegrationWorkflow[] = [
-  {
-    id: "zoom",
-    label: "Zoom",
-    icon: PlayCircle,
-    summary: "Import transcript-ready Zoom meetings without showing sample data before a real account is configured.",
-    importUse: "Transcript picker, meeting metadata, participants, recordings, and AI summary availability.",
-    followUpUse: "Use transcript context to prepare student reminders and classwide follow-up drafts.",
-    reviewRule: "Teachers choose the meeting and transcript file before anything enters the draft.",
-    unlocks: ["Transcript-ready meeting picker", "Participant hints for roster matching", "Recording summary context"],
-  },
-  {
-    id: "google_classroom",
-    label: "Google Classroom",
-    icon: GraduationCap,
-    summary: "Read course rosters, materials, assignments, and announcements into the teacher review flow.",
-    importUse: "Roster import, recent coursework, resources, and course context.",
-    followUpUse: "Use existing classwide coursework and announcement context while reviewing the recap.",
-    reviewRule: "The current connector is read-only; Classroom posting remains a manual teacher action.",
-    unlocks: ["Course roster import", "Recent assignment/resource context", "Announcement context"],
-  },
-  {
-    id: "googlecalendar",
-    label: "Google Calendar",
-    icon: CalendarDays,
-    summary: "Read calendar and event context while reviewing due dates, office hours, and next-class follow-ups.",
-    followUpUse: "Compare homework and follow-up dates with the teacher's existing schedule.",
-    reviewRule: "The current connector does not create or change calendar events.",
-    unlocks: ["Calendar list", "Existing event context", "Schedule conflict review"],
-  },
-  {
-    id: "googlemeet",
-    label: "Google Meet",
-    icon: PlayCircle,
-    summary: "Support Google Meet transcript-first imports for schools that use Meet instead of Zoom.",
-    importUse: "Meet recordings, transcript entries, conference records, and participant details.",
-    followUpUse: "Use Meet transcript context for the same review-first class recap workflow.",
-    reviewRule: "ClassLoop imports transcript records only after the teacher selects them.",
-    unlocks: ["Meet transcript import", "Participant hints", "Recording context"],
-  },
-  {
-    id: "googledrive",
-    label: "Google Drive",
-    icon: FileText,
-    summary: "Find teacher-owned class materials for explicit, reviewed imports.",
-    importUse: "Search class materials and copy resources into a class session draft.",
-    reviewRule: "The current connector searches files only; it does not create folders, share files, or change permissions.",
-    unlocks: ["Material search", "Teacher-selected file context"],
-  },
-  {
-    id: "googledocs",
-    label: "Google Docs",
-    icon: FileText,
-    summary: "Read teacher-selected documents as context for reviewed ClassLoop drafts.",
-    importUse: "Open or copy existing notes when teachers keep class artifacts in Docs.",
-    reviewRule: "The current connector reads documents only; it does not create or edit Docs.",
-    unlocks: ["Selected document context", "Existing class notes"],
-  },
-  {
-    id: "googlesheets",
-    label: "Google Sheets",
-    icon: ClipboardCheck,
-    summary: "Read roster, completion, or participation spreadsheets selected by the teacher.",
-    importUse: "Roster spreadsheet import and class tracker intake.",
-    followUpUse: "Use existing tracker context while reviewing completion and participation.",
-    reviewRule: "The current connector does not create or update spreadsheet cells.",
-    unlocks: ["Roster spreadsheet import", "Completion context", "Participation tracker context"],
-  },
-  {
-    id: "googletasks",
-    label: "Google Tasks",
-    icon: ListChecks,
-    summary: "Read teacher task lists for grading, check-ins, and next-class context.",
-    followUpUse: "Compare ClassLoop follow-up with existing teacher tasks.",
-    reviewRule: "The current connector does not create or update Google Tasks.",
-    unlocks: ["Task-list context", "Existing teacher tasks", "Next-class context"],
-  },
-  {
-    id: "googleforms",
-    label: "Google Forms",
-    icon: MessageSquare,
-    summary: "Read teacher-selected forms and responses for class follow-up context.",
-    followUpUse: "Review existing exit-ticket or check-in responses alongside the class recap.",
-    reviewRule: "The current connector does not create, edit, or share Forms.",
-    unlocks: ["Existing form context", "Response review", "Check-in context"],
-  },
-  {
-    id: "canvas",
-    label: "Canvas",
-    icon: BookOpen,
-    summary: "Support schools that use Canvas for courses, assignments, announcements, and submissions.",
-    importUse: "Course and assignment context for Canvas schools.",
-    followUpUse: "Existing Canvas assignment and announcement context.",
-    reviewRule: "The current connector reads Canvas context only.",
-    unlocks: ["Canvas course context", "Assignment context", "Announcement context"],
-  },
-  {
-    id: "blackboard",
-    label: "Blackboard",
-    icon: BookOpen,
-    summary: "Read Blackboard course and announcement context.",
-    importUse: "Course details and existing announcements.",
-    followUpUse: "Existing Blackboard announcement context.",
-    reviewRule: "The current connector does not post to Blackboard.",
-    unlocks: ["Blackboard course context", "Announcement context", "LMS review support"],
-  },
-  {
-    id: "outlook",
-    label: "Outlook",
-    icon: Mail,
-    summary: "Preview teacher-owned Microsoft-school email and calendar context.",
-    followUpUse: "Review existing Outlook messages and calendar records as read-only context.",
-    reviewRule: "This page keeps Outlook records read-only and does not change calendar events.",
-    unlocks: ["Outlook record preview", "Microsoft calendar context", "Inbox context when requested"],
-  },
-  {
-    id: "microsoft_teams",
-    label: "Microsoft Teams",
-    icon: MessageSquare,
-    summary: "Preview Teams meetings, channels, chats, and class communication context.",
-    importUse: "Teams meeting and channel context for Microsoft-school classes.",
-    followUpUse: "Use existing Teams context while preparing local ClassLoop follow-up.",
-    reviewRule: "The current connector does not post into Teams.",
-    unlocks: ["Teams meeting context", "Channel context", "Chat context"],
-  },
-  {
-    id: "slack",
-    label: "Slack",
-    icon: MessageSquare,
-    summary: "Search staff/team context for reviewed school operations follow-up.",
-    importUse: "Staff support context for pilots and operations.",
-    followUpUse: "Use existing Slack context while drafting local support or pilot notes.",
-    reviewRule: "The current connector does not post messages into Slack.",
-    unlocks: ["Channel search", "Support context", "Conversation history"],
-  },
-  {
-    id: "notion",
-    label: "Notion",
-    icon: FileText,
-    summary: "Search teacher-selected Notion pages for meeting, pilot, and school-operations context.",
-    importUse: "Search existing notes or pilot feedback when explicitly requested.",
-    followUpUse: "Use existing documentation as context for local ClassLoop follow-up.",
-    reviewRule: "The current connector does not create or update Notion pages.",
-    unlocks: ["Pilot feedback context", "Meeting docs", "Ops documentation search"],
-  },
-];
-
-const classLoopIntegrationWorkflowById = classLoopIntegrationWorkflows.reduce<Record<string, ClassLoopIntegrationWorkflow>>(
-  (workflows, workflow) => {
-    workflows[workflow.id] = workflow;
-    return workflows;
-  },
-  {},
-);
-
-const integrationPriorityLabels: Record<string, string> = {
-  core: "Core classroom workflows",
-  high: "High-value Google Workspace",
-  optional: "Optional school systems",
-};
-
-function workflowForToolkit(toolkit: ComposioToolkitStatus): ClassLoopIntegrationWorkflow {
-  return (
-    classLoopIntegrationWorkflowById[toolkit.id] ?? {
-      id: toolkit.id,
-      label: toolkit.label,
-      icon: Link2,
-      summary: toolkit.purpose || "Read-only connector for teacher-reviewed ClassLoop imports.",
-      reviewRule: "External actions require teacher review before sending, posting, sharing, or importing.",
-      unlocks: [toolkit.category ?? "Connector workflow"],
-    }
-  );
-}
-
-function integrationModeLabel(mode: string) {
-  if (mode === "preview_first") return "reviewed import";
-  return mode.replace(/_/g, " ");
-}
-
-function toolkitHasReadCapability(toolkit?: ComposioToolkitStatus) {
-  return Boolean(
-    toolkit?.allowedTools.some((tool) => /_(LIST|GET|SEARCH|FETCH|BATCH_GET)(_|$)/.test(tool)),
-  );
-}
-
-function toolkitCapabilityLabel(toolkit: ComposioToolkitStatus) {
-  if (!toolkit.authConfigured) return "Needs setup";
-  if (toolkitHasReadCapability(toolkit)) return "Read/search ready";
-  return "No safe tools";
-}
-
-function integrationConnectionLabel(
-  authConfigured: boolean,
-  connection?: IntegrationConnection,
-  connecting = false,
-): IntegrationLifecycleLabel {
-  if (!authConfigured) return "Needs setup";
-  if (connecting) return "Connecting";
-  if (connection?.connected) return "Connected";
-  const status = connection?.connectionStatus.trim() ?? "";
-  if (/^(?:initiated|initializing|pending|connecting|authorization_required)$/i.test(status)) {
-    return "Connecting";
-  }
-  if (/^(?:reconnect|failed|expired|inactive|revoked)$/i.test(status)) return "Reconnect";
-  return "Ready to connect";
-}
-
-function isTrustedComposioRedirect(value: unknown): value is string {
-  if (typeof value !== "string" || !value.trim()) return false;
-  try {
-    const url = new URL(value);
-    return (
-      url.protocol === "https:" &&
-      url.hostname === "connect.composio.dev" &&
-      url.port === "" &&
-      url.username === "" &&
-      url.password === ""
-    );
-  } catch {
-    return false;
-  }
-}
-
-function integrationCloudGuidance(error: unknown, auth: Pick<AuthSession, "email" | "multiDevicePending">) {
-  const message = error instanceof Error ? error.message : "";
-  if (/does not match/i.test(message)) {
-    return `The active cloud session belongs to a different account. Sign out, then sign in again as ${auth.email} before connecting a provider.`;
-  }
-  if (/expired/i.test(message)) {
-    return `The cloud session for ${auth.email} expired. Sign in again before connecting a provider.`;
-  }
-  if (/sign in to cloud sync|signed out/i.test(message) || auth.multiDevicePending) {
-    return `Confirm the ClassLoop cloud email in your inbox, then sign in again as ${auth.email} before connecting a provider.`;
-  }
-  return message || "Unable to load this teacher's provider connections.";
-}
-
-function integrationQueryField(toolkit: ComposioToolkitStatus) {
-  const normalizedId = toolkit.id.toLowerCase().replace(/[^a-z0-9]/g, "");
-  const fields: Record<string, { label: string; placeholder: string }> = {
-    googledocs: {
-      label: "Google Docs document ID or URL",
-      placeholder: "Paste a document ID or docs.google.com URL",
-    },
-    googlesheets: {
-      label: "Google Sheets spreadsheet ID or URL",
-      placeholder: "Paste a spreadsheet ID or docs.google.com/spreadsheets URL",
-    },
-    googleforms: {
-      label: "Google Forms form ID or URL",
-      placeholder: "Paste a form ID or docs.google.com/forms URL",
-    },
-    googledrive: {
-      label: "Google Drive optional search",
-      placeholder: "Optional file name or search terms",
-    },
-    notion: {
-      label: "Notion optional search",
-      placeholder: "Optional page title or search terms",
-    },
-  };
-  return fields[normalizedId];
-}
 
 type EmailDeliveryResult = {
   provider: string;
@@ -1016,9 +670,6 @@ const navItems: NavItem[] = [
   { route: "report", label: "Session report", icon: ClipboardCheck },
   { route: "student", label: "Student view", icon: GraduationCap },
   { route: "analytics", label: "Analytics", icon: BarChart3 },
-  ...(internalIntegrationUiEnabled
-    ? [{ route: "integrations" as const, label: "Integrations", icon: Link2 }]
-    : []),
   { route: "billing", label: "Plan options", icon: RefreshCw },
   { route: "tutorial", label: "How it works", icon: BookOpen },
   { route: "appearance", label: "Appearance", icon: Palette },
@@ -1041,7 +692,7 @@ const studentNavItems: NavItem[] = [
 const teacherNavSections: Array<{ label: string; items: NavItem[] }> = [
   { label: "Classroom", items: navItems.filter((item) => ["dashboard", "new-session", "review", "report"].includes(item.route)) },
   { label: "Manage", items: navItems.filter((item) => ["classes", "rosters"].includes(item.route)) },
-  { label: "Insights", items: navItems.filter((item) => ["student", "analytics", "integrations"].includes(item.route)) },
+  { label: "Insights", items: navItems.filter((item) => ["student", "analytics"].includes(item.route)) },
   { label: "Settings", items: navItems.filter((item) => ["billing", "appearance", "privacy", "tutorial"].includes(item.route)) },
 ];
 
@@ -1391,7 +1042,6 @@ const routeLabels: Record<RouteKey, string> = {
   classes: "Class manager",
   rosters: "Roster manager",
   analytics: "Teacher analytics",
-  integrations: "Integrations",
   billing: "Plan options",
   checkout: "Pro checkout",
   tutorial: "How it works",
@@ -1574,8 +1224,6 @@ const captureModeLabels: Record<SessionCaptureMode, string> = {
   online_meeting: "Online meeting capture",
 };
 
-type ClassroomPostType = "announcement" | "assignment" | "material";
-
 function appendCapturedText(current: string, text: string) {
   const clean = text.replace(/\s+/g, " ").trim();
   if (!clean) return current;
@@ -1601,41 +1249,6 @@ function studentEmailRecipients(session: Session) {
   return session.students
     .map((student) => studentAccessEmails(student)[0] ?? "")
     .filter((email) => email && !email.endsWith("@classloop.local"));
-}
-
-function classroomPostDueDate(session: Session) {
-  return (
-    session.actionItems.find((item) => !item.ownerId && item.dueDate)?.dueDate ??
-    session.actionItems.find((item) => item.dueDate)?.dueDate ??
-    session.followUps.find((followUp) => followUp.dueDate)?.dueDate ??
-    localDayKey()
-  );
-}
-
-function defaultClassroomPostTitle(session: Session) {
-  return `${session.title} recap and next steps`;
-}
-
-function defaultClassroomPostBody(session: Session) {
-  const classWideTasks = session.actionItems.filter((item) => !item.ownerId);
-  const taskLines = classWideTasks.length
-    ? classWideTasks.map((item) => `- ${item.title}${item.dueDate ? ` (due ${formatDate(item.dueDate)})` : ""}`)
-    : ["- Review the recap and complete the next steps your teacher approved."];
-  const resourceLines = session.resources.length
-    ? session.resources.map((resource) => `- ${resource.title}: ${resource.url}`)
-    : ["- No additional resources attached."];
-
-  return [
-    session.recap,
-    "",
-    "Class-wide tasks:",
-    ...taskLines,
-    "",
-    "Resources:",
-    ...resourceLines,
-    "",
-    "Personalized ClassLoop follow-ups stay in each student's ClassLoop dashboard.",
-  ].join("\n");
 }
 
 function studentsWithoutDeliverableEmail(session: Session) {
@@ -2887,12 +2500,7 @@ function App() {
   const [personalMeetings, setPersonalMeetings] = useState<PersonalMeeting[]>([]);
   const [drafts, setDrafts] = useState<Record<string, Session>>({});
   const [generationLog, setGenerationLog] = useState<Record<string, string[]>>({});
-  const [integrationImportForm, setIntegrationImportForm] =
-    useState<ImportFormState>(emptyIntegrationImportForm);
-  const [pendingIntegrationImport, setPendingIntegrationImport] =
-    useState<PreparedIntegrationImport | null>(null);
-  const [integrationImportReceipts, setIntegrationImportReceipts] =
-    useState<IntegrationImportReceipt[]>([]);
+  const [importForm, setImportForm] = useState<ImportFormState>(emptyImportForm);
   const [selectedStudentId, setSelectedStudentId] = useState<string>(() => {
     try {
       return localStorage.getItem("classloop:selected-student") ?? "maya";
@@ -2931,7 +2539,7 @@ function App() {
   const lastSharedJsonRef = useRef(sharedStateJson(persistableSharedState(emptySharedState())));
   const pendingSharedJsonRef = useRef(lastSharedJsonRef.current);
   const localWriteQueueRef = useRef<Promise<void>>(Promise.resolve());
-  const integrationImportOwnerRef = useRef("");
+  const importFormOwnerRef = useRef("");
 
   // Teachers each get their own draft slot; the rest of the app reads and writes the signed-in teacher's.
   const draftOwnerKey = auth?.role === "teacher" ? normalizeEmail(auth.email) : "";
@@ -2950,12 +2558,10 @@ function App() {
 
   useEffect(() => {
     const ownerKey = auth?.accountId ?? "";
-    if (integrationImportOwnerRef.current && ownerKey !== integrationImportOwnerRef.current) {
-      setPendingIntegrationImport(null);
-      setIntegrationImportForm(emptyIntegrationImportForm);
-      setIntegrationImportReceipts([]);
+    if (importFormOwnerRef.current && ownerKey !== importFormOwnerRef.current) {
+      setImportForm(emptyImportForm);
     }
-    integrationImportOwnerRef.current = ownerKey;
+    importFormOwnerRef.current = ownerKey;
   }, [auth?.accountId]);
 
   const setPersistenceBaseline = useCallback((state: PersistedState) => {
@@ -4556,9 +4162,7 @@ function App() {
       if (wasDemo) resetDemoWorkspaceAfterUse();
       demoSessionRef.current = false;
       localAuthSecretRef.current = null;
-      setPendingIntegrationImport(null);
-      setIntegrationImportForm(emptyIntegrationImportForm);
-      setIntegrationImportReceipts([]);
+      setImportForm(emptyImportForm);
       clearCloudNotice();
       setAuth(null);
       setTheme(defaultTheme);
@@ -4734,9 +4338,7 @@ function App() {
             confirmReplaceDraft={confirmReplaceDraft}
             onDraftCreated={(session) => {
               setGenerationLog((current) => withGenerationRecorded(current, auth.email));
-              setPendingIntegrationImport(null);
-              setIntegrationImportForm(emptyIntegrationImportForm);
-              setIntegrationImportReceipts([]);
+              setImportForm(emptyImportForm);
               triggerCelebration("New session draft created", `${session.title} is ready for teacher review.`);
             }}
             onUseDemo={() => setDemoLoaded(true)}
@@ -4748,18 +4350,8 @@ function App() {
             dailySessionsUsed={freeSessionsToday}
             planName={billingProfile.tier === "free" ? "Free" : "Pro"}
             classTemplateCopyUrl={templateLinks.classTemplateCopyUrl}
-            initialFormState={integrationImportForm}
-            onFormStateChange={setIntegrationImportForm}
-            pendingIntegrationImport={pendingIntegrationImport}
-            onClearPendingIntegrationImport={() => setPendingIntegrationImport(null)}
-            integrationImportReceipts={integrationImportReceipts}
-            onIntegrationImportApplied={(receipt) =>
-              setIntegrationImportReceipts((current) =>
-                current.some((candidate) => candidate.id === receipt.id)
-                  ? current
-                  : [...current, receipt]
-              )
-            }
+            initialFormState={importForm}
+            onFormStateChange={setImportForm}
           />
         )}
         {effectiveRoute === "processing" && <Processing draft={visibleDraft} />}
@@ -4825,16 +4417,6 @@ function App() {
           />
         )}
         {effectiveRoute === "analytics" && <TeacherAnalytics sessions={teacherSessions} />}
-        {internalIntegrationUiEnabled && effectiveRoute === "integrations" && auth.role === "teacher" && (
-          <IntegrationsPage
-            auth={auth}
-            onPreparedImport={(prepared) => {
-              setPendingIntegrationImport(prepared);
-              navigate("new-session");
-            }}
-            onManualImport={() => navigate("new-session")}
-          />
-        )}
         {(effectiveRoute === "billing" || effectiveRoute === "checkout") && auth.role === "teacher" && (
           <SyncBillingPage
             auth={auth}
@@ -9110,429 +8692,6 @@ function CloudEmailConfirmationOverlay({
   );
 }
 
-function IntegrationsPage({
-  auth,
-  onPreparedImport,
-  onManualImport,
-}: {
-  auth: AuthSession;
-  onPreparedImport: (prepared: PreparedIntegrationImport) => void;
-  onManualImport: () => void;
-}) {
-  const [integrationStatus, setIntegrationStatus] = useState<IntegrationStatus | null>(null);
-  const [connectionRefreshNonce, setConnectionRefreshNonce] = useState(0);
-  const [integrationStatusMessage, setIntegrationStatusMessage] = useState("");
-  const [connectionMessage, setConnectionMessage] = useState("");
-  const [connectionsById, setConnectionsById] = useState<Record<string, IntegrationConnection>>({});
-  const [connectingIds, setConnectingIds] = useState<string[]>([]);
-  const connectingIdsRef = useRef<Set<string>>(new Set());
-  const [actionMessagesById, setActionMessagesById] = useState<Record<string, string>>({});
-  const [activeToolkitId, setActiveToolkitId] = useState("");
-
-  useEffect(() => {
-    let active = true;
-    setIntegrationStatus(null);
-    setIntegrationStatusMessage("");
-    setConnectionMessage("");
-    setConnectionsById({});
-    setConnectingIds([]);
-    connectingIdsRef.current = new Set();
-    setActionMessagesById({});
-
-    void (async () => {
-      try {
-        const status = await apiJson<IntegrationStatus>("/api/integrations/status");
-        let connections: IntegrationConnection[] = [];
-        try {
-          const response = await cloudRequest<IntegrationConnectionsResponse>(
-            "/api/integrations/connections",
-            {},
-            auth.email,
-          );
-          connections = Array.isArray(response.connections) ? response.connections : [];
-        } catch (error) {
-          if (active) setConnectionMessage(integrationCloudGuidance(error, auth));
-        }
-        if (!active) return;
-        setIntegrationStatus(status);
-        setConnectionsById(
-          connections.reduce<Record<string, IntegrationConnection>>(
-            (byId, connection) => ({ ...byId, [connection.integrationId]: connection }),
-            {},
-          ),
-        );
-      } catch (error) {
-        if (!active) return;
-        setIntegrationStatus(null);
-        setIntegrationStatusMessage(error instanceof Error ? error.message : "Unable to load integration status.");
-      }
-    })();
-
-    return () => {
-      active = false;
-    };
-  }, [auth.email, connectionRefreshNonce]);
-
-  useEffect(() => {
-    setActiveToolkitId("");
-  }, [auth.accountId]);
-
-  const composioToolkits = integrationStatus?.composio?.toolkits ?? [];
-  const activeToolkit = composioToolkits.find((toolkit) => toolkit.id === activeToolkitId);
-  const serverConfiguredToolkitCount = composioToolkits.filter((toolkit) => toolkit.authConfigured).length;
-  const connectedToolkitCount = composioToolkits.filter(
-    (toolkit) => toolkit.authConfigured && connectionsById[toolkit.id]?.connected,
-  ).length;
-  const coreToolkitCount = integrationStatus?.composio?.coreToolkitCount ?? composioToolkits.filter((toolkit) => toolkit.priority === "core").length;
-  const connectedCoreToolkitCount = composioToolkits.filter(
-    (toolkit) =>
-      toolkit.priority === "core" &&
-      toolkit.authConfigured &&
-      connectionsById[toolkit.id]?.connected,
-  ).length;
-  const localMcpToolCount = integrationStatus?.localMcp?.tools.length ?? 0;
-  const groupedToolkits = ["core", "high", "optional"]
-    .map((priority) => ({
-      priority,
-      label: integrationPriorityLabels[priority],
-      items: composioToolkits.filter((toolkit) => toolkit.priority === priority),
-    }))
-    .filter((group) => group.items.length > 0);
-
-  const workflowBuckets = [
-    {
-      title: "Easier imports",
-      icon: UploadCloud,
-      detail: "Zoom, Google Meet, Classroom, Drive, Docs, and Sheets make transcript, roster, and material context reviewable before a teacher imports it.",
-      connectors: ["Zoom", "Google Meet", "Google Classroom", "Drive", "Docs", "Sheets"],
-    },
-    {
-      title: "Review context",
-      icon: CheckCircle2,
-      detail: "Calendar, Classroom, Docs, Sheets, Tasks, Forms, and Outlook provide read-only records for teacher review.",
-      connectors: ["Google Calendar", "Google Classroom", "Google Docs", "Google Sheets", "Google Tasks", "Google Forms", "Outlook"],
-    },
-    {
-      title: "School ecosystem",
-      icon: Link2,
-      detail: "Canvas, Blackboard, Outlook, Teams, Slack, and Notion keep ClassLoop useful across school-specific systems.",
-      connectors: ["Canvas", "Blackboard", "Outlook", "Teams", "Slack", "Notion"],
-    },
-  ];
-
-  const setActionMessage = (integrationId: string, message: string) => {
-    setActionMessagesById((current) => ({ ...current, [integrationId]: message }));
-  };
-
-  const handleConnect = async (toolkit: ComposioToolkitStatus) => {
-    if (!toolkit.authConfigured || connectingIdsRef.current.has(toolkit.id)) return;
-    connectingIdsRef.current = new Set([...connectingIdsRef.current, toolkit.id]);
-    setConnectingIds((current) => [...current.filter((id) => id !== toolkit.id), toolkit.id]);
-    setActionMessage(toolkit.id, "Starting a secure Composio connection…");
-
-    try {
-      const response = await cloudRequest<IntegrationConnectResponse>(
-        "/api/integrations/connect",
-        {
-          method: "POST",
-          body: JSON.stringify({ integrationId: toolkit.id }),
-        },
-        auth.email,
-      );
-      if (response.integrationId !== toolkit.id) {
-        throw new Error("The connection response did not match the requested integration.");
-      }
-      if (response.redirectUrl !== undefined && !isTrustedComposioRedirect(response.redirectUrl)) {
-        setActionMessage(
-          toolkit.id,
-          "ClassLoop rejected an untrusted Composio redirect. The connection page was not opened.",
-        );
-        return;
-      }
-
-      const nextConnection: IntegrationConnection = {
-        integrationId: response.integrationId,
-        toolkit: toolkit.toolkit ?? toolkit.id,
-        connectionStatus: response.connectionStatus,
-        connected: response.connected,
-      };
-      setConnectionsById((current) => ({ ...current, [toolkit.id]: nextConnection }));
-
-      if (response.redirectUrl) {
-        setActionMessage(toolkit.id, "Opening the trusted Composio connection page in this tab…");
-        window.location.assign(response.redirectUrl);
-        return;
-      }
-      setActionMessage(
-        toolkit.id,
-        response.connected
-          ? `${toolkit.label} is connected for this teacher.`
-          : `${toolkit.label} connection started. Finish the provider approval before previewing records.`,
-      );
-    } catch (error) {
-      setActionMessage(toolkit.id, integrationCloudGuidance(error, auth));
-    } finally {
-      connectingIdsRef.current = new Set(
-        [...connectingIdsRef.current].filter((id) => id !== toolkit.id),
-      );
-      setConnectingIds((current) => current.filter((id) => id !== toolkit.id));
-    }
-  };
-
-  return (
-    <div
-      className="page-stack"
-      data-testid="integration-page"
-      aria-busy={!integrationStatus && !integrationStatusMessage}
-    >
-      <section className="review-banner">
-        <div>
-          <span className="eyebrow">Composio integrations</span>
-          <h2>Connect ClassLoop to the places teachers already work.</h2>
-          <p>
-            These connectors are built around CSB's ClassLoop direction: transcript-first imports, teacher-reviewed drafts, and no silent external posting.
-          </p>
-        </div>
-        <div className="integration-summary-strip" aria-label="Integration setup summary">
-          <span>
-            <strong>{connectedCoreToolkitCount}/{coreToolkitCount || 3}</strong>
-            <small>core teacher connections</small>
-          </span>
-          <span>
-            <strong>{connectedToolkitCount}/{composioToolkits.length || classLoopIntegrationWorkflows.length}</strong>
-            <small>teacher connections</small>
-          </span>
-          <span>
-            <strong>{localMcpToolCount}</strong>
-            <small>local MCP tools</small>
-          </span>
-        </div>
-      </section>
-
-      <section className="content-grid two-columns align-start">
-        <Panel title="What integrations unlock" icon={Sparkles}>
-          <div className="integration-workflow-buckets">
-            {workflowBuckets.map((bucket) => {
-              const BucketIcon = bucket.icon;
-              return (
-                <article className="integration-bucket-card" key={bucket.title}>
-                  <BucketIcon size={18} aria-hidden="true" />
-                  <span>
-                    <strong>{bucket.title}</strong>
-                    <small>{bucket.detail}</small>
-                  </span>
-                  <div className="connector-chip-row" aria-label={`${bucket.title} connectors`}>
-                    {bucket.connectors.map((connector) => (
-                      <span className="connector-chip" key={connector}>
-                        {connector}
-                      </span>
-                    ))}
-                  </div>
-                </article>
-              );
-            })}
-          </div>
-        </Panel>
-
-        <Panel title="Setup status" icon={Settings2}>
-          <div className="settings-stack">
-            <div className={`integration-card ${integrationStatus?.composio?.configured ? "active" : ""}`}>
-              <span>
-                <strong>Composio API</strong>
-                <small>
-                  {integrationStatus?.composio?.configured
-                    ? `Server setup is ready for ${integrationStatus.composio.serverName}; each teacher still connects their own provider account.`
-                    : "Set COMPOSIO_API_KEY before creating the ClassLoop MCP config."}
-                </small>
-              </span>
-            </div>
-            <div
-              className={`integration-card ${integrationStatus?.email?.configured ? "active" : ""}`}
-              data-testid="email-delivery-status"
-            >
-              <span>
-                <strong>Email delivery (not Composio)</strong>
-                <small>
-                  {integrationStatus?.email?.configured
-                    ? `${integrationStatus.email.provider} is configured server-side. The sender address stays private.`
-                    : "Configure CLASSLOOP_GMAIL_* or CLASSLOOP_SMTP_* server variables for recap email delivery."}
-                </small>
-              </span>
-            </div>
-            <div className={`integration-card ${integrationStatus?.composio?.mcpConfigIdConfigured ? "active" : ""}`}>
-              <span>
-                <strong>MCP config id</strong>
-                <small>
-                  {integrationStatus?.composio?.mcpConfigIdConfigured
-                    ? "COMPOSIO_CLASSLOOP_MCP_CONFIG_ID is present."
-                    : "Run npm run mcp:setup:composio -- --apply after adding auth config ids."}
-                </small>
-              </span>
-            </div>
-            <div className="integration-card">
-              <span>
-                <strong>Server auth configurations</strong>
-                <small>{serverConfiguredToolkitCount}/{composioToolkits.length} connector auth configs are present.</small>
-                <small>Auth configuration only enables the Connect button; it is not a teacher connection.</small>
-              </span>
-            </div>
-            <div className={`integration-card ${connectedToolkitCount > 0 ? "active" : ""}`}>
-              <span>
-                <strong>Teacher OAuth</strong>
-                <small>
-                  {connectionMessage ||
-                    `${connectedToolkitCount} provider account${connectedToolkitCount === 1 ? "" : "s"} connected for ${auth.email}.`}
-                </small>
-              </span>
-              <button
-                className="ghost-button"
-                type="button"
-                onClick={() => setConnectionRefreshNonce((current) => current + 1)}
-              >
-                Refresh connections
-              </button>
-            </div>
-            <div className={`integration-card ${integrationStatus?.localMcp?.available ? "active" : ""}`}>
-              <span>
-                <strong>Local ClassLoop MCP</strong>
-                <small>
-                  {integrationStatus?.localMcp?.available
-                    ? `${localMcpToolCount} tools over ${integrationStatus.localMcp.transport}; redaction defaults to ${integrationStatus.localMcp.redactionDefault}.`
-                    : "Build the local MCP server with npm run build:mcp."}
-                </small>
-              </span>
-            </div>
-            {integrationStatusMessage && (
-              <div className="settings-message danger" role="alert" data-testid="integration-page-status">
-                <span>{integrationStatusMessage}</span>
-                <button
-                  className="text-button"
-                  type="button"
-                  onClick={() => setConnectionRefreshNonce((current) => current + 1)}
-                >
-                  Try again
-                </button>
-              </div>
-            )}
-            {!integrationStatus && !integrationStatusMessage && (
-              <p className="settings-message" role="status" data-testid="integration-page-status">
-                Loading integration status…
-              </p>
-            )}
-          </div>
-        </Panel>
-      </section>
-
-      {activeToolkit && (
-        <IntegrationImportWizard
-          key={activeToolkit.id}
-          toolkit={activeToolkit}
-          connection={connectionsById[activeToolkit.id]}
-          authEmail={auth.email}
-          queryField={
-            integrationQueryField(activeToolkit)
-              ? {
-                  ...integrationQueryField(activeToolkit)!,
-                  required: ["googledocs", "googlesheets", "googleforms"].includes(activeToolkit.id),
-                }
-              : undefined
-          }
-          connecting={connectingIds.includes(activeToolkit.id)}
-          onConnect={() => handleConnect(activeToolkit)}
-          onRefresh={() => setConnectionRefreshNonce((current) => current + 1)}
-          onClose={() => setActiveToolkitId("")}
-          onManualImport={onManualImport}
-          onPrepared={onPreparedImport}
-        />
-      )}
-
-      {groupedToolkits.map((group) => (
-        <Panel title={group.label} icon={Link2} key={group.priority}>
-          <div className="integration-workflow-grid" data-testid="integration-catalog">
-            {group.items.map((toolkit) => {
-              const workflow = workflowForToolkit(toolkit);
-              const WorkflowIcon = workflow.icon;
-              const connection = connectionsById[toolkit.id];
-              const isConnecting = connectingIds.includes(toolkit.id);
-              const lifecycleLabel = integrationConnectionLabel(toolkit.authConfigured, connection, isConnecting);
-              const isConnected = lifecycleLabel === "Connected";
-              const actionMessage = actionMessagesById[toolkit.id];
-              return (
-                <article
-                  className={`integration-workflow-card ${isConnected ? "active" : ""}`}
-                  data-integration-id={toolkit.id}
-                  key={toolkit.id}
-                >
-                  <div className="integration-workflow-card-header">
-                    <span className="integration-workflow-icon">
-                      <WorkflowIcon size={19} aria-hidden="true" />
-                    </span>
-                    <span>
-                      <strong>{workflow.label}</strong>
-                      <small>{toolkit.category ?? "ClassLoop connector"}</small>
-                    </span>
-                    <span className={isConnected ? "status-pill complete" : "status-pill"}>
-                      {lifecycleLabel}
-                    </span>
-                  </div>
-                  <p>{workflow.summary}</p>
-                  <div className="integration-workflow-detail">
-                    {workflow.importUse && (
-                      <span>
-                        <strong>Import</strong>
-                        <small>{workflow.importUse}</small>
-                      </span>
-                    )}
-                    {workflow.followUpUse && (
-                      <span>
-                        <strong>Follow-up</strong>
-                        <small>{workflow.followUpUse}</small>
-                      </span>
-                    )}
-                  </div>
-                  <div className="connector-chip-row">
-                    {workflow.unlocks.map((unlock) => (
-                      <span className="connector-chip" key={unlock}>
-                        {unlock}
-                      </span>
-                    ))}
-                  </div>
-                  <div className="integration-workflow-footer">
-                    <small>
-                      {toolkit.authConfigured
-                        ? `Server setup ready · ${integrationModeLabel(toolkit.mode)} · ${toolkit.allowedTools.length} allowlisted tools; previews are read-only`
-                        : `Set ${toolkit.authConfigEnv}`}
-                    </small>
-                    <button
-                      className={isConnected ? "ghost-button" : "primary-button"}
-                      type="button"
-                      onClick={() => setActiveToolkitId(toolkit.id)}
-                    >
-                      {isConnected ? `Browse ${workflow.label}` : `Set up ${workflow.label}`}
-                    </button>
-                  </div>
-                  <small className="integration-review-rule">{workflow.reviewRule}</small>
-                  {actionMessage && (
-                    <p className="settings-message" role="status">
-                      {actionMessage}
-                    </p>
-                  )}
-                </article>
-              );
-            })}
-          </div>
-        </Panel>
-      ))}
-
-      {integrationStatus?.composio && composioToolkits.length === 0 && (
-        <Panel title="No Composio connector manifest loaded" icon={CircleAlert}>
-          <p className="settings-message">The integration status endpoint responded, but no connector toolkit list was returned.</p>
-        </Panel>
-      )}
-    </div>
-  );
-}
-
 function hasOwnerWorkspaceData(workspace: Pick<CloudWorkspaceState, "sessions" | "personalMeetings" | "draft" | "classGroups" | "rosterTemplates">) {
   return (
     workspace.sessions.length > 0 ||
@@ -10132,10 +9291,6 @@ function ImportSession({
   classTemplateCopyUrl,
   initialFormState,
   onFormStateChange,
-  pendingIntegrationImport,
-  onClearPendingIntegrationImport,
-  integrationImportReceipts,
-  onIntegrationImportApplied,
 }: {
   ownerEmail: string;
   setDraft: (session: Session) => void;
@@ -10152,10 +9307,6 @@ function ImportSession({
   classTemplateCopyUrl?: string;
   initialFormState: ImportFormState;
   onFormStateChange: (state: ImportFormState) => void;
-  pendingIntegrationImport: PreparedIntegrationImport | null;
-  onClearPendingIntegrationImport: () => void;
-  integrationImportReceipts: IntegrationImportReceipt[];
-  onIntegrationImportApplied: (receipt: IntegrationImportReceipt) => void;
 }) {
   const [title, setTitle] = useState(initialFormState.title);
   const [template, setTemplate] = useState<SessionType>(initialFormState.template);
@@ -10165,12 +9316,6 @@ function ImportSession({
   const [resources, setResources] = useState(initialFormState.resources);
   const [fileName, setFileName] = useState("");
   const [templateDetails, setTemplateDetails] = useState<Record<string, string>>(initialFormState.templateDetails);
-  const [integrationStatus, setIntegrationStatus] = useState<IntegrationStatus | null>(null);
-  const [integrationConnectionsById, setIntegrationConnectionsById] = useState<
-    Record<string, IntegrationConnection>
-  >({});
-  const [integrationStatusMessage, setIntegrationStatusMessage] = useState("");
-  const [integrationActionMessage, setIntegrationActionMessage] = useState("");
   const [captureMode, setCaptureMode] = useState<SessionCaptureMode>("transcript");
   const [captureStatus, setCaptureStatus] = useState<"idle" | "recording" | "stopped">("idle");
   const [captureMessage, setCaptureMessage] = useState("");
@@ -10191,34 +9336,6 @@ function ImportSession({
   const captureStartedAtRef = useRef<number | null>(null);
   const liveSegmentCountRef = useRef(0);
   const activeTemplateFields = templateDetailFields[template];
-  const integrationToolkits = integrationStatus?.composio?.toolkits ?? [];
-  const composioConfigured = Boolean(integrationStatus?.composio?.configured);
-  const zoomToolkit = integrationToolkits.find((toolkit) => toolkit.id === "zoom");
-  const calendarToolkit = integrationToolkits.find((toolkit) => toolkit.id === "googlecalendar");
-  const classroomToolkit = integrationToolkits.find((toolkit) => toolkit.id === "google_classroom");
-  const meetToolkit = integrationToolkits.find((toolkit) => toolkit.id === "googlemeet");
-  const driveToolkit = integrationToolkits.find((toolkit) => toolkit.id === "googledrive");
-  const docsToolkit = integrationToolkits.find((toolkit) => toolkit.id === "googledocs");
-  const sheetsToolkit = integrationToolkits.find((toolkit) => toolkit.id === "googlesheets");
-  const tasksToolkit = integrationToolkits.find((toolkit) => toolkit.id === "googletasks");
-  const formsToolkit = integrationToolkits.find((toolkit) => toolkit.id === "googleforms");
-  const connectorHasReadConnection = (toolkit?: ComposioToolkitStatus) =>
-    Boolean(
-      composioConfigured &&
-        toolkit?.authConfigured &&
-        toolkitHasReadCapability(toolkit) &&
-        integrationConnectionsById[toolkit.id]?.connected,
-    );
-  const zoomConnectorReady = connectorHasReadConnection(zoomToolkit);
-  const calendarConnectorReady = connectorHasReadConnection(calendarToolkit);
-  const classroomConnectorReady = connectorHasReadConnection(classroomToolkit);
-  const meetConnectorReady = connectorHasReadConnection(meetToolkit);
-  const driveConnectorReady = connectorHasReadConnection(driveToolkit);
-  const docsConnectorReady = connectorHasReadConnection(docsToolkit);
-  const sheetsConnectorReady = connectorHasReadConnection(sheetsToolkit);
-  const tasksConnectorReady = connectorHasReadConnection(tasksToolkit);
-  const formsConnectorReady = connectorHasReadConnection(formsToolkit);
-  const workspaceImportReady = driveConnectorReady || docsConnectorReady || sheetsConnectorReady;
   const matchingRosterTemplates = useMemo(
     () => rosterTemplates.filter((templateItem) => templateItem.sessionType === template),
     [rosterTemplates, template],
@@ -10271,51 +9388,6 @@ function ImportSession({
       (malformedResourceLineCount === 1 ? "line needs" : "lines need") +
       " http:// or https://. ClassLoop will ignore malformed links until corrected."
     : "";
-
-  useEffect(() => {
-    if (!internalIntegrationUiEnabled) {
-      setIntegrationStatus(null);
-      setIntegrationConnectionsById({});
-      setIntegrationStatusMessage("");
-      return;
-    }
-    let active = true;
-    setIntegrationConnectionsById({});
-    apiJson<IntegrationStatus>("/api/integrations/status")
-      .then(async (status) => {
-        if (!active) return;
-        setIntegrationStatus(status);
-        setIntegrationStatusMessage("");
-        try {
-          const response = await cloudRequest<IntegrationConnectionsResponse>(
-            "/api/integrations/connections",
-            {},
-            ownerEmail,
-          );
-          if (!active) return;
-          const connections = Array.isArray(response.connections) ? response.connections : [];
-          setIntegrationConnectionsById(
-            connections.reduce<Record<string, IntegrationConnection>>(
-              (byId, connection) => ({ ...byId, [connection.integrationId]: connection }),
-              {},
-            ),
-          );
-        } catch (error) {
-          if (!active) return;
-          setIntegrationConnectionsById({});
-          setIntegrationStatusMessage(integrationCloudGuidance(error, { email: ownerEmail }));
-        }
-      })
-      .catch((error) => {
-        if (!active) return;
-        setIntegrationStatus(null);
-        setIntegrationStatusMessage(error instanceof Error ? error.message : "Unable to load connector status.");
-      });
-    return () => {
-      active = false;
-    };
-  }, [ownerEmail]);
-
 
   useEffect(() => {
     const matchingTemplate = rosterTemplates.find((templateItem) => templateItem.sessionType === template);
@@ -10556,7 +9628,6 @@ function ImportSession({
     setTitle("Geometry Review: Similar Triangles + Algebra");
     setTemplate("Math review");
     setCaptureMode("transcript");
-    setIntegrationActionMessage("");
     setTranscript(sampleTranscript);
     setStructuredTranscript(
       createStructuredTranscriptFromText(sampleTranscript, {
@@ -10575,65 +9646,10 @@ function ImportSession({
     onUseDemo();
   };
 
-  const openConnectorSettings = (connectorLabel: string) => {
-    setIntegrationActionMessage(`${connectorLabel} setup details live in Integrations.`);
-    navigate("integrations");
-  };
-
-  const applyPendingIntegrationFields = () => {
-    if (!pendingIntegrationImport) return;
-    const nextForm = applyIntegrationDraftPatch(
-      { title, transcript, notes, roster, resources },
-      pendingIntegrationImport.patch,
-      pendingIntegrationImport.decisions,
-    );
-    setTitle(nextForm.title);
-    setTranscript(nextForm.transcript);
-    setNotes(nextForm.notes);
-    setRoster(nextForm.roster);
-    setResources(nextForm.resources);
-    if (nextForm.transcript !== transcript) {
-      setStructuredTranscript(undefined);
-      setFileName("");
-    }
-    const selectedFields = Object.entries(pendingIntegrationImport.decisions)
-      .filter(([, decision]) => decision.include)
-      .map(([field]) => field as IntegrationImportReceipt["selectedFields"][number]);
-    onIntegrationImportApplied({
-      id: pendingIntegrationImport.patch.receipt?.id ?? pendingIntegrationImport.patch.importId,
-      integrationId: pendingIntegrationImport.patch.integrationId,
-      providerLabel: pendingIntegrationImport.patch.providerLabel,
-      sourceLabel: pendingIntegrationImport.patch.sourceLabel,
-      selectedFields,
-      importedAt:
-        pendingIntegrationImport.patch.receipt?.importedAt ??
-        new Date().toISOString(),
-    });
-    setIntegrationActionMessage(
-      `${pendingIntegrationImport.patch.providerLabel} fields applied. Review and edit them before generating the draft.`,
-    );
-    onClearPendingIntegrationImport();
-  };
-
-  const handleFollowUpIntegrationAction = (
-    connectorLabel: string,
-    ready: boolean,
-    emailDelivery = false,
-  ) => {
-    if (emailDelivery && ready) {
-      setIntegrationActionMessage(
-        "Generate and review the draft first; ClassLoop can then send the approved recap through the configured email sender.",
-      );
-      return;
-    }
-    openConnectorSettings(connectorLabel);
-  };
-
   const handleTranscriptFile = async (file?: File) => {
     if (!file) return;
     if (captureStatus === "recording") stopCapture();
     setCaptureMode("transcript");
-    setIntegrationActionMessage("");
     if (!isTextTranscriptFile(file)) {
       setWhisperStatus("Upload a .txt, .vtt, or .srt transcript. ClassLoop does not send recordings to a paid transcription service.");
       return;
@@ -10741,7 +9757,6 @@ function ImportSession({
             durationSeconds: captureSeconds || undefined,
           }),
       }),
-      integrationImports: [...integrationImportReceipts],
     };
     const selectedGroup = classGroups.find((group) => group.id === loadedClassGroupId);
     setDraft({
@@ -10793,120 +9808,6 @@ function ImportSession({
     }
   };
 
-  const importConnectorRows = [
-    {
-      id: "zoom",
-      icon: PlayCircle,
-      title: "Zoom transcripts",
-      detail: zoomConnectorReady
-        ? "Connected. Preview real provider records in Integrations before importing anything."
-        : "Connect this teacher's Zoom account in Integrations.",
-      ready: zoomConnectorReady,
-      buttonLabel: zoomConnectorReady ? "Preview records" : "Connect",
-      onClick: () => openConnectorSettings("Zoom"),
-    },
-    {
-      id: "googlemeet",
-      icon: PlayCircle,
-      title: "Google Meet transcripts",
-      detail: meetConnectorReady
-        ? "Connected. Preview real Meet records in Integrations."
-        : "Connect this teacher's Google Meet account in Integrations.",
-      ready: meetConnectorReady,
-      buttonLabel: meetConnectorReady ? "Preview records" : "Connect",
-      onClick: () => openConnectorSettings("Google Meet"),
-    },
-    {
-      id: "google_classroom",
-      icon: GraduationCap,
-      title: "Classroom roster/resources",
-      detail: classroomConnectorReady
-        ? "Connected. Preview real Classroom records in Integrations."
-        : "Connect this teacher's Google Classroom account in Integrations.",
-      ready: classroomConnectorReady,
-      buttonLabel: classroomConnectorReady ? "Preview records" : "Connect",
-      onClick: () => openConnectorSettings("Google Classroom"),
-    },
-    {
-      id: "google_workspace",
-      icon: FileText,
-      title: "Drive, Docs, or Sheets",
-      detail: workspaceImportReady
-        ? "Connected. Preview real Workspace records in Integrations."
-        : "Connect a teacher-owned Drive, Docs, or Sheets account in Integrations.",
-      ready: workspaceImportReady,
-      buttonLabel: workspaceImportReady ? "Preview records" : "Connect",
-      onClick: () => openConnectorSettings("Google Workspace"),
-    },
-  ];
-
-  const postTranscriptIntegrationRows = [
-    {
-      id: "calendar",
-      icon: CalendarDays,
-      title: "Calendar context",
-      detail: calendarConnectorReady ? "Connected; preview schedule records in Integrations." : "Connect Google Calendar for schedule context.",
-      ready: calendarConnectorReady,
-      connectorLabel: "Google Calendar",
-    },
-    {
-      id: "email",
-      icon: Mail,
-      title: "Email reminder",
-      detail: integrationStatus?.email?.configured
-        ? "Ready through the configured email sender."
-        : "Configure CLASSLOOP_GMAIL_* or CLASSLOOP_SMTP_* for approved recap delivery.",
-      ready: Boolean(integrationStatus?.email?.configured),
-      connectorLabel: "email delivery",
-      emailDelivery: true,
-    },
-    {
-      id: "classroom",
-      icon: Send,
-      title: "Classroom context",
-      detail: classroomConnectorReady ? "Connected; preview course records in Integrations." : "Set up Google Classroom OAuth before connecting course context.",
-      ready: classroomConnectorReady,
-      connectorLabel: "Google Classroom",
-      emailDelivery: false,
-    },
-    {
-      id: "docs",
-      icon: FileText,
-      title: "Docs context",
-      detail: docsConnectorReady ? "Connected; preview a selected document in Integrations." : "Connect Google Docs for document context.",
-      ready: docsConnectorReady,
-      connectorLabel: "Google Docs",
-      emailDelivery: false,
-    },
-    {
-      id: "sheets",
-      icon: ClipboardCheck,
-      title: "Sheets context",
-      detail: sheetsConnectorReady ? "Connected; preview roster or tracker records in Integrations." : "Connect Google Sheets for tracker context.",
-      ready: sheetsConnectorReady,
-      connectorLabel: "Google Sheets",
-      emailDelivery: false,
-    },
-    {
-      id: "tasks",
-      icon: ListChecks,
-      title: "Tasks context",
-      detail: tasksConnectorReady ? "Connected; preview teacher task records in Integrations." : "Connect Google Tasks for task context.",
-      ready: tasksConnectorReady,
-      connectorLabel: "Google Tasks",
-      emailDelivery: false,
-    },
-    {
-      id: "forms",
-      icon: MessageSquare,
-      title: "Forms context",
-      detail: formsConnectorReady ? "Connected; preview form records in Integrations." : "Set up Google Forms OAuth before connecting response context.",
-      ready: formsConnectorReady,
-      connectorLabel: "Google Forms",
-      emailDelivery: false,
-    },
-  ];
-
   return (
     <div className="page-stack">
       <section className="import-layout">
@@ -10916,61 +9817,6 @@ function ImportSession({
             <h2>Import a transcript, notes, or both.</h2>
             <p>ClassLoop will draft your review page, then wait for your approval before students see anything.</p>
           </div>
-
-          {pendingIntegrationImport && (
-            <section
-              className="pending-integration-import"
-              role="region"
-              aria-label={`${pendingIntegrationImport.patch.providerLabel} import ready`}
-            >
-              <div>
-                <span className="eyebrow">Provider import ready</span>
-                <h3>{pendingIntegrationImport.patch.sourceLabel}</h3>
-                <p>
-                  Choose whether to apply the reviewed {pendingIntegrationImport.patch.providerLabel} fields. Nothing has
-                  changed in this form yet.
-                </p>
-              </div>
-              <div className="connector-chip-row">
-                {Object.entries(pendingIntegrationImport.decisions)
-                  .filter(([, decision]) => decision.include)
-                  .map(([field]) => (
-                    <span className="connector-chip" key={field}>
-                      {field}
-                    </span>
-                  ))}
-              </div>
-              <div className="button-row">
-                <button className="primary-button" type="button" onClick={applyPendingIntegrationFields}>
-                  <CheckCircle2 size={17} />
-                  Apply selected fields
-                </button>
-                <button className="ghost-button" type="button" onClick={onClearPendingIntegrationImport}>
-                  Discard import
-                </button>
-              </div>
-            </section>
-          )}
-
-          {integrationImportReceipts.length > 0 && (
-            <section
-              className="integration-import-receipt"
-              data-testid="integration-import-receipt"
-              role="status"
-            >
-              <ShieldCheck size={19} />
-              <span>
-                <strong>
-                  {integrationImportReceipts.length} provider import
-                  {integrationImportReceipts.length === 1 ? "" : "s"} applied
-                </strong>
-                <small>
-                  {integrationImportReceipts.map((receipt) => receipt.sourceLabel).join(" · ")} · Nothing was posted back
-                  to any provider. Review the form before generating the draft.
-                </small>
-              </span>
-            </section>
-          )}
 
           <div className="form-grid">
             <label className="field wide">
@@ -11192,76 +10038,10 @@ function ImportSession({
                   setTranscript(event.target.value);
                   setStructuredTranscript(undefined);
                   setFileName("");
-                  setIntegrationActionMessage("");
                 }}
                 placeholder="Paste the raw transcript here..."
               />
             </label>
-            {captureMode === "transcript" && (
-              <>
-                {internalIntegrationUiEnabled && (
-                  <div className="capture-panel wide import-integration-panel" role="group" aria-label="Connect imports and follow-up integrations">
-                  <div>
-                    <span className="eyebrow">Connected imports</span>
-                    <h3>Connect sources when you want provider previews.</h3>
-                    <p>Manual paste and upload stay available even when no external connector is set up.</p>
-                  </div>
-                  <div className="import-connector-grid">
-                    {importConnectorRows.map((connector) => {
-                      const ConnectorIcon = connector.icon;
-                      return (
-                        <div className={`import-connector-row ${connector.ready ? "active" : ""}`} key={connector.id}>
-                          <ConnectorIcon size={18} />
-                          <span>
-                            <strong>{connector.title}</strong>
-                            <small>{connector.detail}</small>
-                          </span>
-                          <button type="button" className={connector.ready ? "ghost-button" : "primary-button"} onClick={connector.onClick}>
-                            {connector.buttonLabel}
-                          </button>
-                        </div>
-                      );
-                    })}
-                  </div>
-                  {integrationStatusMessage && <p className="settings-message">{integrationStatusMessage}</p>}
-                  {transcript.trim() && (
-                    <div className="post-transcript-actions" role="group" aria-label="Post-transcript integrations">
-                      <div>
-                        <strong>After the transcript is in</strong>
-                        <small>Preview connected provider records in Integrations before using them as read-only context.</small>
-                      </div>
-                      <div className="import-connector-grid">
-                        {postTranscriptIntegrationRows.map((connector) => {
-                          const ConnectorIcon = connector.icon;
-                          return (
-                            <button
-                              type="button"
-                              className={`import-connector-row ${connector.ready ? "active" : ""}`}
-                              onClick={() =>
-                                handleFollowUpIntegrationAction(
-                                  connector.connectorLabel,
-                                  connector.ready,
-                                  connector.emailDelivery ?? false,
-                                )
-                              }
-                              key={connector.id}
-                            >
-                              <ConnectorIcon size={18} />
-                              <span>
-                                <strong>{connector.title}</strong>
-                                <small>{connector.detail}</small>
-                              </span>
-                            </button>
-                          );
-                        })}
-                      </div>
-                      {integrationActionMessage && <p className="settings-message">{integrationActionMessage}</p>}
-                    </div>
-                  )}
-                  </div>
-                )}
-              </>
-            )}
           </div>
         </div>
 
@@ -12847,11 +11627,6 @@ function PublishPreview({
   const [isSendingEmail, setIsSendingEmail] = useState(false);
   const [selectedEmailRecipients, setSelectedEmailRecipients] = useState<string[]>([]);
   const [magicLinksEnabled, setMagicLinksEnabled] = useState(false);
-  const [classroomPostType, setClassroomPostType] = useState<ClassroomPostType>("announcement");
-  const [classroomPostTitle, setClassroomPostTitle] = useState("");
-  const [classroomPostBody, setClassroomPostBody] = useState("");
-  const [classroomPostDueDateValue, setClassroomPostDueDateValue] = useState("");
-  const [classroomPostMessage, setClassroomPostMessage] = useState("");
   const loadIntegrationStatus = async () => {
     try {
       const status = await apiJson<IntegrationStatus>("/api/integrations/status");
@@ -12869,11 +11644,6 @@ function PublishPreview({
   useEffect(() => {
     if (!draft) return;
     setSelectedEmailRecipients(undeliveredEmailRecipients(draft));
-    setClassroomPostType("announcement");
-    setClassroomPostTitle(defaultClassroomPostTitle(draft));
-    setClassroomPostBody(defaultClassroomPostBody(draft));
-    setClassroomPostDueDateValue(classroomPostDueDate(draft));
-    setClassroomPostMessage("");
   }, [draft?.id]);
 
   if (!draft) {
@@ -12907,25 +11677,12 @@ function PublishPreview({
     .filter((option) => undeliveredEmails.includes(option.email));
   const recipientCount = selectedEmailRecipients.length;
   const sendInFlight = isSendingEmail || recapEmailSendsInFlight.has(draft.id);
-  const classroomToolkit = integrationStatus?.composio?.toolkits.find((toolkit) => toolkit.id === "google_classroom");
-  const classroomComposioContextReady = Boolean(
-    integrationStatus?.composio?.configured &&
-      classroomToolkit?.authConfigured &&
-      toolkitHasReadCapability(classroomToolkit),
-  );
   const currentPublishAudit = draft.publishAudit ?? makePublishAudit(draft);
   const blockingImportWarnings = unresolvedBlockingImportWarnings(draft);
   const updateDraft = (updater: (session: Session) => Session) => setDraft(updater(draft));
   const toggleEmailRecipient = (email: string, enabled: boolean) => {
     setSelectedEmailRecipients((current) =>
       enabled ? uniqueText([...current, email]) : current.filter((recipient) => recipient !== email),
-    );
-  };
-  const previewClassroomPost = () => {
-    setClassroomPostMessage(
-      classroomComposioContextReady
-        ? `Edited ${classroomPostType} is ready locally. The connected Classroom tools are read-only, so copy this reviewed draft into Classroom yourself.`
-        : `Edited ${classroomPostType} is ready locally. Classroom posting is not connected, so copy this draft into your classroom tool.`,
     );
   };
   const sendStudentEmails = async () => {
@@ -13088,63 +11845,6 @@ function PublishPreview({
             </button>
           </div>
         </Panel>
-        {internalIntegrationUiEnabled && (
-          <Panel title="Google Classroom post" icon={GraduationCap}>
-          <div className="delivery-card">
-            <div>
-              <strong>Teacher-approved class-wide post</strong>
-              <p>
-                Edit the exact Classroom content before posting. This stays class-wide: recap, resources, and shared
-                tasks only.
-              </p>
-            </div>
-            <div className="saved-roster-row">
-              <label className="field compact">
-                <span>Post type</span>
-                <select value={classroomPostType} onChange={(event) => setClassroomPostType(event.target.value as ClassroomPostType)}>
-                  <option value="announcement">Announcement</option>
-                  <option value="assignment">Assignment</option>
-                  <option value="material">Material</option>
-                </select>
-              </label>
-              {classroomPostType === "assignment" && (
-                <label className="field compact">
-                  <span>Assignment due date</span>
-                  <input
-                    type="date"
-                    value={classroomPostDueDateValue}
-                    onChange={(event) => setClassroomPostDueDateValue(event.target.value)}
-                  />
-                </label>
-              )}
-            </div>
-            <label className="field compact">
-              <span>Classroom title</span>
-              <input value={classroomPostTitle} onChange={(event) => setClassroomPostTitle(event.target.value)} />
-            </label>
-            <label className="field compact">
-              <span>Classroom body</span>
-              <textarea value={classroomPostBody} onChange={(event) => setClassroomPostBody(event.target.value)} />
-            </label>
-            <div className="capture-guidance">
-              <ShieldCheck size={17} />
-              <div>
-                <strong>{classroomComposioContextReady ? "Read-only Classroom context connected" : "Integration status"}</strong>
-                <small>
-                  {classroomComposioContextReady
-                    ? "Google Classroom course and announcement context is available through Composio, but the allowed tools cannot post this draft."
-                    : "Classroom posting is not connected yet. Review the draft here, then copy it into your classroom tool."}
-                </small>
-              </div>
-            </div>
-            <button className="ghost-button full" type="button" onClick={previewClassroomPost}>
-              <Send size={17} />
-              Prepare Classroom post
-            </button>
-            {classroomPostMessage && <small>{classroomPostMessage}</small>}
-          </div>
-          </Panel>
-        )}
       </section>
 
       {(draft.deliveryLogs ?? []).length > 0 && (

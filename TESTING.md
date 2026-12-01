@@ -80,7 +80,7 @@
 - **Import Error Recovery**: Bad transcript format and malformed resource URLs show visible, non-blocking warnings; teachers can still generate a reviewable draft and corrected URLs are preserved while malformed lines are ignored.
 - **Startup / Storage Recovery**: Browser tests verify shared-state outages, non-JSON API responses, corrupt encrypted browser state, and browser storage write failures all produce visible recovery copy while keeping the app usable where possible.
 - **Publish Preview**: Teacher can open the preview, toggle recap email recipients, and publish student follow-ups. The suite asserts no Google Classroom post composer is shown.
-- **Internal Integrations Stay Hidden**: In normal builds the Integrations route redirects to the dashboard and New Session shows no Google Classroom or Zoom cloud import controls. The connector import wizard is covered separately by `playwright.internal-integrations.config.ts`, which starts a dev build with `VITE_CLASSLOOP_INTERNAL_INTEGRATION_UI=1`.
+- **No Integrations Page**: The `#/integrations` route redirects to the dashboard and New Session shows no Google Classroom or Zoom cloud import controls.
 - **Per-Student Preview Diffs**: Publish preview explains why each student receives different follow-up content.
 - **Roster Manager**: Publishing prompts the teacher to save the roster; saved rosters appear in the Rosters tab and auto-load for matching session templates.
 - **CSV Roster Import/Export**: Saved rosters and class groups accept CSV files and expose CSV export controls.
@@ -205,7 +205,7 @@ When the user says "use the testing script," run the saved ClassLoop QA sequence
 - pass/fail by command
 - browser workflow result
 - anything not verifiable without the configured Gmail/SMTP sender
-- whether paid/API-key/external-platform features stay absent from normal builds (no Classroom/LMS posting, no `/api/transcribe` or OpenAI transcription, Integrations UI only with the dev-only `VITE_CLASSLOOP_INTERNAL_INTEGRATION_UI=1` flag, `/api/integrations/*` 404 without `CLASSLOOP_INTERNAL_INTEGRATIONS=1`) and Gmail/SMTP email goes through the configured ClassLoop sender only
+- whether paid/API-key/external-platform features stay absent from normal builds (no Classroom/LMS posting, no `/api/transcribe` or OpenAI transcription, no Integrations page, and `/api/integrations/status` as the only integrations route) and Gmail/SMTP email goes through the configured ClassLoop sender only
 - whether class manager, CSV roster import/export, publish audit, recipient toggles, student submitted/reviewed states, note/file links, and report exports are reachable
 - whether student feedback popups stay hidden until completion, capture high and low usefulness ratings as transcript-attached creator product feedback, request improvement notes for low ratings, disclose creator/transcript routing, avoid separate roster/email/grade payloads, and stay out of teacher analytics/action queues
 - whether every supported noisy Zoom/CSV import variation still parses, including malformed rows, duplicate emails/names, mixed aliases, and transcript-only roster estimation

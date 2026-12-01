@@ -1850,6 +1850,29 @@ Danny Reyes: Why do we subtract three first?`,
     headingCueSession.participationEvents.some((event) => event.studentId === studentNamed(headingCueSession, "Danny Reyes")),
     "Danny's line inside Keisha's cue should be credited to Danny",
   );
+  // Lowercase display names and caseless (CJK) names inside a cue are real speaker changes too.
+  for (const [nextLine, otherName, otherText] of [
+    ["danny reyes: why subtract three first?", "Danny Reyes", /subtract three first/],
+    ["张伟: 我得到七 because subtract three", "张伟", /我得到七/],
+  ] as const) {
+    const caseCueSession = createGeneratedSession({
+      title: "Uncased speaker in cue",
+      template: "General classroom",
+      transcript: `00:10:31.000 --> 00:10:40.000\nKeisha Brown: I solved the equation as follows.\n${nextLine}`,
+      notes: "",
+      roster: `${headingCueRoster}\n张伟, zhang@classloop.test`,
+      resources: "",
+    });
+    const keishaCaseText = caseCueSession.participationEvents
+      .filter((event) => event.studentId === studentNamed(caseCueSession, "Keisha Brown"))
+      .map((event) => event.text)
+      .join(" ");
+    assert(!otherText.test(keishaCaseText), `${otherName}'s line must not join Keisha's turn: ${keishaCaseText}`);
+    assert(
+      caseCueSession.participationEvents.some((event) => event.studentId === studentNamed(caseCueSession, otherName) && otherText.test(event.text)),
+      `${otherName}'s line inside Keisha's cue should be its own event`,
+    );
+  }
 }
 
 {

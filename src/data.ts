@@ -357,10 +357,13 @@ function parseSpeakerLine(line: string): SpeakerLine | null {
 const captionHeadingWordPattern =
   /^(?:the|a|an|my|our|your|their|his|her|this|that|these|those|final|answer|example|note|question|step|hint|tip|summary)$/i;
 
-// "Danny Reyes" reads as a name; caption headings like "The answer" or "Final Answer" do not.
+// "Danny Reyes", "danny reyes" and "张伟" read as names; caption headings like "The answer" or "Final Answer" do not.
 function looksLikeSpeakerName(label: string) {
   const words = label.replace(/\([^)]*\)/g, " ").split(/\s+/).filter(Boolean);
-  return words.length > 0 && !captionHeadingWordPattern.test(words[0]) && words.every((word) => /^[\p{Lu}\p{Lt}]/u.test(word));
+  if (words.length === 0 || captionHeadingWordPattern.test(words[0])) return false;
+  // Sentence case ("Key idea") is a heading; Title Case, all-lowercase and caseless names are not.
+  const isUpper = (word: string) => /^[\p{Lu}\p{Lt}]/u.test(word);
+  return !(isUpper(words[0]) && words.slice(1).some((word) => /^\p{Ll}/u.test(word)));
 }
 
 // Within a cue, a new "Label:" line from any plausible speaker (students, teachers, staff) starts a new turn.

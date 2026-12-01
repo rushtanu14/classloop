@@ -346,12 +346,20 @@ function parseSpeakerLine(line: string): SpeakerLine | null {
 
 // Within a cue, a new "Label:" line from any plausible speaker (students, teachers, staff) starts a new turn.
 function startsNewSpeakerTurn(line: string) {
-  if (/^<v[\s.]/i.test(line) || parseSpeakerLine(line)) return true;
+  if (/^<v[\s.]/i.test(line)) return true;
+  const parsed = parseSpeakerLine(line);
+  // "Step 1:" or "Question 2:" continues the cue; numbered generic or live-capture labels ("Speaker 2") still start a turn.
+  if (parsed) {
+    return !/\d/.test(parsed.speaker) || genericSpeakerLabelPattern.test(parsed.speaker) || isClassLoopLiveCaptureSpeakerLabel(parsed.speaker);
+  }
   const label = cleanSpeakerLabel(line.match(/^(?:\[[^\]]+\]\s*)?([^:\n]{2,80}):(?!\/\/)\s*\S/)?.[1] ?? "");
   return Boolean(
     label &&
       !/(?:^|\s)https?$/i.test(label) &&
-      (isTeacherLikeSpeaker(label) || isStaffOrBotSpeaker(label) || isPlausibleTranscriptSpeakerLabel(label)),
+      (isTeacherLikeSpeaker(label) ||
+        isStaffOrBotSpeaker(label) ||
+        // Bare labels need two words and no digits, so "Answer:" stays in the cue.
+        (label.split(/\s+/).length >= 2 && !/\d/.test(label) && isPlausibleTranscriptSpeakerLabel(label))),
   );
 }
 
@@ -1749,7 +1757,7 @@ type AttendanceSignal = "absent" | "late" | "quiet";
 function attendanceSignalLine(lines: string[], labels: string[], signal: AttendanceSignal) {
   const name = `(?<![\\p{L}\\p{N}])(?:${labels.map((label) => escapeRegExp(label).replace(/\s+/g, "\\s+")).join("|")})(?![\\p{L}\\p{N}])`;
   const direct = new RegExp(`${name}(?:\\s+(?:is|was))?\\s+${signal}(?![\\p{L}\\p{N}])`, "iu");
-  const listed = new RegExp(`(?<![\\p{L}\\p{N}])${signal}\\s*:[^\\n]*${name}`, "iu");
+  const listed = new RegExp(`(?<![\\p{L}\\p{N}])${signal}\\s*:[^\\n.;!?]*?${name}`, "iu");
   return lines.find((line) => direct.test(line) || listed.test(line));
 }
 

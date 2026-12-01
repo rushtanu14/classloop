@@ -1805,6 +1805,35 @@ Jordan Lee: Is the intercept at zero?`,
     headingSession.participationEvents.some((event) => event.studentId === studentNamed(headingSession, "Jordan Lee")),
     "Jordan's line under the same timestamp should be credited to Jordan",
   );
+  // Numbered or one-word caption labels ("Step 1:", "Answer:") continue the cue instead of starting a speaker.
+  const stepsSession = createGeneratedSession({
+    title: "Numbered cue lines",
+    template: "General classroom",
+    transcript: `00:10:31
+Keisha Brown: Okay so we wrote
+Step 1: pick up the bread bag
+Step 2: open the jar`,
+    notes: "",
+    roster: "Keisha Brown, keisha@classloop.test\nMaya Chen, maya@classloop.test",
+    resources: "",
+  });
+  const keishaEvents = stepsSession.participationEvents.filter(
+    (event) => event.studentId === studentNamed(stepsSession, "Keisha Brown") && event.type !== "absent" && event.type !== "quiet",
+  );
+  assertEqual(keishaEvents.length, 1, `Keisha's multi-line cue should be one event: ${JSON.stringify(keishaEvents.map((event) => event.text))}`);
+  assert(/Step 2/.test(keishaEvents[0]?.text ?? ""), `Keisha's event should keep the Step 2 line: ${keishaEvents[0]?.text}`);
+  assertEqual(stepsSession.unmatchedParticipants?.length ?? 0, 0, "'Step 1'/'Step 2' must not become unmatched speakers");
+}
+
+{
+  // parser-6: an "Absent:/Late:" list ends at the sentence, so later names in the note stay present.
+  const roster = "Ethan Brooks, ethan@classloop.test\nMaya Chen, maya@classloop.test";
+  const statusFor = (notes: string) => {
+    const session = createGeneratedSession({ title: "List notes", template: "General classroom", transcript: "", notes, roster, resources: "" });
+    return session.attendance[studentNamed(session, "Maya Chen")];
+  };
+  assertEqual(statusFor("Absent: Ethan. Maya answered question 3 well."), "present", "'Absent: Ethan.' must not mark Maya absent");
+  assertEqual(statusFor("Late: none today. Maya stayed after class."), "present", "'Late: none today.' must not mark Maya late");
 }
 
 {

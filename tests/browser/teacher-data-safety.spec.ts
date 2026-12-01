@@ -331,6 +331,16 @@ Minutes:
     await expect(mayaCard.getByLabel(/personal reminder/i)).toHaveValue("Keep this reminder through the import.");
     await expect(mayaSignals).toHaveCount(mayaSignalCount);
 
+    // An email match with a corrected name shows the new name on the same student (same id keeps reminder and signals).
+    await page.getByRole("tab", { name: /roster & matching/i }).click();
+    await uploadRosterCsv(page, "renamed.csv", "Name,Email\nMaya Rivera,maya.new@classloop.demo\nAarav Patel,aarav@classloop.demo\n");
+    await expect(page.getByRole("status").filter({ hasText: /Imported 2 students from renamed.csv/ })).toBeVisible();
+    await expect(mayaRow.locator(".roster-name-field input")).toHaveValue("Maya Rivera");
+    await page.getByRole("tab", { name: /follow-up/i }).click();
+    const renamedCard = page.locator(".followup-card").filter({ hasText: "Maya Rivera" });
+    await expect(renamedCard.getByLabel(/personal reminder/i)).toHaveValue("Keep this reminder through the import.");
+    await expect(page.locator(".signal-row").filter({ hasText: "Maya Rivera ·" })).toHaveCount(mayaSignalCount);
+
     await page.getByRole("tab", { name: /roster & matching/i }).click();
     await uploadRosterCsv(
       page,

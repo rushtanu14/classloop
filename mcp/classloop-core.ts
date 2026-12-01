@@ -333,7 +333,13 @@ export function redactSession(session: Session, options: CoreOptions = {}) {
       id: warning.id,
       severity: warning.severity,
       title: warning.title,
-      message: warning.message,
+      message:
+        mode === "local"
+          ? warning.message
+          : // Skipped roster rows never became students, so name redaction cannot catch the row excerpts in this message.
+            warning.id === "roster-rows-skipped"
+            ? `Some roster rows are missing a name or email (${warning.source}). Review them in ClassLoop.`
+            : redactFreeText(session, warning.message, mode, 600),
       reviewed: warning.reviewed === true,
     })),
   };

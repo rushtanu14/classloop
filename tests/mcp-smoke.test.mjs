@@ -214,4 +214,28 @@ const encryptedWorkspace = readClassLoopWorkspace({ statePath: encryptedPath });
 assert.equal(encryptedWorkspace.readOnly, true);
 assert.match(encryptedWorkspace.readError ?? "", /encrypted/i);
 
+// Skipped roster rows never become students, so the warning that quotes them must not reach non-local MCP output.
+{
+  const skippedSession = createGeneratedSession({
+    title: "Skipped Roster Rows",
+    template: "CS workshop",
+    transcript,
+    // The hidden "?bcc=" recipient makes the parser reject the row.
+    roster: "Maya Chen, maya.private@example.org?bcc=guardian@example.org\nLeo Park, leo@school.example",
+    notes: "",
+    resources: "",
+  });
+  const skippedWarning = skippedSession.importWarnings.find((warning) => warning.id === "roster-rows-skipped");
+  assert.ok(skippedWarning?.message.includes("maya.private@example.org"), "the teacher-facing warning still quotes the row");
+  const skippedWorkspace = { sessions: [skippedSession], draft: null, classGroups: [], rosterTemplates: [], auditLog: [] };
+  for (const options of [{ mode: "strict" }, { mode: "balanced" }, {}]) {
+    const detail = sessionDetail(skippedWorkspace, skippedSession.id, options);
+    const text = JSON.stringify(detail);
+    for (const secret of ["Maya", "Chen", "maya.private", "guardia"]) {
+      assert.ok(!text.includes(secret), `${options.mode ?? "default"} MCP output must not contain ${secret}`);
+    }
+    assert.match(detail.importWarnings.find((warning) => warning.id === "roster-rows-skipped").message, /1 roster row skipped/);
+  }
+}
+
 console.log("MCP smoke checks passed.");

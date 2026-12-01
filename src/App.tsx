@@ -2325,6 +2325,7 @@ function mergeImportedRoster(current: Student[], imported: Student[]) {
     return existing
       ? {
           ...existing,
+          name: row.name,
           email: row.email,
           aliases: uniqueText([...(existing.aliases ?? []), ...(row.aliases ?? [])]),
           // Same rule as the email input: a new email drops the old account link, so the old account loses access.

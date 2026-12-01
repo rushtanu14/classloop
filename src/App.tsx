@@ -862,7 +862,14 @@ function App() {
   });
 
   // The signed-in owner's slice in the cloud copy's shape (one draft), for the cloud upload and download tools.
-  const currentOwnerView = (): OwnerWorkspaceView => ownerWorkspaceView(currentState(), auth?.email ?? "");
+  // A stale tab holds older work than another tab saved, so uploading it would replace the cloud copy with that.
+  const currentOwnerView = (): OwnerWorkspaceView => {
+    if (staleTabRef.current) {
+      setWorkspaceNotice(staleTabNotice);
+      throw new Error(staleTabNotice.message);
+    }
+    return ownerWorkspaceView(currentState(), auth?.email ?? "");
+  };
 
   const migrateOwnerEmail = (previousEmail: string, nextEmail: string) => {
     const previousOwner = normalizeEmail(previousEmail);
@@ -912,23 +919,7 @@ function App() {
     if (normalizeEmail(cloudSession?.user.email ?? "") !== normalizeEmail(ownerEmail)) return "skipped";
     const patchRemote = (remote: Partial<CloudWorkspaceState> | null) =>
       remote ? patch(reownCloudWorkspaceState(remote, ownerEmail)) : null;
-    // Checked after the session: without one the plan is unknown, so signing in is the right advice.
-    if (!isPaidPlan(billingProfile)) {
-      // Free accounts cannot write the cloud copy (403), but can read it to tell the teacher it still holds this data.
-      const snapshot = await getCloudWorkspaceState<CloudWorkspaceState>(ownerEmail).catch(() => undefined);
-      if (snapshot === undefined) return "pro_required";
-      if (!patchRemote(snapshot?.state ?? null)) return "synced";
-      if (!staleTabRef.current) {
-        setWorkspaceNotice({
-          severity: "warning",
-          kind: "cloud",
-          title: failureTitle,
-          message:
-            "This change was saved on this device only. Your ClassLoop cloud copy still holds this data because cloud sync is a Pro feature. To remove it there, use Delete cloud copy in Plan options, or upgrade to Pro and repeat this.",
-        });
-      }
-      return "pro_required";
-    }
+    // Always try the write: the server owns the plan, and the cached billingProfile reads Free until /api/profile answers.
     try {
       const written = await patchCloudWorkspaceState<CloudWorkspaceState>(ownerEmail, patchRemote);
       // Only a device that was already in step with the cloud copy stays in step after a partial edit.
@@ -938,18 +929,22 @@ function App() {
       clearCloudNotice();
       return "synced";
     } catch (error) {
+      // A Free account's write is refused (403); the PUT only runs when the cloud copy still holds this data.
+      const proRequired = (error as { status?: unknown } | null)?.status === 403;
+      const result = proRequired ? "pro_required" : "failed";
       // The stale-tab warning explains why nothing saves here, so it must stay visible.
-      if (staleTabRef.current) return "failed";
+      if (staleTabRef.current) return result;
       setWorkspaceNotice({
         severity: "warning",
         kind: "cloud",
         title: failureTitle,
-        message:
-          error instanceof Error && error.message === workspaceTooLargeMessage
+        message: proRequired
+          ? "This change was saved on this device only. Your ClassLoop cloud copy still holds this data because cloud sync is a Pro feature. To remove it there, use Delete cloud copy in Plan options, or upgrade to Pro and repeat this."
+          : error instanceof Error && error.message === workspaceTooLargeMessage
             ? error.message
             : "ClassLoop could not update the cloud copy. Reconnect cloud sync, then download or upload from Plan options before using another device.",
       });
-      return "failed";
+      return result;
     }
   };
 

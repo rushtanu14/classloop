@@ -1801,7 +1801,8 @@ function publishedRoster(sessions: Session[]) {
       sessions
         .filter((session) => session.status === "published")
         .flatMap((session) => session.students)
-        .map((student) => [student.id, student]),
+        // Keyed by email: the same name-slug id can belong to different students in different sessions.
+        .map((student) => [normalizeEmail(student.email) || student.id, student]),
     ).values(),
   );
 }
@@ -1931,7 +1932,8 @@ function participationTypeFromText(text: string): ParticipationType {
 function participantEventsFor(session: Session, participantName: string, studentId: string) {
   const suffix = Date.now().toString(36);
   const existingTexts = new Set(session.participationEvents.map((event) => `${event.studentId}:${event.text}`));
-  return extractTranscriptSpeakers(`${session.transcript}\n${session.notes}`)
+  // Speakers come from the transcript only, matching the import parser; notes are teacher text, not turns.
+  return extractTranscriptSpeakers(session.transcript)
     .filter((line) => line.speaker.trim().toLowerCase() === participantName.trim().toLowerCase())
     .slice(0, 3)
     .map((line, index): ParticipationEvent => {
@@ -8275,7 +8277,7 @@ function StructuredTranscriptPanel({
             {segments.map((segment, index) => {
               const timeLabel = formatTranscriptTime(segment.startSeconds) || `#${index + 1}`;
               return (
-                <article key={segment.id} className="transcript-segment-row">
+                <article key={`${segment.id}-${index}`} className="transcript-segment-row">
                   <div className="transcript-segment-meta">
                     <span className="transcript-time">{timeLabel}</span>
                     <strong className="transcript-speaker">{segment.speaker}</strong>
@@ -13473,11 +13475,14 @@ function StudentDashboard({
   const student = studentById(activeStudentId, roster);
   const latestFollowUp = latest?.followUps.find((followUp) => followUp.studentId === activeStudentId);
   const latestFollowUpCompleted = ["submitted", "reviewed", "complete"].includes(latestFollowUp?.status ?? "");
-  const studentTasks = visibleSessions.flatMap((session) =>
-    session.followUps
-      .filter((followUp) => followUp.studentId === activeStudentId)
-      .map((followUp) => ({ session, followUp })),
-  );
+  // Ids are name slugs that can differ per session, so a signed-in student is found in each session by email.
+  const studentTasks = visibleSessions.flatMap((session) => {
+    const sessionStudentId =
+      auth.role === "student" ? session.students.find((item) => studentMatchesEmail(item, auth.email))?.id : activeStudentId;
+    return session.followUps
+      .filter((followUp) => followUp.studentId === sessionStudentId)
+      .map((followUp) => ({ session, followUp }));
+  });
   const sortedStudentTasks = [...studentTasks].sort((a, b) => {
     const aTime = new Date(a.followUp.dueDate).getTime();
     const bTime = new Date(b.followUp.dueDate).getTime();

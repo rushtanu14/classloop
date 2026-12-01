@@ -222,7 +222,11 @@ function isNonInstructionalChatText(text: string, sourceLine = "") {
   }
   if (/^(?:yes|yeah|yep|ok|okay|same)\s+(?:lol+|ha(?:ha)+)$/i.test(normalized)) return true;
   if (/^(?:wait\s+)?what\s+page$/i.test(normalized) || /^\d{1,4}$/.test(normalized)) return true;
-  if (/\b(wifi|wi fi|internet|audio|microphone|mic|camera|hear me|can't hear|cannot hear|screen share|screenshare|zoom link|logged out|connection)\b/i.test(normalized)) {
+  // Only short lines are connection trouble; "I see a connection between diffusion and osmosis" is content.
+  if (
+    normalized.split(" ").length <= 8 &&
+    /\b(wifi|wi fi|internet|audio|microphone|mic|camera|hear me|can't hear|cannot hear|screen share|screenshare|zoom link|logged out|connection)\b/i.test(normalized)
+  ) {
     return true;
   }
   if (
@@ -258,7 +262,8 @@ function isPlausibleTranscriptSpeakerLabel(value: string) {
 }
 
 function normalizedSpeakerCandidates(value: string) {
-  const candidates = [value, stripGenericSpeakerLabel(value)];
+  // The label without parentheticals lets "Maya Chen (Guest)" or "Jordan Lee (iPad)" match the roster name.
+  const candidates = [value, stripGenericSpeakerLabel(value), value.replace(/\([^)]*\)/g, " ")];
   for (const match of value.matchAll(/\(([^)]+)\)/g)) {
     candidates.push(match[1]);
   }
@@ -291,6 +296,13 @@ type SpeakerLine = {
   line: string;
 };
 
+// "Name: [Chat] message" (the documented Zoom export form) is chat too; move the marker to the front so
+// isChatLine, participationConfidence and the chat-only warning agree, and keep it out of the event text.
+function speakerLineResult(speaker: string, text: string, line: string): SpeakerLine {
+  const chatText = text.match(/^\[chat\]\s*(.*)$/i);
+  return chatText ? { speaker, text: chatText[1].trim(), line: `[Chat] ${speaker}: ${chatText[1].trim()}` } : { speaker, text, line };
+}
+
 function parseSpeakerLine(line: string): SpeakerLine | null {
   const trimmed = line.trim();
   if (isPrivateMessageLine(trimmed)) return null;
@@ -306,18 +318,20 @@ function parseSpeakerLine(line: string): SpeakerLine | null {
       !isStaffOrBotSpeaker(speaker) &&
       isPlausibleTranscriptSpeakerLabel(speaker)
     ) {
-      return { speaker, text, line: trimmed };
+      return speakerLineResult(speaker, text, trimmed);
     }
+    // A rejected voice tag (teacher, bot) must not fall through and become "<v Ms. Rivera>Homework".
+    return null;
   }
 
   const match = trimmed.match(
-    /^(?:\[[^\]]+\]\s*)?(?:(?:\d{1,2}:)?\d{1,2}:\d{2}(?:\.\d+)?\s+)?([^:\n]{2,80}):\s*(.+)$/i,
+    /^(?:\[[^\]]+\]\s*)?(?:(?:\d{1,2}:)?\d{1,2}:\d{2}(?:[.,]\d+)?\s+)?([^:\n]{2,80}):\s*(.+)$/i,
   );
   if (!match) return null;
   const speaker = cleanSpeakerLabel(match[1]);
   if (
     !speaker ||
-    /^https?$/i.test(speaker) ||
+    /(?:^|\s)https?$/i.test(speaker) ||
     /-->|webvtt|zoom meeting|recording transcript/i.test(speaker) ||
     !/\p{L}/u.test(speaker) ||
     isTranscriptMetadataSpeaker(speaker) ||
@@ -327,11 +341,30 @@ function parseSpeakerLine(line: string): SpeakerLine | null {
   ) {
     return null;
   }
-  return { speaker, text: match[2].trim(), line: trimmed };
+  return speakerLineResult(speaker, match[2].trim(), trimmed);
+}
+
+// Within a cue, a new "Label:" line from any plausible speaker (students, teachers, staff) starts a new turn.
+function startsNewSpeakerTurn(line: string) {
+  if (/^<v[\s.]/i.test(line)) return true;
+  const parsed = parseSpeakerLine(line);
+  // "Step 1:" or "Question 2:" continues the cue; numbered generic or live-capture labels ("Speaker 2") still start a turn.
+  if (parsed) {
+    return !/\d/.test(parsed.speaker) || genericSpeakerLabelPattern.test(parsed.speaker) || isClassLoopLiveCaptureSpeakerLabel(parsed.speaker);
+  }
+  const label = cleanSpeakerLabel(line.match(/^(?:\[[^\]]+\]\s*)?([^:\n]{2,80}):(?!\/\/)\s*\S/)?.[1] ?? "");
+  return Boolean(
+    label &&
+      !/(?:^|\s)https?$/i.test(label) &&
+      (isTeacherLikeSpeaker(label) ||
+        isStaffOrBotSpeaker(label) ||
+        // Bare labels need two words and no digits, so "Answer:" stays in the cue.
+        (label.split(/\s+/).length >= 2 && !/\d/.test(label) && isPlausibleTranscriptSpeakerLabel(label))),
+  );
 }
 
 function isTimestampLine(line: string) {
-  return /^(?:\d{1,2}:)?\d{1,2}:\d{2}(?:\.\d+)?(?:\s*-->\s*(?:\d{1,2}:)?\d{1,2}:\d{2}(?:\.\d+)?)?$/.test(
+  return /^(?:\d{1,2}:)?\d{1,2}:\d{2}(?:[.,]\d+)?(?:\s*-->\s*(?:\d{1,2}:)?\d{1,2}:\d{2}(?:[.,]\d+)?)?$/.test(
     line.trim(),
   ) || /^\d{1,2}\/\d{1,2}\/\d{2,4},?\s+\d{1,2}:\d{2}/.test(line.trim());
 }
@@ -360,7 +393,13 @@ export function extractTranscriptSpeakers(text: string) {
     if (isTimestampLine(line)) {
       const cueLines: string[] = [];
       let cursor = index + 1;
-      while (cursor < lines.length && lines[cursor] && !isTimestampLine(lines[cursor])) {
+      // Collect the cue's continuation lines; stop at the next speaker turn or SRT cue number so it is parsed on its own.
+      while (
+        cursor < lines.length &&
+        lines[cursor] &&
+        !isTimestampLine(lines[cursor]) &&
+        !(cursor > index + 1 && (/^\d+$/.test(lines[cursor]) || startsNewSpeakerTurn(lines[cursor])))
+      ) {
         cueLines.push(lines[cursor]);
         cursor += 1;
       }
@@ -372,7 +411,7 @@ export function extractTranscriptSpeakers(text: string) {
           parsedLines.push({
             speaker: parsedCue.speaker,
             text: cueText,
-            line: `${parsedCue.speaker}: ${cueText}`,
+            line: `${isChatLine(parsedCue.line) ? "[Chat] " : ""}${parsedCue.speaker}: ${cueText}`,
           });
         }
         index = cursor - 1;
@@ -462,8 +501,7 @@ function duplicateRosterNames(students: Student[]) {
     .map(([name]) => name);
 }
 
-function isLikelyNoisyAsr(text: string) {
-  const parsed = extractTranscriptSpeakers(text);
+function isLikelyNoisyAsr(text: string, parsed: SpeakerLine[]) {
   const unclearParsedCount = parsed.filter((line) =>
     /\b(inaudible|unintelligible|garbled|audio unclear|transcript unclear|unknown speaker)\b/i.test(line.text),
   ).length;
@@ -494,13 +532,15 @@ function isLikelyNoisyAsr(text: string) {
 }
 
 function importQualityWarnings(
-  sessionText: string,
+  transcriptText: string,
   roster: Student[],
   hasExplicitRoster: boolean,
+  rosterTextProvided: boolean,
   skippedRosterRows: string[] = [],
   ambiguousSpeakers: string[] = [],
+  ambiguousGluedEmails: string[] = [],
 ): ImportQualityWarning[] {
-  const stats = transcriptLineStats(sessionText);
+  const stats = transcriptLineStats(transcriptText);
   const warnings: ImportQualityWarning[] = [];
   const parsedCount = stats.parsed.length;
   const chatOnly = parsedCount > 0 && stats.chatLines.length / Math.max(1, parsedCount) >= 0.75;
@@ -514,9 +554,19 @@ function importQualityWarnings(
       title: "No students were detected yet",
       message:
         "ClassLoop could not find any usable student names from the roster or transcript. Paste at least one student name before publishing student dashboards.",
-      source: hasExplicitRoster ? "Roster parse returned 0 students" : "No roster and no transcript-estimated students",
+      source: rosterTextProvided ? "Roster parse returned 0 students" : "No roster and no transcript-estimated students",
     });
   } else if (!hasExplicitRoster) {
+    if (rosterTextProvided) {
+      warnings.push({
+        id: "roster-not-parsed",
+        severity: "blocking",
+        title: "The pasted roster could not be read",
+        message:
+          "No student rows were found in the pasted roster, so ClassLoop estimated students from transcript speakers instead. Fix the roster format (one student per line with a name and email) before publishing.",
+        source: "Roster parse returned 0 students",
+      });
+    }
     warnings.push({
       id: "estimated-roster",
       severity: "blocking",
@@ -549,7 +599,20 @@ function importQualityWarnings(
     });
   }
 
-  if (isLikelyNoisyAsr(sessionText)) {
+  if (ambiguousGluedEmails.length > 0) {
+    warnings.push({
+      id: "glued-roster-ambiguous",
+      severity: "blocking",
+      title: "Some roster emails may include part of a name",
+      message:
+        "The roster had names and emails run together without separators, and ClassLoop could not tell where the name ends. Confirm these students' names and emails before publishing or sending recaps.",
+      source: `${ambiguousGluedEmails.length} email${ambiguousGluedEmails.length === 1 ? "" : "s"} to confirm: ${ambiguousGluedEmails
+        .slice(0, 3)
+        .join(", ")}`,
+    });
+  }
+
+  if (isLikelyNoisyAsr(transcriptText, stats.parsed)) {
     warnings.push({
       id: "noisy-asr",
       severity: "blocking",
@@ -662,12 +725,39 @@ function toDateInput(date: Date) {
   return `${date.getFullYear()}-${month}-${day}`;
 }
 
-function nextFriday(now: Date) {
+// The next given weekday strictly after the session day (same weekday means a week later).
+function nextWeekday(now: Date, weekday: number) {
   const date = new Date(now);
-  const day = date.getDay();
-  const offset = (5 - day + 7) % 7 || 7;
+  const offset = (weekday - date.getDay() + 7) % 7 || 7;
   date.setDate(date.getDate() + offset);
   return toDateInput(date);
+}
+
+function nextFriday(now: Date) {
+  return nextWeekday(now, 5);
+}
+
+// "Homework for Thursday", "Due Friday", "due tomorrow" or "by 5/1" in the chosen assignment line, counted from the
+// session day; next Friday when the line names no day.
+function dueDateFromAssignment(assignment: string, now: Date) {
+  const match = assignment.match(
+    /\b(?:due|by|for|before|on)\s+(?:(?:next|this)\s+)?(sunday|monday|tuesday|wednesday|thursday|friday|saturday|tomorrow|today|\d{1,2}\/\d{1,2})\b/i,
+  );
+  const day = match?.[1].toLowerCase();
+  if (!day) return nextFriday(now);
+  if (day === "today" || day === "tomorrow") {
+    const date = new Date(now);
+    date.setDate(date.getDate() + (day === "tomorrow" ? 1 : 0));
+    return toDateInput(date);
+  }
+  const weekday = ["sunday", "monday", "tuesday", "wednesday", "thursday", "friday", "saturday"].indexOf(day);
+  if (weekday >= 0) return nextWeekday(now, weekday);
+  const [month, date] = day.split("/").map(Number);
+  const candidate = new Date(now.getFullYear(), month - 1, date);
+  if (candidate.getMonth() !== month - 1 || candidate.getDate() !== date) return nextFriday(now);
+  // A month/day already past this year means next year's date.
+  if (toDateInput(candidate) < toDateInput(now)) candidate.setFullYear(candidate.getFullYear() + 1);
+  return toDateInput(candidate);
 }
 
 function isRosterMetadataText(value: string) {
@@ -713,13 +803,14 @@ type RosterEntry = {
   aliases?: string[];
 };
 
-function rosterCells(value: string) {
+// Name cells drop any cell with a digit ("S1024", "Grade 10"); alias cells only drop pure numbers.
+function rosterCells(value: string, dropDigitCells = false) {
   return unique(
     value
       .split(/[,\t|;]+/)
       .map((part) => cleanRosterNameChunk(part))
       .filter(Boolean)
-      .filter((part) => !/^\d+$/.test(part))
+      .filter((part) => !(dropDigitCells ? /\d/ : /^\d+$/).test(part))
       .filter((part) => !/@/.test(part))
       .filter((part) => !isRosterMetadataText(part)),
   );
@@ -780,12 +871,16 @@ function parseDelimitedRosterRows(roster: string) {
         }
         return;
       }
-      if (emails.length !== 1 || isRosterMetadataText(line)) return;
-      const email = emails[0].toLowerCase();
+      // Several emails are fine when each sits in its own cell (a guardian column): the first is the student's.
+      // Emails run together in one cell are a glued roster for parseEmailRosterEntries.
+      if (line.split(/[,\t|;]+/).filter((cell) => cell.includes("@")).length !== emails.length) return;
+      const firstEmail = emails[0] ?? "";
+      const email = firstEmail.toLowerCase();
       const emailStart = line.toLowerCase().indexOf(email);
       const beforeEmail = line.slice(0, emailStart);
-      let nameCells = rosterCells(beforeEmail);
-      let aliasCells = rosterCells(line.slice(emailStart + emails[0].length));
+      // Metadata is judged on the name cells, so a trailing "Period 4" cell does not drop the student.
+      let nameCells = rosterCells(beforeEmail, true);
+      let aliasCells = rosterCells(line.slice(emailStart + firstEmail.length));
       if (!nameCells.length) {
         // Email-first rows ("maya@x.edu, Maya Chen" or "maya@x.edu,Maya,Chen") take the name from the cells after the email.
         const splitName = aliasCells.length >= 2 && !aliasCells[0].includes(" ") && !aliasCells[1].includes(" ");
@@ -880,36 +975,44 @@ function splitGluedNameAndEmail(baseName: string, rawEmail: string) {
   const domain = domainParts.join("@").toLowerCase();
   const baseTokens = normalizeSpeakerName(baseName).split(" ").filter(Boolean);
   if (!rawLocal || !domain || !baseTokens.length) {
-    return { name: baseName, email: rawEmail.toLowerCase() };
+    return { name: baseName, email: rawEmail.toLowerCase(), ambiguous: false };
   }
 
   const localLower = rawLocal.toLowerCase();
   const initials = baseTokens.map((token) => token.charAt(0)).join("");
-  let bestSplit: { name: string; email: string } | null = null;
+  let bestSplit: { name: string; email: string; ambiguous: boolean } | null = null;
 
   for (let index = 1; index < rawLocal.length - 1; index += 1) {
     const gluedNameSuffix = rawLocal.slice(0, index);
     const emailLocal = rawLocal.slice(index);
     const suffixToken = compactNameToken(gluedNameSuffix);
     const emailToken = compactNameToken(emailLocal);
-    const firstInitialPattern = `${baseTokens[0].charAt(0)}${suffixToken}`;
-    const allInitialsPattern = `${initials}${suffixToken}`;
+    const patterns = [
+      `${baseTokens[0].charAt(0)}${suffixToken}`,
+      `${initials}${suffixToken}`,
+      // first.last and last.first addresses (dots and digits ignored by compactNameToken)
+      `${compactNameToken(baseTokens[0])}${suffixToken}`,
+      `${suffixToken}${compactNameToken(baseTokens[0])}`,
+    ];
 
-    if (emailToken === firstInitialPattern || emailToken === allInitialsPattern) {
+    if (patterns.includes(emailToken)) {
       bestSplit = {
         name: `${baseName} ${gluedNameSuffix}`.replace(/\s+/g, " ").trim(),
         email: `${emailLocal.toLowerCase()}@${domain}`,
+        ambiguous: false,
       };
     }
   }
 
-  return bestSplit ?? { name: baseName, email: rawEmail.toLowerCase() };
+  // A capitalised local part ("Chens123456@") means a surname is still glued on and no split was recognised.
+  return bestSplit ?? { name: baseName, email: rawEmail.toLowerCase(), ambiguous: /^\p{Lu}/u.test(rawLocal) };
 }
 
 function parseEmailRosterEntries(roster: string) {
   const emailPattern = /[A-Z0-9._%+-]+@[A-Z0-9.-]+\.[A-Z]{2,24}(?=\d|[^A-Z0-9]|$)/gi;
   const matches = Array.from(roster.matchAll(emailPattern));
   const entries: RosterEntry[] = [];
+  const ambiguousEmails: string[] = [];
   let previousEmailEnd = 0;
 
   matches.forEach((match) => {
@@ -917,24 +1020,26 @@ function parseEmailRosterEntries(roster: string) {
     const matchIndex = match.index ?? 0;
     const baseName = cleanRosterNameChunk(roster.slice(previousEmailEnd, matchIndex));
     previousEmailEnd = matchIndex + match[0].length;
-    const { name, email } = splitGluedNameAndEmail(baseName, rawEmail);
-    if (isPlausibleRosterName(name)) {
-      entries.push({ name, email });
+    const split = splitGluedNameAndEmail(baseName, rawEmail);
+    if (isPlausibleRosterName(split.name)) {
+      entries.push({ name: split.name, email: split.email });
+      if (split.ambiguous) ambiguousEmails.push(split.email);
     }
   });
 
-  return mergeDuplicateEmailEntries(entries);
+  return { entries: mergeDuplicateEmailEntries(entries), ambiguousEmails };
 }
 
-function parseRoster(roster: string, transcript: string): Student[] {
+// Students from the pasted roster only; empty when nothing in it parsed (the caller then estimates from the transcript).
+function parseExplicitRoster(roster: string): { students: Student[]; ambiguousEmails: string[] } {
   const delimitedEntries = parseDelimitedRosterRows(roster);
   if (delimitedEntries.length) {
-    return studentsFromRosterEntries(delimitedEntries);
+    return { students: studentsFromRosterEntries(delimitedEntries), ambiguousEmails: [] };
   }
 
   const emailEntries = parseEmailRosterEntries(roster);
-  if (emailEntries.length) {
-    return studentsFromRosterEntries(emailEntries);
+  if (emailEntries.entries.length) {
+    return { students: studentsFromRosterEntries(emailEntries.entries), ambiguousEmails: emailEntries.ambiguousEmails };
   }
 
   const rosterEntries = roster
@@ -950,8 +1055,10 @@ function parseRoster(roster: string, transcript: string): Student[] {
     })
     .filter((entry): entry is RosterEntry => Boolean(entry));
 
-  if (rosterEntries.length) return studentsFromRosterEntries(rosterEntries);
+  return { students: studentsFromRosterEntries(rosterEntries), ambiguousEmails: [] };
+}
 
+function estimateRosterFromTranscript(transcript: string): Student[] {
   const seenEstimatedNames = new Set<string>();
   const estimatedEntries = extractTranscriptSpeakers(transcript)
     .map((line) => stripGenericSpeakerLabel(line.speaker))
@@ -993,13 +1100,29 @@ function extractPersonalTitle(inputTitle: string, minutes: string) {
   return shortText(firstLine || "Personal meeting", 72);
 }
 
+const monthPattern = "jan(?:uary)?|feb(?:ruary)?|mar(?:ch)?|apr(?:il)?|may|june?|july?|aug(?:ust)?|sept?(?:ember)?|oct(?:ober)?|nov(?:ember)?|dec(?:ember)?";
+
+// Reads ISO, "May 27[, 2026]" and slash dates with a year as YYYY-MM-DD ("3/4" alone is too often a fraction).
+// A missing year is the current one; anything else returns "".
+function normalizePersonalDate(text: string, now = new Date()) {
+  const iso = text.match(/\b\d{4}-\d{2}-\d{2}\b/)?.[0];
+  if (iso) return iso;
+  const named = text.match(new RegExp(`\\b(${monthPattern})\\.?\\s+(\\d{1,2})(?:st|nd|rd|th)?\\b(?:,?\\s+(\\d{4})\\b)?`, "i"));
+  const slash = text.match(/\b(\d{1,2})\/(\d{1,2})\/(\d{4}|\d{2})\b/);
+  const parts = named
+    ? [Number(named[3] || now.getFullYear()), "janfebmaraprmayjunjulaugsepoctnovdec".indexOf(named[1].slice(0, 3).toLowerCase()) / 3, Number(named[2])]
+    : slash
+      ? [Number(slash[3].length === 2 ? `20${slash[3]}` : slash[3]), Number(slash[1]) - 1, Number(slash[2])]
+      : null;
+  if (!parts) return "";
+  const date = new Date(parts[0], parts[1], parts[2]);
+  return date.getMonth() === parts[1] && date.getDate() === parts[2] ? toDateInput(date) : "";
+}
+
 function extractPersonalDate(minutes: string) {
   const fromTemplate = extractTemplateSection(minutes, ["Date"]).split(/\n+/)[0]?.trim();
-  if (fromTemplate) return fromTemplate;
-  const iso = minutes.match(/\b\d{4}-\d{2}-\d{2}\b/)?.[0];
-  if (iso) return iso;
-  const slashDate = minutes.match(/\b\d{1,2}\/\d{1,2}(?:\/\d{2,4})?\b/)?.[0];
-  return slashDate || toDateInput(new Date());
+  if (fromTemplate) return normalizePersonalDate(fromTemplate) || fromTemplate;
+  return normalizePersonalDate(minutes) || toDateInput(new Date());
 }
 
 function extractPersonalQuestions(minutes: string) {
@@ -1014,9 +1137,12 @@ function extractPersonalQuestions(minutes: string) {
   ).slice(0, 8);
 }
 
+// "Follow up on pricing with Sam" has no date; only a date-like word after due/by/before/on counts.
+const dueDateTokenPattern = `today|tonight|tomorrow|next week|(?:next\\s+|this\\s+)?(?:mon|tues|wednes|thurs|fri|satur|sun)day|\\d{4}-\\d{2}-\\d{2}|\\d{1,2}\\/\\d{1,2}(?:\\/\\d{2,4})?|(?:${monthPattern})\\.?\\s+\\d{1,2}(?:st|nd|rd|th)?\\b`;
+
 function dueDateTextFromLine(line: string) {
   return (
-    line.match(/\b(?:due|by|before|on)\s+([^.;,\n]+)/i)?.[1]?.trim() ??
+    line.match(new RegExp(`\\b(?:due|by|before|on)\\s+(${dueDateTokenPattern})`, "i"))?.[1]?.trim() ??
     line.match(/\b(today|tomorrow|monday|tuesday|wednesday|thursday|friday|saturday|sunday|next week)\b/i)?.[1]?.trim() ??
     ""
   );
@@ -1071,7 +1197,8 @@ function addDays(date: Date, days: number) {
 function inferNextMeetingDate(meetingDate: string) {
   // Date-only strings parse as UTC midnight; read them at local noon so the day does not shift.
   const parsed = new Date(/^\d{4}-\d{2}-\d{2}$/.test(meetingDate) ? `${meetingDate}T12:00:00` : meetingDate);
-  const base = Number.isNaN(parsed.getTime()) ? new Date() : parsed;
+  // Chromium reads yearless text like "3/4" as 2001; treat pre-2020 years as unparsed.
+  const base = Number.isNaN(parsed.getTime()) || parsed.getFullYear() < 2020 ? new Date() : parsed;
   return toDateInput(addDays(base, 7));
 }
 
@@ -1210,8 +1337,9 @@ function cleanLine(line: string) {
   return line
     .replace(/^[-*]\s*/, "")
     .replace(/^\[[^\]]+\]\s*/, "")
-    .replace(/^(?:(?:\d{1,2}:)?\d{1,2}:\d{2}(?:\.\d+)?\s+)/, "")
-    .replace(/^[^:\n]{2,80}:\s*/, "")
+    .replace(/^(?:(?:\d{1,2}:)?\d{1,2}:\d{2}(?:[.,]\d+)?\s+)/, "")
+    // (?!\/\/) keeps a URL's "https:" from being read as a label.
+    .replace(/^[^:\n]{2,80}:(?!\/\/)\s*/, "")
     .trim();
 }
 
@@ -1421,8 +1549,9 @@ function participationConfidence(line: string, hasChatOnlyWarning: boolean, hasB
   return 0.86;
 }
 
+// Whole words only: "debug the loop" and "the hardware timer" are not confusion.
 function detectsMisconception(text: string) {
-  return /(wrong|mistake|confus|hard|stuck|error|bug|doesn't|does not|not sure|missed|forgot|failed|incorrect)/i.test(text);
+  return /\b(wrong|mistakes?|confus\w*|hard|stuck|errors?|bugs?|doesn't|does not|not sure|missed|forgot|failed|incorrect)\b/i.test(text);
 }
 
 function studentReadinessScore({
@@ -1450,19 +1579,44 @@ function studentReadinessScore({
   return Math.max(18, Math.min(88, score));
 }
 
+function trimUrlPunctuation(url: string) {
+  let trimmed = url.replace(/[.,;:!?*\]]+$/, "");
+  // Keep balanced parentheses ("Function_(mathematics)"); drop a closing one that belongs to the prose.
+  while (trimmed.endsWith(")") && (trimmed.match(/\)/g) ?? []).length > (trimmed.match(/\(/g) ?? []).length) {
+    trimmed = trimmed.slice(0, -1).replace(/[.,;:!?*\]]+$/, "");
+  }
+  return trimmed;
+}
+
+// The one URL pattern for transcripts, resource fields, integration imports and MCP previews.
+// Each result stays a substring of the text it came from.
+export function extractUrls(text: string) {
+  return (text.match(/https?:\/\/[^\s<>"']+/gi) ?? []).map(trimUrlPunctuation).filter((url) => /^https?:\/\/[^/]/i.test(url));
+}
+
 function urlsInText(value: string) {
-  return (value.match(/https?:\/\/[^\s)]+/g) ?? []).map((url) => url.replace(/[.,;]+$/, ""));
+  return extractUrls(value);
 }
 
 function transcriptResourceContext(sessionText: string, url: string) {
   const lines = sessionText.split(/\r?\n/).map((line) => line.trim());
   const index = lines.findIndex((line) => line.includes(url));
-  if (index < 0) return { sourceLine: "", context: "" };
+  if (index < 0) return { sourceLine: "", previousLine: "", context: "" };
   let previousIndex = index - 1;
   while (previousIndex >= 0 && !lines[previousIndex]) previousIndex -= 1;
   const sourceLine = lines[index];
   const previousLine = previousIndex >= 0 ? lines[previousIndex] : "";
-  return { sourceLine, context: [previousLine, sourceLine].filter(Boolean).join(" ") };
+  return { sourceLine, previousLine, context: [previousLine, sourceLine].filter(Boolean).join(" ") };
+}
+
+// Zoom saved-chat headers are checked on their own speaker field, not as "From X To Everyone".
+function rawSpeakerLabel(line: string) {
+  if (zoomChatHeaderPattern.test(line)) return "";
+  const match = line.match(
+    /^(?:\[[^\]]+\]\s*)?(?:(?:\d{1,2}:)?\d{1,2}:\d{2}(?:[.,]\d+)?\s+)?(?:<v[\s.]([^>]+)>|([^:\n]{2,80}):(?!\/\/))/i,
+  );
+  const label = (match?.[1] ?? match?.[2] ?? "").trim();
+  return /(?:^|\s)https?$/i.test(label) ? "" : label;
 }
 
 function isUsefulTranscriptResource(url: string, sourceLine: string, context: string) {
@@ -1478,8 +1632,10 @@ function isUsefulTranscriptResource(url: string, sourceLine: string, context: st
 
   const zoomHeader = context.match(zoomChatHeaderPattern);
   if (zoomHeader && isBotSpeaker(zoomHeader[2])) return false;
-  const parsedSpeaker = parseSpeakerLine(sourceLine) ?? parseSpeakerLine(context);
-  if (parsedSpeaker && isBotSpeaker(parsedSpeaker.speaker)) return false;
+  // parseSpeakerLine drops bot speakers, so read the raw label; the previous line's label counts only when
+  // the link line has none, so a student's link right after a bot line is kept.
+  const speakerLabel = rawSpeakerLabel(sourceLine) || rawSpeakerLabel(context);
+  if (speakerLabel && isBotSpeaker(speakerLabel)) return false;
 
   const contextWithoutUrl = context.replace(url, " ").replace(/\s+/g, " ").trim();
   if (/\b(meme|gif|rickroll|subscribe|my channel|random link|bot summary|meeting summary available)\b/i.test(contextWithoutUrl)) {
@@ -1500,17 +1656,25 @@ function parseResources(resourcesText: string, sessionText: string, relatedTopic
     return isUsefulTranscriptResource(url, sourceLine, context);
   });
   const urls = unique([...explicitUrls, ...transcriptUrls]);
+  // Titles come from the line with the URL removed, so "https:" is never read as a "Label:" delimiter.
+  const resourceLabel = (value: string) =>
+    value
+      .replace(/^[-*•]\s*/, "")
+      .replace(/^(?:resource link|resources?|link)\s*:\s*/i, "")
+      .replace(/^[\s:–—→-]+|[\s:–—→-]+$/g, "")
+      .replace(/\s+/g, " ")
+      .trim();
+  const transcriptLabel = (line: string, url: string) => resourceLabel(cleanLine(line.replace(url, " ").replace(zoomChatHeaderPattern, "$4")));
   return urls.map((url, index) => {
     const explicitLine = resourcesText.split(/\n+/).find((line) => line.includes(url));
     const transcriptContext = transcriptResourceContext(sessionText, url);
-    const sourceLine = explicitLine ?? transcriptContext.sourceLine;
-    const labelSource = sourceLine.trim() === url ? transcriptContext.context : sourceLine;
-    const label = cleanLine(labelSource)
-      .replace(url, "")
-      .replace(/resource link:?/i, "")
-      .replace(/resources?:?/i, "")
-      .replace(zoomChatHeaderPattern, "$4")
-      .trim();
+    const { previousLine } = transcriptContext;
+    // Resources-field lines are teacher-written titles; a bare URL there falls back to its transcript line,
+    // and a bare transcript URL to the line before it.
+    const label =
+      (explicitLine ? resourceLabel(explicitLine.replace(url, " ")) : "") ||
+      (transcriptContext.sourceLine ? transcriptLabel(transcriptContext.sourceLine, url) : "") ||
+      (transcriptContext.sourceLine.trim() === url && previousLine && !isTimestampLine(previousLine) ? transcriptLabel(previousLine, url) : "");
     let fallbackTitle = `Resource ${index + 1}`;
     try {
       fallbackTitle = new URL(url).hostname.replace(/^www\./, "");
@@ -1569,16 +1733,32 @@ function createSpeakerResolver(roster: Student[]) {
   };
 }
 
-function lineForStudent(lines: string[], student: Student, roster: Student[], resolveSpeaker: (speaker: string) => SpeakerResolution) {
-  const first = student.name.split(" ")[0];
+type ParsedTranscriptLine = { line: string; parsed: SpeakerLine | null };
+
+// The student's full name, plus the first name when no other roster student shares it.
+function studentNameLabels(student: Student, roster: Student[]) {
+  const first = student.name.trim().split(/\s+/)[0] ?? "";
   const firstIsUnique =
-    roster.filter((other) => normalizeSpeakerName(other.name.split(" ")[0]) === normalizeSpeakerName(first)).length === 1;
-  const labels = firstIsUnique ? [student.name, first] : [student.name];
+    roster.filter((other) => normalizeSpeakerName(other.name.trim().split(/\s+/)[0] ?? "") === normalizeSpeakerName(first)).length === 1;
+  return unique([student.name.trim(), ...(firstIsUnique ? [first] : [])]).filter(Boolean);
+}
+
+function lineForStudent(lines: ParsedTranscriptLine[], student: Student, labels: string[], resolveSpeaker: (speaker: string) => SpeakerResolution) {
   const speakerPattern = new RegExp(`^(${labels.map(escapeRegExp).join("|")})\\s*:`, "i");
-  return lines.filter((line) => {
-    const parsed = parseSpeakerLine(line);
-    return parsed ? resolveSpeaker(parsed.speaker).studentId === student.id : speakerPattern.test(line);
-  });
+  return lines
+    .filter(({ line, parsed }) => (parsed ? resolveSpeaker(parsed.speaker).studentId === student.id : speakerPattern.test(line)))
+    .map(({ line }) => line);
+}
+
+type AttendanceSignal = "absent" | "late" | "quiet";
+
+// "Maya is absent", "Maya Chen absent", "Priya was quiet" or "Absent: Ethan, Maya", with Unicode word boundaries,
+// so "Isabella is absent" does not mark Ella and "Maya later explained" is not "late". Returns the real line.
+function attendanceSignalLine(lines: string[], labels: string[], signal: AttendanceSignal) {
+  const name = `(?<![\\p{L}\\p{N}])(?:${labels.map((label) => escapeRegExp(label).replace(/\s+/g, "\\s+")).join("|")})(?![\\p{L}\\p{N}])`;
+  const direct = new RegExp(`${name}(?:\\s+(?:is|was))?\\s+${signal}(?![\\p{L}\\p{N}])`, "iu");
+  const listed = new RegExp(`(?<![\\p{L}\\p{N}])${signal}\\s*:[^\\n.;!?]*?${name}`, "iu");
+  return lines.find((line) => direct.test(line) || listed.test(line));
 }
 
 function suggestedStudentIdForSpeaker(name: string, roster: Student[]) {
@@ -1620,57 +1800,77 @@ export function createGeneratedSession(input: ImportDraftInput): Session {
   const sessionText = stripPrivateMessages(sessionTextWithPrivateMessages);
   const hasSubstantiveSessionText = Boolean(sessionText.trim());
   const sessionTitle = input.title || `${input.template} session`;
-  const roster = parseRoster(input.roster, input.transcript);
-  const hasExplicitRoster = Boolean(input.roster.trim());
-  const speakerLines = extractTranscriptSpeakers(sessionText);
+  // Speakers come from the transcript only: teacher notes like "Absent: Ethan" or "Jordan: struggled with
+  // fractions" are not speaker turns. Notes still feed topics, assignment, attendance and resources.
+  const transcriptTextWithPrivateMessages = stripCaptureMetadata(input.transcript);
+  const transcriptText = stripPrivateMessages(transcriptTextWithPrivateMessages);
+  const explicitRoster = parseExplicitRoster(input.roster);
+  const rosterTextProvided = Boolean(input.roster.trim());
+  const hasExplicitRoster = explicitRoster.students.length > 0;
+  const roster = hasExplicitRoster ? explicitRoster.students : estimateRosterFromTranscript(input.transcript);
+  const speakerLines = extractTranscriptSpeakers(transcriptText);
   const resolveSpeaker = createSpeakerResolver(roster);
   const unmatchedParticipants = findUnmatchedParticipants(speakerLines, roster, hasExplicitRoster, resolveSpeaker);
   const importWarnings = importQualityWarnings(
-    sessionTextWithPrivateMessages,
+    transcriptTextWithPrivateMessages,
     roster,
     hasExplicitRoster,
+    rosterTextProvided,
     skippedRosterRows(input.roster, roster),
     unique(speakerLines.map((line) => line.speaker)).filter((speaker) => resolveSpeaker(speaker).ambiguous),
+    explicitRoster.ambiguousEmails,
   );
   const hasBlockingImportWarning = importWarnings.some((warning) => warning.severity === "blocking");
   const hasChatOnlyWarning = importWarnings.some((warning) => warning.id === "chat-only");
   const topics = extractTopics(sessionTitle, sessionText, input.template);
   const assignment = hasSubstantiveSessionText ? extractAssignment(sessionText) : "Confirm the student follow-up task before publishing.";
-  const dueDate = nextFriday(now);
-  const lines = sessionText.split(/\n+/).map((line) => line.trim()).filter(Boolean);
+  const dueDate = hasSubstantiveSessionText ? dueDateFromAssignment(assignment, now) : nextFriday(now);
+  const sessionLines = sessionText.split(/\n+/).map((line) => line.trim()).filter(Boolean);
+  // Parsed once and shared by every roster student (40 students x 5,000 lines must not re-parse per student).
+  const transcriptLines: ParsedTranscriptLine[] = transcriptText
+    .split(/\n+/)
+    .map((line) => line.trim())
+    .filter(Boolean)
+    .map((line) => ({ line, parsed: parseSpeakerLine(line) }));
   const resources = parseResources(input.resources, sessionText, topics[0] ?? input.template);
   const recap = hasSubstantiveSessionText
     ? extractRecapSummary(sessionText, input.template, topics, assignment, resources.length)
     : `This ${input.template.toLowerCase()} draft was created from a recorded session without enough transcript text yet. Add the main takeaways, assignments, and any student-specific context before publishing.`;
   const essentialQuestions = generateEssentialQuestions(sessionText, topics, dueDate);
 
+  const nameLabels = new Map(roster.map((student) => [student.id, studentNameLabels(student, roster)]));
+  const signalLines = new Map(
+    roster.map((student) => {
+      const labels = nameLabels.get(student.id) ?? [student.name];
+      return [
+        student.id,
+        {
+          absent: attendanceSignalLine(sessionLines, labels, "absent"),
+          late: attendanceSignalLine(sessionLines, labels, "late"),
+          quiet: attendanceSignalLine(sessionLines, labels, "quiet"),
+        },
+      ];
+    }),
+  );
   const attendance = roster.reduce<Record<string, "present" | "absent" | "late">>((acc, student) => {
-    const first = student.name.split(" ")[0].toLowerCase();
-    const full = student.name.toLowerCase();
-    const lower = sessionText.toLowerCase();
-    if (lower.includes(`${first} is absent`) || lower.includes(`${full} absent`) || lower.includes(`absent: ${first}`)) {
-      acc[student.id] = "absent";
-    } else if (lower.includes(`${first} late`) || lower.includes(`${full} late`)) {
-      acc[student.id] = "late";
-    } else {
-      acc[student.id] = "present";
-    }
+    const signals = signalLines.get(student.id);
+    acc[student.id] = signals?.absent ? "absent" : signals?.late ? "late" : "present";
     return acc;
   }, {});
 
   const participationEvents: ParticipationEvent[] = roster.flatMap((student) => {
-    const first = student.name.split(" ")[0];
-    const lower = sessionText.toLowerCase();
+    const signals = signalLines.get(student.id);
     const parsedSpoken = speakerLines
       .filter((line) => resolveSpeaker(line.speaker).studentId === student.id)
       .map((line) => line.line);
-    const spoken = unique(parsedSpoken.length ? parsedSpoken : lineForStudent(lines, student, roster, resolveSpeaker)).filter(
-      (line) => !shouldIgnoreParticipationLine(line),
-    );
+    const spoken = unique(
+      parsedSpoken.length ? parsedSpoken : lineForStudent(transcriptLines, student, nameLabels.get(student.id) ?? [student.name], resolveSpeaker),
+    ).filter((line) => !shouldIgnoreParticipationLine(line));
     const events: ParticipationEvent[] = spoken.slice(0, 2).map((line, index) => {
       const clean = cleanLine(line);
       const type = eventTypeFromText(clean);
       const confidence = participationConfidence(line, hasChatOnlyWarning, hasBlockingImportWarning);
+      const approved = confidence >= 0.75 && !hasChatOnlyWarning && !hasBlockingImportWarning;
       return {
         id: `p-${student.id}-${index}-${suffix}`,
         studentId: student.id,
@@ -1682,33 +1882,36 @@ export function createGeneratedSession(input: ImportDraftInput): Session {
               ? `Contributed: ${clean}`
               : `Shared: ${clean}`,
         confidence,
-        approved: confidence >= 0.75 && !hasChatOnlyWarning && !hasBlockingImportWarning,
-        reviewRequired: confidence < 0.75 || hasChatOnlyWarning || hasBlockingImportWarning,
+        approved,
+        reviewRequired: !approved,
         sourceLine: line,
       };
     });
 
-    if (lower.includes(`${first.toLowerCase()} is absent`) || attendance[student.id] === "absent") {
+    // Attendance notes pass the same blocking-warning gate as spoken events and cite the line they came from.
+    if (signals?.absent) {
       events.push({
         id: `p-${student.id}-absent-${suffix}`,
         studentId: student.id,
         type: "absent",
         text: "Marked absent and needs catch-up materials.",
         confidence: 0.94,
-        approved: true,
-        sourceLine: `${first} is absent`,
+        approved: !hasBlockingImportWarning,
+        reviewRequired: hasBlockingImportWarning,
+        sourceLine: signals.absent,
       });
     }
 
-    if (lower.includes(`${first.toLowerCase()} is quiet`) || lower.includes(`${first.toLowerCase()} was quiet`)) {
+    if (signals?.quiet) {
       events.push({
         id: `p-${student.id}-quiet-${suffix}`,
         studentId: student.id,
         type: "quiet",
         text: "Present but flagged for a private confidence check-in.",
         confidence: 0.82,
-        approved: true,
-        sourceLine: `${first} is quiet`,
+        approved: !hasBlockingImportWarning,
+        reviewRequired: hasBlockingImportWarning,
+        sourceLine: signals.quiet,
       });
     }
 

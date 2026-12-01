@@ -9,8 +9,14 @@ type TranscriptInputSegment = {
   speaker?: string;
 };
 
-const speakerLinePattern =
-  /^(?:\[(?<timestamp>[^\]]+)\]\s*)?(?:(?<speaker>[^:\n]{2,80}):\s*)?(?<text>.+)$/;
+const timestampPattern = String.raw`(?:\d{1,2}:)?\d{1,2}:\d{2}(?:[.,]\d+)?`;
+// Optional "[ts]" or bare "ts " prefix, then a "<v Name>" voice tag or a "Name:" label. "(?!\/\/)" keeps
+// "see https://x" from being read as speaker "see https".
+const speakerLinePattern = new RegExp(
+  String.raw`^(?:\[(?<bracketTime>[^\]]+)\]\s*)?(?:(?<bareTime>${timestampPattern})\s+)?(?:<v[\s.](?<voice>[^>]+)>|(?<speaker>[^:\n]{2,80}):(?!\/\/)\s*)?(?<text>.+)$`,
+  "i",
+);
+const cueTimingPattern = new RegExp(String.raw`^(${timestampPattern})(?:\s*-->\s*${timestampPattern}.*)?$`);
 
 function shortId(value: string, index: number) {
   const slug = value
@@ -34,7 +40,7 @@ function normalizeSpeaker(value?: string, fallback = "Unknown speaker") {
     .replace(/^\s*(student|learner|participant|attendee|speaker|user|guest)\s*\(([^)]+)\)\s*$/i, "$2")
     .replace(/^\s*(student|learner|participant|attendee|speaker|user|guest)\s*[-:#]?\s*/i, "")
     .trim();
-  if (!cleaned || /^https?$/i.test(cleaned)) return fallback;
+  if (!cleaned || /(?:^|\s)https?$/i.test(cleaned) || cleaned.includes("-->")) return fallback;
   return cleaned;
 }
 
@@ -58,7 +64,8 @@ export function createStructuredTranscriptFromSegments(
 ): StructuredTranscript {
   const normalizedSegments: TranscriptSegment[] = segments
     .map((segment, index) => ({
-      id: `transcript-${shortId(`${segment.speaker ?? ""}-${segment.text}`, index)}`,
+      // The position keeps ids unique when two lines open the same way ("Maya Chen: yes"); ids are React keys.
+      id: `transcript-${index + 1}-${shortId(`${segment.speaker ?? ""}-${segment.text}`, index)}`,
       speaker: normalizeSpeaker(segment.speaker),
       text: segment.text.replace(/\s+/g, " ").trim(),
       startSeconds: segment.start ?? segment.startSeconds,
@@ -87,25 +94,39 @@ export function createStructuredTranscriptFromText(
     durationSeconds?: number;
   },
 ): StructuredTranscript {
-  const lines = text
-    .split(/\n+/)
-    .map((line) => line.trim())
-    .filter(Boolean);
+  const parsed: TranscriptInputSegment[] = [];
+  let cueStart: number | undefined;
+  let cueHasSegment = false;
 
-  const parsed = lines.map((line) => {
-    const match = line.match(speakerLinePattern);
-    const speaker = match?.groups?.speaker;
-    const timestamp = match?.groups?.timestamp;
-    const body = match?.groups?.text ?? line;
-    return {
-      speaker,
-      start: parseTimestampSeconds(timestamp),
-      text: body
-        .replace(/^\s*(?:\d{1,2}:)?\d{1,2}:\d{2}(?:\.\d+)?\s+/, "")
-        .replace(/^[-*]\s*/, "")
-        .trim(),
-    };
-  });
+  for (const rawLine of text.split(/\r?\n/)) {
+    const line = rawLine.trim();
+    if (!line) {
+      cueStart = undefined;
+      cueHasSegment = false;
+      continue;
+    }
+    // VTT/SRT headers, notes and cue numbers are structure, not speech.
+    if (/^(?:WEBVTT|NOTE)\b/.test(line) || /^\d+$/.test(line)) continue;
+    const timing = line.match(cueTimingPattern);
+    if (timing) {
+      cueStart = parseTimestampSeconds(timing[1]);
+      cueHasSegment = false;
+      continue;
+    }
+
+    const groups = line.match(speakerLinePattern)?.groups ?? {};
+    const speaker = groups.voice ?? groups.speaker;
+    const body = (groups.text ?? line).replace(/<\/v>$/i, "").replace(/^[-*]\s*/, "").trim();
+    const previous = parsed[parsed.length - 1];
+    // A cue's second caption line (no new speaker) continues that cue's turn.
+    if (cueStart !== undefined && cueHasSegment && !speaker && previous) {
+      previous.text = `${previous.text} ${body}`;
+      continue;
+    }
+    const timestamp = groups.bracketTime ?? groups.bareTime;
+    parsed.push({ speaker, start: timestamp ? parseTimestampSeconds(timestamp) : cueStart, text: body });
+    cueHasSegment = true;
+  }
 
   return createStructuredTranscriptFromSegments(parsed, options);
 }

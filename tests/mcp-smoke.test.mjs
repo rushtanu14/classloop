@@ -5,6 +5,7 @@ import { join } from "node:path";
 
 import {
   addTeacherNotePreview,
+  classroomDataNotice,
   createImportDraftPreview,
   exportSessionReport,
   parseTranscriptPreview,
@@ -13,6 +14,7 @@ import {
   sessionDetail,
   sessionReport,
   studentFollowUps,
+  withClassroomDataNotice,
   workspaceSummary,
 } from "../dist-mcp/mcp/classloop-core.js";
 import { createGeneratedSession } from "../dist-mcp/src/data.js";
@@ -162,6 +164,30 @@ for (const mode of ["strict", "balanced"]) {
   assert.deepEqual(mayaFollowUps.map((item) => [item.sessionId, item.catchUp]), [["session-a", "alpha-marker"], ["session-b", "alpha-marker"]]);
   assert.deepEqual(studentFollowUps(twoSessionWorkspace, "maya-chen", { mode }), [], "Raw name-slug ids must not resolve outside local mode");
 }
+
+// The absolute workspace path and raw JSON parse messages stay out of non-local payloads.
+assert.equal(summary.statePath, "workspace.json", "strict summaries show only the workspace file name");
+assert.equal(workspaceSummary(workspace, { statePath, mode: "local" }).statePath, statePath, "local mode keeps the full path");
+const missingWorkspace = readClassLoopWorkspace({ statePath: join(tmp, "missing.json"), mode: "strict" });
+assert.ok(!missingWorkspace.readError.includes(tmp), "missing-file errors must not include the folder path");
+const rosterLikePath = join(tmp, "roster.json");
+writeFileSync(rosterLikePath, "Maya Chen, maya@school.example\n");
+const unreadableWorkspace = readClassLoopWorkspace({ statePath: rosterLikePath });
+assert.match(unreadableWorkspace.readError ?? "", /not valid JSON/);
+assert.ok(!unreadableWorkspace.readError.includes("Maya"), "parse errors must not quote file contents");
+
+// Every tool/resource payload is marked as data, arrays included.
+assert.equal(withClassroomDataNotice({ recap: "x" }).notice, classroomDataNotice);
+assert.equal(withClassroomDataNotice({ recap: "x" }).recap, "x");
+assert.deepEqual(withClassroomDataNotice([1]).items, [1]);
+assert.match(classroomDataNotice, /data .*not instructions/i);
+
+// Transcript URL previews use the shared extractor: balanced parentheses kept, trailing "!" and ">" dropped.
+assert.deepEqual(
+  parseTranscriptPreview({ transcript: "See https://en.wikipedia.org/wiki/Function_(mathematics)! and <https://example.com/guide>" }, { mode: "strict" })
+    .transcript.urls,
+  ["https://en.wikipedia.org/wiki/Function_(mathematics)", "https://example.com/guide"],
+);
 
 const encryptedPath = join(tmp, "encrypted.json");
 writeFileSync(encryptedPath, `${JSON.stringify({ encrypted: true, payload: "ciphertext" })}\n`);

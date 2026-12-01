@@ -949,7 +949,9 @@ function isRosterLabelLine(line: string) {
   const tokens = normalizeSpeakerName(line).split(" ").filter(Boolean);
   return (
     tokens.some((token) =>
-      /^(?:roster|export|class|club|group|section|program|homeroom|advisory|cohort|period|course)$/.test(token),
+      /^(?:roster|export|class|club|group|section|program|homeroom|advisory|cohort|period|course)$/.test(token) ||
+      // Footers and notes ("Total Enrolled", "Last Updated Monday", "Algebra Two Honors", "Page One"); no real name uses these words.
+      /^(?:total|enrolled|enrollment|exported|classroom|updated|honors|pending|one|two|three|four|five|six|seven|eight|nine)$/.test(token),
     ) ||
     tokens.every((token) => /^(?:first|last|full|given|family|surname|preferred|student|students|name|names|email|e|mail|address|alias|aliases|id|no|number)$/.test(token))
   );

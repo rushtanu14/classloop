@@ -2090,4 +2090,29 @@ Danny Reyes: Why do we subtract three first?`,
   assertEqual(mayaStatus("Ms. Rivera: Maya was absent, so she needs the recap."), "absent", "'Maya was absent' still marks her absent");
 }
 
+{
+  // review-4: footer and section lines after the email rows are not name-only students.
+  const footerSession = createGeneratedSession({
+    title: "Roster footer",
+    template: "General classroom",
+    transcript: "Maya Chen: hi",
+    notes: "",
+    roster: `Maya Chen, maya@x.edu
+Jalen Thompson, jalen@x.edu
+Jordan Lee
+Total Enrolled
+Exported From Google Classroom
+Last Updated Monday
+Algebra Two Honors
+Room Change Pending
+Page One`,
+    resources: "",
+  });
+  assertEqual(
+    footerSession.students.map((student) => student.name).join(" | "),
+    "Maya Chen | Jalen Thompson | Jordan Lee",
+    "footer lines should not become students",
+  );
+}
+
 console.log("import flow tests passed");

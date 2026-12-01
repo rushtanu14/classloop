@@ -2948,24 +2948,33 @@ function App() {
   // Delete a teacher's uploaded Filestack file once no session or draft of theirs references it any more.
   const uploadedFileOwner =
     filestackResourceUploadsEnabled && sharedReady && auth?.role === "teacher" && !auth.demo ? normalizeEmail(auth.email) : "";
-  const uploadedFileUrls = useMemo(() => {
-    if (!uploadedFileOwner) return new Set<string>();
-    const owned = [...sessions, ...(draft ? [draft] : [])].filter(
-      (session) => sessionOwnerEmail(session) === uploadedFileOwner,
-    );
-    return new Set(
-      owned.flatMap((session) => session.resources.map((resource) => resource.url)).filter(filestackHandleFromUrl),
-    );
+  // Tracked by handle and `${session.id}:${resource.id}`, so editing an uploaded resource's URL never deletes its file.
+  const uploadedFiles = useMemo(() => {
+    const handles = new Map<string, Set<string>>();
+    const keys = new Set<string>();
+    if (!uploadedFileOwner) return { handles, keys };
+    [...sessions, ...(draft ? [draft] : [])]
+      .filter((session) => sessionOwnerEmail(session) === uploadedFileOwner)
+      .forEach((session) =>
+        session.resources.forEach((resource) => {
+          const key = `${session.id}:${resource.id}`;
+          keys.add(key);
+          const handle = filestackHandleFromUrl(resource.url);
+          if (handle) handles.set(handle, (handles.get(handle) ?? new Set<string>()).add(key));
+        }),
+      );
+    return { handles, keys };
   }, [draft, sessions, uploadedFileOwner]);
-  const previousUploadedFilesRef = useRef<{ owner: string; urls: Set<string> }>({ owner: "", urls: new Set() });
+  const previousUploadedFilesRef = useRef({ owner: "", files: uploadedFiles });
   useEffect(() => {
     const previous = previousUploadedFilesRef.current;
-    previousUploadedFilesRef.current = { owner: uploadedFileOwner, urls: uploadedFileUrls };
+    previousUploadedFilesRef.current = { owner: uploadedFileOwner, files: uploadedFiles };
     if (!uploadedFileOwner || previous.owner !== uploadedFileOwner) return;
-    previous.urls.forEach((url) => {
-      if (!uploadedFileUrls.has(url)) removeUploadedResourceFile(url, uploadedFileOwner);
+    previous.files.handles.forEach((keys, handle) => {
+      if (uploadedFiles.handles.has(handle) || [...keys].some((key) => uploadedFiles.keys.has(key))) return;
+      removeUploadedResourceFile(handle, uploadedFileOwner);
     });
-  }, [uploadedFileOwner, uploadedFileUrls]);
+  }, [uploadedFileOwner, uploadedFiles]);
 
   useEffect(() => {
     const onHashChange = () => {

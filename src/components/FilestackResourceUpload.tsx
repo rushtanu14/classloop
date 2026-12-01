@@ -69,9 +69,7 @@ export function filestackHandleFromUrl(value: string) {
 }
 
 // Best effort and never awaited by the UI: the server only deletes files whose name carries this account's prefix.
-export function removeUploadedResourceFile(url: string, ownerEmail: string) {
-  const handle = filestackHandleFromUrl(url);
-  if (!handle) return;
+export function removeUploadedResourceFile(handle: string, ownerEmail: string) {
   void cloudRequest<unknown>(
     "/api/file-uploads/remove",
     { method: "POST", headers: { "Content-Type": "application/json" }, body: JSON.stringify({ handle }) },

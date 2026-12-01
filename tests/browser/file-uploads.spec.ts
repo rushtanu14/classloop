@@ -183,6 +183,20 @@ test("teacher explicitly uploads an already-shareable resource through signed Fi
 
   // Removing the only reference to the uploaded file deletes it from Filestack in the background.
   await page.getByRole("button", { name: /preview and publish/i }).click();
+
+  // Editing the uploaded resource's URL, even replacing it outright, keeps the file: the resource row still exists.
+  const urlInput = page.getByLabel("Resource URL for Worksheet 1");
+  const uploadedUrl = await urlInput.inputValue();
+  expect(uploadedUrl).toContain("/AbCdEfGhIjKlMnOpQrSt?policy=");
+  await urlInput.fill(`${uploadedUrl}x`);
+  await expect(urlInput).toHaveValue(`${uploadedUrl}x`);
+  await urlInput.fill(uploadedUrl);
+  await urlInput.fill("https://example.com/other-worksheet.pdf");
+  await urlInput.fill(uploadedUrl);
+  await expect(urlInput).toHaveValue(uploadedUrl);
+  await page.waitForTimeout(300);
+  expect(removeBodies).toEqual([]);
+
   await page.getByRole("button", { name: /^remove worksheet 1$/i }).click();
   await expect.poll(() => removeBodies).toEqual([{ handle: "AbCdEfGhIjKlMnOpQrSt" }]);
 });

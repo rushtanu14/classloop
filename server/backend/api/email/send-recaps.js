@@ -261,7 +261,8 @@ export default async function handler(request, response) {
       }),
     );
 
-    // The teacher sends their own session; cloud-state PUT already lets them store any session content.
+    // The session comes from the client on purpose: hosted delivery must not depend on cloud sync (Pro-only). The admin-set
+    // email_delivery_enabled grant (checked next) is the real boundary; recipients are limited to the session's student emails.
     const { session } = body;
     if (session.status !== "published") throw httpError(409, "Publish the session before sending recap emails.");
     const profile = await loadEmailDeliveryProfile(supabase, user.id);

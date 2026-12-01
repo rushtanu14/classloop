@@ -9,6 +9,7 @@ dist-mcp
 .env.local
 .env.*.local
 .classloop-data.json
+.classloop-data.json.tmp
 .classloop-storage-key
 .classloop-integrations.json
 .DS_Store

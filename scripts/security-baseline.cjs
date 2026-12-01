@@ -426,6 +426,7 @@ function main() {
     ".env.test.local",
     "services/clamav-scanner/.env.scanner",
     ".classloop-data.json",
+    ".classloop-data.json.tmp",
     ".classloop-storage-key",
     ".classloop-integrations.json",
   ]);

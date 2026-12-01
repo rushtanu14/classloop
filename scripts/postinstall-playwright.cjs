@@ -1,10 +1,7 @@
 const { spawnSync } = require("child_process");
-const fs = require("fs");
 const path = require("path");
 
 const rootDir = path.resolve(__dirname, "..");
-const nodeBinExt = process.platform === "win32" ? ".cmd" : "";
-const playwrightBin = path.join(rootDir, "node_modules", ".bin", `playwright${nodeBinExt}`);
 const installTimeoutMs = Number(process.env.CLASSLOOP_PLAYWRIGHT_INSTALL_TIMEOUT_MS || 45000);
 
 function log(message) {
@@ -25,14 +22,18 @@ if (process.env.PLAYWRIGHT_SKIP_BROWSER_DOWNLOAD === "1") {
   process.exit(0);
 }
 
-if (!fs.existsSync(playwrightBin)) {
+let playwrightCli;
+try {
+  playwrightCli = require.resolve("@playwright/test/cli", { paths: [rootDir] });
+} catch {
   skipped("Playwright CLI is not available yet");
   process.exit(0);
 }
 
 log("Installing Playwright Chromium browser...");
 
-const result = spawnSync(playwrightBin, ["install", "chromium"], {
+// Run the CLI through Node: Windows refuses to spawn the playwright.cmd shim without a shell.
+const result = spawnSync(process.execPath, [playwrightCli, "install", "chromium"], {
   cwd: rootDir,
   env: process.env,
   encoding: "utf8",

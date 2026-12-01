@@ -2,16 +2,13 @@ import { expect, test } from "@playwright/test";
 import type { Page } from "@playwright/test";
 import { expectContrast, expectNoUnnamedInteractive, expectReadableMobileLayout } from "./accessibility-helpers";
 
+// Download landing (the public root). Every selector must match visible text there; .landing-message only shows
+// when a manifest notice applies, so it is optional.
 const landingContrastSelectors = [
-  ".landing-hero h1",
-  ".landing-hero p",
   ".landing-primary",
   ".landing-secondary",
   ".landing-message",
-  ".landing-proof-row span",
   ".landing-card-kicker",
-  ".landing-feature-band h2",
-  ".landing-feature-band p",
   ".landing-pwa-checklist h2",
   ".landing-pwa-checklist p",
 ];
@@ -20,6 +17,23 @@ const gotoHostedRoute = async (page: Page, route: string) => {
   await page.goto(route, { waitUntil: "domcontentloaded" });
   await page.locator("#root").waitFor({ state: "attached" });
 };
+
+// The hosted CSP lives only in vercel.json, so a smoke run against a preview or production URL is the only check under it.
+let cspViolations: string[] = [];
+test.beforeEach(async ({ page }) => {
+  cspViolations = [];
+  page.on("console", (message) => {
+    if (message.text().startsWith("Content Security Policy violation:")) cspViolations.push(message.text());
+  });
+  await page.addInitScript(() => {
+    document.addEventListener("securitypolicyviolation", (event) => {
+      console.error(`Content Security Policy violation: ${event.violatedDirective} ${event.blockedURI}`);
+    });
+  });
+});
+test.afterEach(() => {
+  expect(cspViolations, "the hosted page must load without Content-Security-Policy violations").toEqual([]);
+});
 
 test("public root opens the download landing page instead of the upgrade screen", async ({ page }) => {
   await gotoHostedRoute(page, "/");
@@ -35,6 +49,48 @@ test("public root opens the download landing page instead of the upgrade screen"
   expect(new URL(page.url()).hash).toBe("");
 });
 
+test("hosted dashboard keeps cloud sign-up but never creates a local-only account", async ({ page, baseURL }) => {
+  // A non-loopback hostname makes a local dev server behave like the hosted site (*.localhost still resolves here).
+  const hostedUrl = new URL("/#/dashboard", baseURL ?? "https://classloop-followup.vercel.app/");
+  if (["127.0.0.1", "localhost"].includes(hostedUrl.hostname)) hostedUrl.hostname = "classloop-hosted.localhost";
+  const email = `hosted-signup-${Date.now().toString(36)}@classloop.test`;
+  // Never create a real cloud user from a smoke test: answer sign-up as "confirm your email first".
+  await page.route("**/auth/v1/signup**", async (route) => {
+    await route.fulfill({
+      status: 200,
+      contentType: "application/json",
+      body: JSON.stringify({
+        user: {
+          id: "00000000-0000-4000-8000-000000000999",
+          aud: "authenticated",
+          email,
+          email_confirmed_at: null,
+          identities: [{ id: "00000000-0000-4000-8000-000000000999", provider: "email" }],
+        },
+      }),
+    });
+  });
+
+  await gotoHostedRoute(page, hostedUrl.toString());
+  const entryCreate = page.locator(".auth-entry-actions").getByRole("button", { name: /^create account$/i });
+  await entryCreate.or(page.locator(".auth-mode-link")).first().click();
+  await expect(page.getByText(/Create your ClassLoop account/i)).toBeVisible();
+  await page.getByRole("tab", { name: /^class$/i }).click();
+  await page.getByRole("tab", { name: /^teacher$/i }).click();
+  await page.getByPlaceholder("Your name").fill("Hosted Signup Teacher");
+  await page.getByPlaceholder("name@example.com").fill(email);
+  await page.getByPlaceholder("Enter password", { exact: true }).fill("hosted-signup-password");
+  await page.getByPlaceholder("Re-enter password").fill("hosted-signup-password");
+  await page.locator("form.login-form button[type='submit']").click();
+
+  // Cloud builds wait for email confirmation; builds without cloud refuse. Neither keeps a local-only account.
+  await expect(
+    page.getByText(/check your inbox|confirm your email|sample-only/i).first(),
+  ).toBeVisible();
+  await expect(page.getByRole("button", { name: /continue on this device/i })).toHaveCount(0);
+  await expect(page.getByText("Today in ClassLoop")).toHaveCount(0);
+});
+
 test("hosted web landing and sample-only demo are usable", async ({ page }) => {
   await gotoHostedRoute(page, "/?demoOnly=1");
   await expect(page.getByRole("heading", { name: /download classloop/i })).toBeVisible();
@@ -44,7 +100,7 @@ test("hosted web landing and sample-only demo are usable", async ({ page }) => {
   await expect(page.getByText("Student-specific next steps")).toHaveCount(0);
   await expect(page.getByRole("button", { name: /^beta$/i })).toHaveCount(0);
   await expectNoUnnamedInteractive(page, ".landing-page");
-  await expectContrast(page, landingContrastSelectors);
+  await expectContrast(page, landingContrastSelectors, { optional: [".landing-message"] });
   if ((page.viewportSize()?.width ?? 0) <= 500 && (await page.locator(".landing-route-frame").count())) {
     await expectReadableMobileLayout(page, ".landing-page");
   }
@@ -106,7 +162,9 @@ test("hosted web landing and sample-only demo are usable", async ({ page }) => {
     ".landing-download-band p",
   ]);
 
-  const readyDownloads = await platformDownloads.getByText(/download ready/i).count();
+  // Branch on the manifest itself: the buttons read "Packaging pending" until its fetch resolves.
+  const downloadsManifest = await (await page.request.get("/classloop-downloads.json")).json();
+  const readyDownloads = Boolean(downloadsManifest.macos?.arm64Url);
   if (!readyDownloads) {
     await expect(platformDownloads.getByRole("button", { name: /macos.*packaging pending/i })).toBeVisible();
     await expect(platformDownloads.getByRole("button", { name: /windows.*packaging pending/i })).toBeVisible();
@@ -140,19 +198,17 @@ test("hosted web landing and sample-only demo are usable", async ({ page }) => {
   const shellAssetsBlock = serviceWorkerText.match(/const SHELL_ASSETS = \[[\s\S]*?\];/)?.[0] ?? "";
   expect(shellAssetsBlock).not.toContain("/classloop-downloads.json");
   expect(serviceWorkerText).toContain('requestUrl.pathname === "/classloop-downloads.json"');
+  expect(serviceWorkerText).toContain('requestUrl.pathname === "/classloop-template-links.json"');
+  expect(serviceWorkerText).toContain('cache.put("/", shellCopy)');
+  expect(shellAssetsBlock).not.toContain("/abyssal-");
 
   if (readyDownloads) {
     const firstReadyDownload = platformDownloads.getByRole("button").filter({ hasText: /download ready/i }).first();
     await expect(firstReadyDownload).toBeVisible();
   } else {
-    const downloadPromise = page.waitForEvent("download", { timeout: 5_000 }).catch(() => null);
+    // A "packaging pending" button must explain itself, never start a download.
     await platformDownloads.getByRole("button", { name: /macos.*packaging pending/i }).click();
-    const download = await downloadPromise;
-    if (download) {
-      await download.cancel().catch(() => undefined);
-    } else {
-      await expect(page.getByRole("status").filter({ hasText: /macos packaging pending/i })).toBeVisible();
-    }
+    await expect(page.getByRole("status").filter({ hasText: /macos packaging pending/i })).toBeVisible();
   }
 
   await gotoHostedRoute(page, "/?demoOnly=1#/features");
@@ -177,11 +233,11 @@ test("hosted web landing and sample-only demo are usable", async ({ page }) => {
   }
   await expect(page.getByText(/You are on a demo account/i)).toBeVisible();
   await page.getByRole("button", { name: /^plan options$/i }).click();
-  await expect(page.locator(".stripe-pricing-table-shell")).toHaveCount(0);
+  await expect(page.locator('iframe[src*="stripe"]')).toHaveCount(0);
   await expect(page.getByRole("status").filter({ hasText: /Demo account upgrades are disabled/i })).toBeVisible();
   await expect(page.getByRole("heading", { level: 2, name: /^plan options\.$/i })).toBeVisible();
   await expect(page.locator(".nav-list").getByRole("button", { name: /^Integrations$/i })).toHaveCount(0);
-  await expect(page.getByText(/MCP and Composio connectors|Setup status|Composio API|MCP config id/i)).toHaveCount(0);
+  await expect(page.getByText(/Setup status|MCP config id/i)).toHaveCount(0);
   await page.evaluate(() => {
     window.location.hash = "#/integrations";
   });
@@ -282,4 +338,31 @@ test("hosted public screenshots and privacy routes expose compliance boundaries"
   expect(supportFeedbackPayloads[0].metadata.platform).toBe("windows");
   expect(supportFeedbackPayloads[0].metadata.issueType).toBe("app_wont_open");
   expect(JSON.stringify(supportFeedbackPayloads[0])).not.toContain("maya@classloop.demo");
+});
+
+test("service worker refreshes mutable files and the offline shell", async ({ page }) => {
+  await gotoHostedRoute(page, "/?demoOnly=1");
+  // Loopback builds never register the worker on their own, so register it here to exercise the real fetch handler.
+  await page.evaluate(async () => {
+    await navigator.serviceWorker.register("/sw.js");
+    await navigator.serviceWorker.ready;
+  });
+  await expect.poll(() => page.evaluate(() => Boolean(navigator.serviceWorker.controller))).toBe(true);
+
+  const templateLinks = await page.evaluate(async () => {
+    const shellCache = (await caches.keys()).find((name) => name.startsWith("classloop-mobile-shell"));
+    const cache = await caches.open(shellCache!);
+    await cache.put("/classloop-template-links.json", new Response('{"stale":true}', { headers: { "Content-Type": "application/json" } }));
+    await cache.put("/", new Response("stale offline shell", { headers: { "Content-Type": "text/html" } }));
+    const response = await fetch("/classloop-template-links.json", { cache: "no-store" });
+    return response.json();
+  });
+  expect(templateLinks.stale, "template links must come from the network, not a stale cache entry").toBeUndefined();
+
+  await gotoHostedRoute(page, "/?demoOnly=1");
+  await expect
+    .poll(() => page.evaluate(async () => (await (await caches.match("/"))?.text()) ?? ""), {
+      message: "a successful navigation must refresh the cached offline shell",
+    })
+    .toContain('<div id="root">');
 });

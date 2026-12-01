@@ -146,7 +146,7 @@ test("every public route exposes named, reachable controls and working navigatio
     audited += await auditInteractiveSurface(page, ".landing-page");
   }
   await page.getByRole("button", { name: /^ClassLoop$/i }).click();
-  await expect(page).toHaveURL(/\/#\/home$/);
+  await expect(page).toHaveURL(/\/#\/download$/);
   audited += await auditInteractiveSurface(page, ".landing-page");
 
   console.log(`CONTROL_SURFACE public route instances: ${audited}`);

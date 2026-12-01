@@ -8,11 +8,22 @@ import {
   requireUser,
   sendApiError,
 } from "../_shared.js";
-import { validateCloudWorkspaceStatePayload, validateEmailRecapPayload } from "../validators.js";
+import { validateEmailRecapPayload } from "../validators.js";
 
 const EMAIL_RATE_LIMIT = { endpoint: "email-send-recaps", limit: 30, windowMs: 10 * 60 * 1000 };
 const EMAIL_USER_RATE_LIMIT = { endpoint: "email-send-recaps", limit: 10, windowMs: 10 * 60 * 1000 };
-const EMAIL_BODY_MAX_BYTES = 20_000;
+// One published session without its transcript: roster, follow-ups, resources and participation.
+const EMAIL_BODY_MAX_BYTES = 1_000_000;
+const MAX_RECIPIENTS_PER_SEND = 100;
+const MAX_STORED_TEXT = 500;
+const MAX_DELIVERY_LOGS = 500;
+// Fail fast on a slow or unreachable SMTP host instead of nodemailer's two-minute defaults.
+export const SMTP_TIMEOUTS = Object.freeze({ connectionTimeout: 10_000, greetingTimeout: 10_000, socketTimeout: 10_000 });
+// These mean the server or account is unusable, so every later student would fail the same way.
+const FATAL_SMTP_CODES = new Set(["EAUTH", "ECONNECTION", "ETIMEDOUT", "ESOCKET", "EDNS", "ECONNREFUSED"]);
+// Stop starting sends well inside vercel.json's 60 s maxDuration (one send can still take a 10 s socket timeout),
+// so the teacher always gets a result listing who was and was not sent instead of a cut-off request.
+export const RECAP_SEND_BUDGET_MS = 40_000;
 
 function normalizeEmail(value) {
   return String(value || "").trim().toLowerCase();
@@ -60,7 +71,7 @@ function skippedStudents(session) {
     : [];
 }
 
-function emailConfig() {
+export function emailConfig() {
   if (process.env.CLASSLOOP_SMTP_HOST) {
     const senderEmail = process.env.CLASSLOOP_NO_REPLY_EMAIL || process.env.CLASSLOOP_SMTP_FROM || process.env.CLASSLOOP_SMTP_USER;
     const senderName = process.env.CLASSLOOP_NO_REPLY_NAME || "ClassLoop";
@@ -144,42 +155,77 @@ function textForStudentEmail(session, student, includeAccessInstructions = false
     .join("\n");
 }
 
-async function sendRecapEmails(session, onlyRecipients, includeAccessInstructions = false) {
-  const config = emailConfig();
+export async function sendRecapEmails(
+  session,
+  onlyRecipients,
+  includeAccessInstructions = false,
+  {
+    config = emailConfig(),
+    createTransport = (options) => nodemailer.createTransport(options),
+    budgetMs = RECAP_SEND_BUDGET_MS,
+    now = Date.now,
+  } = {},
+) {
   if (!config.configured) {
     throw httpError(503, "Email delivery is not available right now.");
   }
   if (!config.from) {
     throw httpError(503, "Email delivery is not available right now.");
   }
+  // An explicit empty list must never mean "the whole roster".
+  if (Array.isArray(onlyRecipients) && onlyRecipients.length === 0) {
+    throw httpError(400, "Choose at least one student to email.");
+  }
 
-  const transporter = nodemailer.createTransport(config.transport);
   const onlyEmails = new Set((Array.isArray(onlyRecipients) ? onlyRecipients : []).map(normalizeEmail).filter(Boolean));
   const students = deliverableStudents(session).filter((student) => !onlyEmails.size || onlyEmails.has(studentEmail(student)));
   if (onlyEmails.size && !students.length) {
     throw httpError(400, "No matching recipients were found for this published session.");
   }
+  if (students.length > MAX_RECIPIENTS_PER_SEND) {
+    throw httpError(400, `Send recap emails to at most ${MAX_RECIPIENTS_PER_SEND} students at a time.`);
+  }
 
+  const transporter = createTransport({ ...config.transport, pool: true, maxConnections: 1, ...SMTP_TIMEOUTS });
   const recipients = [];
   const failed = [];
-  for (const student of students) {
-    const to = studentEmail(student);
-    try {
-      await transporter.sendMail({
-        from: config.from,
-        replyTo: config.replyTo,
-        to,
-        subject: `ClassLoop recap: ${session.title || "Session follow-up"}`,
-        text: textForStudentEmail(session, student, includeAccessInstructions),
-      });
-      recipients.push(to);
-    } catch (error) {
-      failed.push(`${to}: ${error.message}`);
+  const startedAt = now();
+  try {
+    for (const [index, student] of students.entries()) {
+      if (now() - startedAt >= budgetMs) {
+        students.slice(index).forEach((rest) => failed.push(`${studentEmail(rest)}: not attempted`));
+        break;
+      }
+      const to = studentEmail(student);
+      try {
+        await transporter.sendMail({
+          from: config.from,
+          replyTo: config.replyTo,
+          to,
+          subject: `ClassLoop recap: ${session.title || "Session follow-up"}`,
+          text: textForStudentEmail(session, student, includeAccessInstructions),
+        });
+        recipients.push(to);
+      } catch (error) {
+        // Provider text (banners, quota and auth responses) stays in the server log, never in the client or state.
+        console.error("ClassLoop recap email failed:", {
+          name: error?.name,
+          code: error?.code,
+          responseCode: error?.responseCode,
+        });
+        failed.push(`${to}: delivery failed`);
+        if (FATAL_SMTP_CODES.has(error?.code)) {
+          students.slice(index + 1).forEach((rest) => failed.push(`${studentEmail(rest)}: not attempted`));
+          break;
+        }
+      }
     }
+  } finally {
+    transporter.close?.();
   }
 
   if (!recipients.length && failed.length) {
-    throw httpError(502, `No emails were sent. First failure: ${failed[0]}`);
+    throw httpError(502, "No emails were sent. Check the email delivery settings and try again.");
   }
 
   return {
@@ -191,46 +237,6 @@ async function sendRecapEmails(session, onlyRecipients, includeAccessInstruction
   };
 }
 
-function markSessionEmailsSent(session, result) {
-  return {
-    ...session,
-    emailDelivery: {
-      status: "sent",
-      provider: result.provider,
-      sentAt: result.sentAt,
-      recipients: result.recipients,
-      skipped: result.skipped,
-      failed: result.failed,
-      lastError: result.failed.length ? result.failed[0] : undefined,
-    },
-    deliveryLogs: [
-      {
-        id: `delivery-${Date.now().toString(36)}-${Math.random().toString(36).slice(2, 8)}`,
-        provider: "email",
-        target: "Student recap email",
-        status: result.failed.length ? "failed" : "sent",
-        message: result.failed.length
-          ? `Sent ${result.recipients.length}; failed ${result.failed.length}.`
-          : `Sent recap emails to ${result.recipients.length} student${result.recipients.length === 1 ? "" : "s"}.`,
-        recipientCount: result.recipients.length,
-        createdAt: result.sentAt,
-      },
-      ...(session.deliveryLogs ?? []),
-    ],
-  };
-}
-
-async function loadWorkspaceState(supabase, userId) {
-  const { data, error } = await supabase
-    .from("classloop_workspace_state")
-    .select("state")
-    .eq("owner_id", userId)
-    .maybeSingle();
-  if (error) throw error;
-  if (!data?.state) throw httpError(404, "Hosted workspace state was not found.");
-  return data.state;
-}
-
 async function loadEmailDeliveryProfile(supabase, userId) {
   const { data, error } = await supabase
     .from("classloop_profiles")
@@ -240,16 +246,6 @@ async function loadEmailDeliveryProfile(supabase, userId) {
   if (error) throw error;
   if (!data) throw httpError(403, "A ClassLoop teacher profile is required.");
   return data;
-}
-
-export async function saveWorkspaceState(supabase, userId, ownerEmail, state) {
-  const payload = validateCloudWorkspaceStatePayload(state, { ownerEmail });
-  const { error } = await supabase.from("classloop_workspace_state").upsert({
-    owner_id: userId,
-    state: payload,
-    updated_at: new Date().toISOString(),
-  });
-  if (error) throw error;
 }
 
 export default async function handler(request, response) {
@@ -265,23 +261,15 @@ export default async function handler(request, response) {
       }),
     );
 
-    const state = await loadWorkspaceState(supabase, user.id);
-    const profile = await loadEmailDeliveryProfile(supabase, user.id);
-    const sessions = Array.isArray(state.sessions) ? state.sessions : [];
-    const sessionIndex = sessions.findIndex((item) => item.id === body.sessionId);
-    const session = sessions[sessionIndex];
-    if (!session) throw httpError(404, "Published session was not found.");
+    // The session comes from the client on purpose: hosted delivery must not depend on cloud sync (Pro-only). The admin-set
+    // email_delivery_enabled grant (checked next) is the real boundary; recipients are limited to the session's student emails.
+    const { session } = body;
     if (session.status !== "published") throw httpError(409, "Publish the session before sending recap emails.");
+    const profile = await loadEmailDeliveryProfile(supabase, user.id);
     assertRecapEmailAuthorization({ user, profile, session });
 
-    const result = await sendRecapEmails(session, body.recipients, body.includeAccessInstructions);
-    const nextState = {
-      ...state,
-      sessions: sessions.map((item, index) => (index === sessionIndex ? markSessionEmailsSent(item, result) : item)),
-    };
-    await saveWorkspaceState(supabase, user.id, user.email, nextState);
-
-    return json(response, 200, result);
+    // The client records delivery on its own copy, which reaches the cloud copy with the next sync.
+    return json(response, 200, await sendRecapEmails(session, body.recipients, body.includeAccessInstructions));
   } catch (error) {
     return sendApiError(response, error, "Unable to send student emails.");
   }

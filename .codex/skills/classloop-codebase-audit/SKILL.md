@@ -18,7 +18,7 @@ Build an evidence-based map before proposing changes. Preserve local-first opera
 ## Choose an audit path
 
 - For imports, inspect `src/data.ts`, `src/transcript.ts`, domain types, import tests, then browser import/review coverage.
-- For UI, inspect the relevant `src/App.tsx` component, styles, state callbacks, persistence effect, and Playwright scenario.
+- For UI, inspect the relevant `src/features/` or `src/app/` component (or `App()` in `src/App.tsx`), styles, state callbacks, persistence effect, and Playwright scenario.
 - For auth/sync, inspect `src/cloud.ts`, `src/cloudSync.ts`, `src/cloudWorkspace.ts`, hosted handlers, schema/RLS, and cloud/security tests.
 - For billing, trace checkout identity through checkout, webhook, profile storage, trusted client normalization, and entitlement tests.
 - For releases, trace Vite `dist` generation into Electron/Swift packaging and target-specific checks.

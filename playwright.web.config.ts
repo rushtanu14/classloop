@@ -1,25 +1,30 @@
 import { defineConfig, devices } from "@playwright/test";
 
 const baseURL = process.env.CLASSLOOP_WEB_TEST_URL || "https://classloop-followup.vercel.app/";
-const localWebHost = process.env.CLASSLOOP_PLAYWRIGHT_HOST || "127.0.0.1";
-const localWebPort = Number(process.env.CLASSLOOP_PLAYWRIGHT_PORT || 5177);
-const usesLocalServer = new URL(baseURL).hostname === "127.0.0.1" || new URL(baseURL).hostname === "localhost";
+const parsedBaseURL = new URL(baseURL);
+const usesLocalServer = parsedBaseURL.hostname === "127.0.0.1" || parsedBaseURL.hostname === "localhost";
+// Start the local server where Playwright waits for it: the host and port come from CLASSLOOP_WEB_TEST_URL.
+const localWebHost = parsedBaseURL.hostname;
+const localWebPort = Number(parsedBaseURL.port || 80);
 const reuseExistingServer = process.env.CLASSLOOP_REUSE_PLAYWRIGHT_SERVER === "1";
+// "preview" serves the built dist/ bundle (service worker, production env gates); default is the dev server.
+const localServerScript = process.env.CLASSLOOP_WEB_TEST_SERVER === "preview" ? "preview" : "dev";
 
 export default defineConfig({
   testDir: "./tests/browser",
   testMatch: ["**/classloop-web.spec.ts"],
   timeout: 60_000,
+  forbidOnly: !!process.env.CI,
   expect: {
     timeout: 10_000,
   },
   use: {
     baseURL,
-    trace: "on-first-retry",
+    trace: "retain-on-failure",
   },
   webServer: usesLocalServer && !reuseExistingServer
     ? {
-        command: `env -u FORCE_COLOR -u NO_COLOR npm run dev -- --host ${localWebHost} --port ${localWebPort} --strictPort`,
+        command: `npm run ${localServerScript} -- --host ${localWebHost} --port ${localWebPort} --strictPort`,
         url: baseURL,
         timeout: 60_000,
       }

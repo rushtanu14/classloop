@@ -117,7 +117,8 @@ export type StructuredTranscript = {
   language?: string;
   durationSeconds?: number;
   generatedAt: string;
-  text: string;
+  /** Legacy copy of the segments' text; no longer written because it tripled saved workspace size. */
+  text?: string;
   segments: TranscriptSegment[];
 };
 

@@ -31,14 +31,39 @@ function filterPublicAnalyticsEvent(event: BeforeSendEvent): BeforeSendEvent | n
   };
 }
 
+// A render error would otherwise unmount everything and leave a blank window.
+class AppErrorBoundary extends React.Component<{ children: React.ReactNode }, { failed: boolean }> {
+  state = { failed: false };
+
+  static getDerivedStateFromError() {
+    return { failed: true };
+  }
+
+  render() {
+    if (!this.state.failed) return this.props.children;
+    return (
+      <main className="page-stack" role="alert" style={{ padding: 24 }}>
+        <h1>ClassLoop hit a problem showing this page</h1>
+        <p>Your saved work is still on this device. Reload ClassLoop to continue.</p>
+        <button className="primary-button" type="button" onClick={() => window.location.reload()}>
+          Reload ClassLoop
+        </button>
+      </main>
+    );
+  }
+}
+
 ReactDOM.createRoot(document.getElementById("root")!).render(
   <React.StrictMode>
-    <App />
+    <AppErrorBoundary>
+      <App />
+    </AppErrorBoundary>
     {shouldEnableWebAnalytics() && <Analytics beforeSend={filterPublicAnalyticsEvent} />}
   </React.StrictMode>,
 );
 
-if ("serviceWorker" in navigator && import.meta.env.PROD) {
+// Hosted PWA only: the desktop shells serve from loopback (Electron on a new port every launch).
+if ("serviceWorker" in navigator && shouldEnableWebAnalytics()) {
   window.addEventListener("load", () => {
     navigator.serviceWorker.register("/sw.js").catch(() => undefined);
   });

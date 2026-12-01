@@ -1,5 +1,14 @@
 import { readFileSync } from "node:fs";
-import { createGeneratedSession, createPersonalMeetingDraft, readTranscriptFileText } from "../src/data.js";
+import {
+  createGeneratedSession,
+  createPersonalMeetingDraft,
+  extractTranscriptSpeakers,
+  extractUrls,
+  readTranscriptFileText,
+  sampleNotes,
+  sampleRoster,
+  sampleTranscript,
+} from "../src/data.js";
 import { evaluateParserOutput } from "../src/parser-quality.js";
 import { createStructuredTranscriptFromText } from "../src/transcript.js";
 
@@ -152,6 +161,27 @@ Danny Reyes,dreyes@cs4all.nyc,Danny R
 Malformed row with no email
 Jalen Thompson,jthompson@cs4all.nyc,Jalen T; JT Laptop`,
   },
+  {
+    name: "email-first rows",
+    roster: `Email, Name
+acarter@cs4all.nyc, Aaliyah Carter
+dreyes@cs4all.nyc, Danny Reyes
+jthompson@cs4all.nyc, Jalen Thompson`,
+  },
+  {
+    name: "email-first split name columns",
+    roster: `Email,First Name,Last Name
+acarter@cs4all.nyc,Aaliyah,Carter
+dreyes@cs4all.nyc,Danny,Reyes
+jthompson@cs4all.nyc,Jalen,Thompson`,
+  },
+  {
+    name: "last-name-first export",
+    roster: `Last Name,First Name,Email
+Carter,Aaliyah,acarter@cs4all.nyc
+Reyes,Danny,dreyes@cs4all.nyc
+Thompson,Jalen,jthompson@cs4all.nyc`,
+  },
 ];
 
 const speakerFormatTranscript = `Mr. Agrawal: Teacher instructions should not become a student.
@@ -169,7 +199,10 @@ const zoomVttTranscript = `WEBVTT
 <v Ms. Rivera>Yes, use the shared document.
 
 00:00:06.000 --> 00:00:09.000
-<v Student (Danny Reyes)>The recipe is an algorithm.`;
+<v Student (Danny Reyes)>The recipe is an algorithm.
+
+00:00:09.000 --> 00:00:11.000
+<v Ms. Rivera>Homework: read chapter 4.`;
 
 const teamsTranscript = `Aaliyah Carter
 4/28/2026, 10:01 AM
@@ -551,6 +584,7 @@ assert(
   "https://example.invalid/another-meme",
   "https://example.org/private-accommodation",
   "https://example.org/bot-summary",
+  "https://example.org/otter-notes",
 ].forEach((url) => {
   assert(!noisyZoomResourceUrls.includes(url), `${url} should not become a student resource`);
 });
@@ -578,6 +612,7 @@ const noisyZoomQuality = evaluateParserOutput(noisyZoomClassSession, {
     "random meme",
     "private accommodation detail",
     "bot summary",
+    "otter-notes",
   ],
   maxUnmatchedParticipants: 0,
 });
@@ -1026,9 +1061,10 @@ assertEqual(fileSession.students.length, 18, "file transcript path should preser
 assert(fileSession.participationEvents.length > 0, "file transcript path should generate participation events");
 assertEqual(fileSession.resources.length, 2, "file transcript path should preserve resource extraction");
 
+const whisperTranscriptText = `Unknown speaker: We should schedule a follow-up sync next week.
+Rushil: I will send the product notes to teammate@classloop.test by Friday.`;
 const whisperStructuredTranscript = createStructuredTranscriptFromText(
-  `Unknown speaker: We should schedule a follow-up sync next week.
-Rushil: I will send the product notes to teammate@classloop.test by Friday.`,
+  whisperTranscriptText,
   {
     title: "Whisper recording transcript",
     source: "whisper_transcription",
@@ -1039,7 +1075,7 @@ Rushil: I will send the product notes to teammate@classloop.test by Friday.`,
 const whisperSession = createGeneratedSession({
   title: "Whisper class recording",
   template: "General classroom",
-  transcript: whisperStructuredTranscript.text,
+  transcript: whisperTranscriptText,
   notes: "",
   roster: "Rushil Agrawal, rushil@classloop.test",
   resources: "",
@@ -1053,9 +1089,10 @@ assert(
   "class sessions should keep cleaned speaker labels for the transcript panel",
 );
 
+const personalTranscriptText = `Rushil: We need a next planning call with teammate@classloop.test.
+Alex: Please create the docs summary and send the follow-up email after review.`;
 const personalStructuredTranscript = createStructuredTranscriptFromText(
-  `Rushil: We need a next planning call with teammate@classloop.test.
-Alex: Please create the docs summary and send the follow-up email after review.`,
+  personalTranscriptText,
   {
     title: "Individual meeting transcript",
     source: "screen_recording",
@@ -1065,7 +1102,7 @@ Alex: Please create the docs summary and send the follow-up email after review.`
 const personalWhisperMeeting = createPersonalMeetingDraft({
   ownerEmail: "individual@classloop.test",
   title: "Individual launch sync",
-  minutes: personalStructuredTranscript.text,
+  minutes: personalTranscriptText,
   structuredTranscript: personalStructuredTranscript,
 });
 assertEqual(personalWhisperMeeting.structuredTranscript?.source, "screen_recording", "individual meetings should preserve recording transcript source");
@@ -1160,3 +1197,982 @@ assert(
   onlineMeetingCaptureSession.recap.length > 0 && onlineMeetingCaptureSession.actionItems.length > 0,
   "online meeting audio fallback should produce a teacher-reviewable draft instead of crashing",
 );
+
+assert(
+  !(session.importWarnings ?? []).some((warning) => warning.id === "roster-rows-skipped"),
+  "roster title and teacher lines should not be reported as skipped student rows",
+);
+assertEqual(
+  scratchStressSession.importWarnings?.find((warning) => warning.id === "roster-rows-skipped")?.source,
+  "2 roster rows skipped",
+  "the blank-name row and the row without an email should be reported as skipped",
+);
+
+const unicodeNameSession = createGeneratedSession({
+  title: "Unicode and keyword-like student names",
+  template: "General classroom",
+  transcript: `Maria Lopez: Is the lab report due Friday?
+Sofía Martínez Rodríguez: I think the control group needs more trials.
+李明: I can explain the second graph because the slope changes.
+Summer Johnson: I measured the dependent variable each minute.
+16:10:08 From Ai Tanaka To Everyone:
+The variable we changed was temperature, so it is independent.
+16:10:30 From Sun Li To Everyone:
+Should we graph the averages?`,
+  notes: "",
+  roster: `María López, maria@classloop.test
+Sofía Martínez Rodríguez, sofia.mr@classloop.test
+李明, liming@classloop.test
+Ai Tanaka, ai@classloop.test
+Sun Li, sunli@classloop.test
+Summer Johnson, summer@classloop.test`,
+  resources: "",
+});
+["María López", "Sofía Martínez Rodríguez", "李明", "Ai Tanaka", "Sun Li", "Summer Johnson"].forEach((name) => {
+  const student = unicodeNameSession.students.find((candidate) => candidate.name === name);
+  assert(Boolean(student), `${name} should be kept on the roster`);
+  assert(
+    unicodeNameSession.participationEvents.some((event) => event.studentId === student?.id),
+    `${name} should be credited for their transcript line`,
+  );
+});
+assertEqual(unicodeNameSession.students.length, 6, "accented, CJK and keyword-like names should all parse");
+assertEqual(unicodeNameSession.unmatchedParticipants?.length ?? 0, 0, "accent-folded speakers should match the roster");
+const aiBotSession = createGeneratedSession({
+  title: "AI notetaker labels",
+  template: "General classroom",
+  transcript: `Zoom AI Companion: Meeting summary is ready.
+Otter.ai: Recording started.
+Maya Chen: I can explain the first step.`,
+  notes: "",
+  roster: "Maya Chen, maya@classloop.test",
+  resources: "",
+});
+assertEqual(aiBotSession.unmatchedParticipants?.length ?? 0, 0, "AI assistant labels should still be filtered as bots");
+
+const labelledAiNameSession = createGeneratedSession({
+  title: "Generic speaker label around a name starting with Ai",
+  template: "General classroom",
+  transcript: `Student (Ai Tanaka): Is the lab report due Friday?
+
+00:00:05.000 --> 00:00:09.000
+<v Student (Ai Tanaka)>I measured the temperature each minute.`,
+  notes: "",
+  roster: "Ai Tanaka, ai@classloop.test",
+  resources: "",
+});
+const labelledAi = labelledAiNameSession.students.find((student) => student.name === "Ai Tanaka");
+assertEqual(
+  labelledAiNameSession.participationEvents.filter((event) => event.studentId === labelledAi?.id).length,
+  2,
+  "'Student (Ai Tanaka)' lines and VTT cues should credit Ai Tanaka, not be filtered as a bot",
+);
+assert(
+  !(labelledAiNameSession.importWarnings ?? []).some((warning) => warning.id === "staff-or-bot-speakers"),
+  "'Student (Ai Tanaka)' should not raise the staff-or-bot warning",
+);
+
+const reversedNameSession = createGeneratedSession({
+  title: "Headerless last-name-first cells",
+  template: "General classroom",
+  transcript: `Maya Chen: Is the essay due Friday?
+Jordan Lee: I think the thesis needs more evidence.`,
+  notes: "",
+  roster: `"Chen, Maya",maya@classloop.test
+"Lee, Jordan",jordan@classloop.test`,
+  resources: "",
+});
+assertEqual(reversedNameSession.unmatchedParticipants?.length ?? 0, 0, "a reversed two-word roster name should still match the speaker");
+assertEqual(reversedNameSession.participationEvents.length, 2, "both reversed-name students should be credited");
+
+const mixedRosterSession = createGeneratedSession({
+  title: "Mixed roster with name-only rows",
+  template: "General classroom",
+  transcript: "Jordan Lee: I can explain why the graph is linear.",
+  notes: "",
+  roster: `Summer School Roster
+Algebra Section A
+Maya Chen, maya@classloop.test
+Jordan Lee
+Priya Shah, priya@classloop.test
+Sam Park
+Malformed row with no email`,
+  resources: "",
+});
+const mixedJordan = mixedRosterSession.students.find((student) => student.name === "Jordan Lee");
+assertEqual(mixedRosterSession.students.length, 4, "name-only rows should be kept next to rows with emails");
+assertEqual(mixedJordan?.email, "", "a name-only row should keep a blank email");
+assert(
+  mixedRosterSession.students.some((student) => student.name === "Sam Park" && student.email === ""),
+  "two name-only rows must not be merged as one blank email",
+);
+assert(
+  mixedRosterSession.participationEvents.some((event) => event.studentId === mixedJordan?.id),
+  "a name-only roster student should still be credited",
+);
+assertEqual(
+  mixedRosterSession.importWarnings?.find((warning) => warning.id === "roster-rows-skipped")?.source,
+  "1 roster row skipped",
+  "a roster row that produced no student should be reported",
+);
+
+const sharedFirstNameSession = createGeneratedSession({
+  title: "Two students share a first name",
+  template: "Math review",
+  transcript: `Maya: I keep cross-multiplying wrong on problem 4.
+Jalen T: Is the worksheet due Friday?`,
+  notes: "",
+  roster: `Maya Chen, maya.chen@classloop.test
+Maya Patel, maya.patel@classloop.test
+Jalen Thompson, jalen@classloop.test`,
+  resources: "",
+});
+const mayaIds = sharedFirstNameSession.students.filter((student) => student.name.startsWith("Maya")).map((student) => student.id);
+assert(
+  !sharedFirstNameSession.participationEvents.some((event) => mayaIds.includes(event.studentId)),
+  "a shared first name should not be credited to either student",
+);
+assert(
+  !sharedFirstNameSession.followUps.some((followUp) => followUp.tasks.some((task) => /cross-multiplying/i.test(task))),
+  "neither Maya should get a follow-up task about a line she may not have said",
+);
+assertEqual(sharedFirstNameSession.unmatchedParticipants?.length ?? 0, 1, "the ambiguous label should wait for teacher linking");
+assertEqual(sharedFirstNameSession.unmatchedParticipants?.[0]?.name, "Maya", "the ambiguous label should be listed");
+assertEqual(sharedFirstNameSession.unmatchedParticipants?.[0]?.suggestedStudentId, undefined, "an ambiguous label gets no suggestion");
+assert(
+  sharedFirstNameSession.importWarnings?.some((warning) => warning.id === "ambiguous-speaker-labels") ?? false,
+  "ambiguous speaker labels should be reported",
+);
+assert(
+  sharedFirstNameSession.participationEvents.some(
+    (event) => event.studentId === sharedFirstNameSession.students.find((student) => student.name === "Jalen Thompson")?.id,
+  ),
+  "a unique first name plus initial should still match",
+);
+
+const aliasBreaksTieSession = createGeneratedSession({
+  title: "Alias wins over a shared first name",
+  template: "Math review",
+  transcript: "Maya: I keep cross-multiplying wrong on problem 4.",
+  notes: "",
+  roster: `Maya Chen, maya.chen@classloop.test, Maya
+Maya Patel, maya.patel@classloop.test`,
+  resources: "",
+});
+assertEqual(aliasBreaksTieSession.unmatchedParticipants?.length ?? 0, 0, "an exact alias should resolve a shared first name");
+assert(
+  aliasBreaksTieSession.participationEvents.every(
+    (event) => event.studentId === aliasBreaksTieSession.students.find((student) => student.name === "Maya Chen")?.id,
+  ) && aliasBreaksTieSession.participationEvents.length > 0,
+  "only the student whose alias matches should be credited",
+);
+
+const suggestionSession = createGeneratedSession({
+  title: "Unmatched speaker suggestions",
+  template: "General classroom",
+  transcript: `Unknown Guest: I am observing from the district team.
+Maya iPad: I can summarize the activity.`,
+  notes: "",
+  roster: `Uma Patel, uma@classloop.test
+Maya Chen, maya@classloop.test`,
+  resources: "",
+});
+const suggestionFor = (name: string) =>
+  suggestionSession.unmatchedParticipants?.find((participant) => participant.name === name)?.suggestedStudentId;
+assertEqual(suggestionFor("Unknown Guest"), undefined, "a shared first letter alone should not suggest a student");
+assertEqual(
+  suggestionFor("Maya iPad"),
+  suggestionSession.students.find((student) => student.name === "Maya Chen")?.id,
+  "a matching first name should still be suggested",
+);
+
+const privateMessageSession = createGeneratedSession({
+  title: "Biology: diffusion check-in",
+  template: "General classroom",
+  transcript: `16:10:08 From Maya Chen To Everyone:
+I think diffusion is faster when the water is warmer.
+16:11:00 From Priya Shah To Ms. Rivera:
+Can I turn in the homework late? My mom is in the hospital this week.
+Here is the doctor note https://example.org/private-doctor-note
+16:12:00 From Jordan Lee To Everyone:
+Osmosis moves water across the membrane.`,
+  notes: "",
+  roster: `Maya Chen, maya@classloop.test
+Jordan Lee, jordan@classloop.test
+Priya Shah, priya@classloop.test`,
+  resources: "",
+});
+const privateMessageQuality = evaluateParserOutput(privateMessageSession, {
+  forbiddenOutputPhrases: ["hospital", "turn in the homework late", "doctor note", "private-doctor-note"],
+});
+assert(privateMessageQuality.passed, `a multi-line Zoom DM should not leak: ${privateMessageQuality.failures.join("; ")}`);
+assert(
+  privateMessageSession.importWarnings?.some((warning) => warning.id === "private-chat-artifacts") ?? false,
+  "the ignored DM should still be reported",
+);
+assert(
+  privateMessageSession.participationEvents.some((event) => /osmosis moves water/i.test(event.text)),
+  "the public chat message after the DM should still count",
+);
+
+const mathRecapSession = createGeneratedSession({
+  title: "Algebra 2: Quadratic functions",
+  template: "Math review",
+  transcript: `Ms. Ortiz: Today we graphed each quadratic function and found the vertex.
+Maya Chen: Is the vertex always the minimum?
+Ms. Ortiz: Only when the parabola opens upward. Poll launched: which graph opens downward?
+Ms. Ortiz: Homework for Friday: finish problems 1-10 on the quadratic function worksheet.
+Jordan Lee: Here is the practice guide https://example.com/quadratic-practice`,
+  notes: "",
+  roster: `Maya Chen, maya@classloop.test
+Jordan Lee, jordan@classloop.test`,
+  resources: "",
+});
+assert(
+  !/decomposition|Nearpod|Python|video resource/i.test(mathRecapSession.recap),
+  `a math recap should not borrow CS4All demo sentences: ${mathRecapSession.recap}`,
+);
+assert(/Shared 1 resource for extra review/.test(mathRecapSession.recap), "the recap should count resources without calling them videos");
+assert(
+  !mathRecapSession.essentialQuestions.some((question) => /break a complex task|map is just a representation/i.test(question)),
+  "math essential questions should not include the CS4All decomposition or poll questions",
+);
+
+const originalTimeZone = process.env.TZ;
+try {
+  process.env.TZ = "America/Los_Angeles";
+  // Thursday 11:30pm in Los Angeles is already Friday in UTC.
+  const pacificEveningSession = createGeneratedSession({
+    title: "Evening import",
+    template: "General classroom",
+    transcript: "Maya Chen: I can explain the second example.",
+    notes: "",
+    roster: "Maya Chen, maya@classloop.test",
+    resources: "",
+    now: new Date("2026-05-01T06:30:00Z"),
+  });
+  assertEqual(pacificEveningSession.date, "2026-04-30", "the session date should be the teacher's local day");
+  assertEqual(pacificEveningSession.followUps[0]?.dueDate, "2026-05-01", "next Friday should be the local Friday, not Saturday");
+  const pacificMeeting = createPersonalMeetingDraft({
+    ownerEmail: "rushil@classloop.test",
+    title: "",
+    minutes: "Meeting title: Sync\nDate: 2026-05-27\nMinutes:\n- I need to send the notes.",
+  });
+  assertEqual(pacificMeeting.nextMeeting?.date, "2026-06-03", "a date-only meeting date should not shift a day west of UTC");
+
+  process.env.TZ = "Asia/Tokyo";
+  // Tuesday 8am in Tokyo is still Monday in UTC.
+  const tokyoMorningSession = createGeneratedSession({
+    title: "Morning import",
+    template: "General classroom",
+    transcript: "Maya Chen: I can explain the second example.",
+    notes: "",
+    roster: "Maya Chen, maya@classloop.test",
+    resources: "",
+    now: new Date("2026-04-27T23:00:00Z"),
+  });
+  assertEqual(tokyoMorningSession.date, "2026-04-28", "the session date should be the local day east of UTC");
+} finally {
+  if (originalTimeZone === undefined) delete process.env.TZ;
+  else process.env.TZ = originalTimeZone;
+}
+
+// ---- Phase 2 batch 5 parser regressions ----
+const studentNamed = (target: { students: { id: string; name: string }[] }, name: string) =>
+  target.students.find((student) => student.name === name)?.id ?? "";
+
+{
+  // parser-6 / tests-unit-13: attendance uses word-bounded names and the real source line.
+  const attendanceSession = createGeneratedSession({
+    title: "Attendance boundaries",
+    template: "General classroom",
+    transcript: `Ms. Ortiz: Isabella is absent today.
+Ms. Ortiz: Maya later explained the graph.
+Ms. Ortiz: Jordan is absent.
+Ms. Ortiz: Ethan Brooks is absent.
+Ms. Ortiz: Sam is late.`,
+    notes: "",
+    roster: `Ella Brown, ella@classloop.test
+Isabella Cruz, isabella@classloop.test
+Maya Chen, maya@classloop.test
+Dan Park, dan@classloop.test
+Jordan Lee, jordan@classloop.test
+Ethan Brooks, ethan@classloop.test
+Sam Rivera, sam@classloop.test`,
+    resources: "",
+  });
+  const status = (name: string) => attendanceSession.attendance[studentNamed(attendanceSession, name)];
+  assertEqual(status("Isabella Cruz"), "absent", "Isabella should be absent");
+  assertEqual(status("Ella Brown"), "present", "'Isabella is absent' must not mark Ella absent");
+  assertEqual(status("Maya Chen"), "present", "'Maya later' is not late");
+  assertEqual(status("Jordan Lee"), "absent", "Jordan should be absent");
+  assertEqual(status("Dan Park"), "present", "'Jordan is absent' must not mark Dan absent");
+  assertEqual(status("Ethan Brooks"), "absent", "a full-name absence should be detected");
+  assertEqual(status("Sam Rivera"), "late", "Sam should be late");
+  const ethanAbsent = attendanceSession.participationEvents.find(
+    (event) => event.studentId === studentNamed(attendanceSession, "Ethan Brooks") && event.type === "absent",
+  );
+  assertEqual(ethanAbsent?.sourceLine, "Ms. Ortiz: Ethan Brooks is absent.", "the absent event should cite the real line");
+
+  const sharedFirstAbsence = createGeneratedSession({
+    title: "Shared first name absence",
+    template: "General classroom",
+    transcript: "Ms. Ortiz: Maya is absent.",
+    notes: "Absent: Leo Park",
+    roster: `Maya Chen, maya.chen@classloop.test
+Maya Patel, maya.patel@classloop.test
+Leo Park, leo@classloop.test`,
+    resources: "",
+  });
+  assert(
+    sharedFirstAbsence.students
+      .filter((student) => student.name.startsWith("Maya"))
+      .every((student) => sharedFirstAbsence.attendance[student.id] === "present"),
+    "a first name shared by two students must not mark either absent",
+  );
+  assertEqual(sharedFirstAbsence.attendance[studentNamed(sharedFirstAbsence, "Leo Park")], "absent", "'Absent: Leo Park' lists count");
+
+  // The sample demo: notes say "Ethan absent, Priya quiet".
+  const demoSession = createGeneratedSession({
+    title: "Geometry: Similar triangles review",
+    template: "Math review",
+    transcript: sampleTranscript,
+    notes: sampleNotes,
+    roster: sampleRoster,
+    resources: "",
+  });
+  assert(
+    demoSession.participationEvents.some((event) => event.studentId === studentNamed(demoSession, "Priya Shah") && event.type === "quiet"),
+    "the demo's 'Priya quiet' note should flag Priya",
+  );
+  assertEqual(demoSession.attendance[studentNamed(demoSession, "Ethan Brooks")], "absent", "the demo's Ethan should be absent");
+  // parser-8: the demo resource title is not the previous line or "Teacher:".
+  assert(
+    demoSession.resources.length > 0 && demoSession.resources.every((resource) => !/Teacher:|Homework|^\/\//.test(resource.title)),
+    `demo resource titles should be clean: ${demoSession.resources.map((resource) => resource.title).join(" | ")}`,
+  );
+
+  // Attendance events wait for review under blocking warnings (estimated roster).
+  const gatedSession = createGeneratedSession({
+    title: "Estimated roster attendance",
+    template: "General classroom",
+    transcript: "Maya Chen: I can explain the slope.\nJordan Lee: I think it is negative.\nMs. Ortiz: Jordan is quiet today.",
+    notes: "",
+    roster: "",
+    resources: "",
+  });
+  const quietEvents = gatedSession.participationEvents.filter((event) => event.type === "quiet");
+  assert(quietEvents.length > 0, "the quiet flag should still be drafted");
+  assert(
+    quietEvents.every((event) => !event.approved && event.reviewRequired),
+    "quiet flags should stay unapproved while a blocking warning is open",
+  );
+}
+
+{
+  // parser-8: resource titles come from the line without its URL.
+  const titleSession = createGeneratedSession({
+    title: "Resource titles",
+    template: "General classroom",
+    transcript: "Maya Chen: Video https://example.com/video-clip\nJordan Lee: I can explain the steps.",
+    notes: "",
+    roster: "Maya Chen, maya@classloop.test\nJordan Lee, jordan@classloop.test",
+    resources: "Slides — https://example.com/slides\nAlgorithm video: https://youtu.be/abc123\n- https://example.com/bare",
+  });
+  const titleFor = (url: string) => titleSession.resources.find((resource) => resource.url === url)?.title;
+  assertEqual(titleFor("https://example.com/slides"), "Slides", "integration-style 'Title — URL' lines keep the title");
+  assertEqual(titleFor("https://youtu.be/abc123"), "Algorithm video", "'Label: URL' keeps the label, not the host");
+  assertEqual(titleFor("https://example.com/bare"), "example.com", "a bare URL falls back to its host");
+  assertEqual(titleFor("https://example.com/video-clip"), "Video", "a transcript link's title comes from its own line");
+
+  const videoLabelSession = createGeneratedSession({
+    title: "URL is not a speaker label",
+    template: "General classroom",
+    transcript: "Video https://example.com/video-clip\nMaya Chen: I can explain the steps.",
+    notes: "",
+    roster: "Maya Chen, maya@classloop.test",
+    resources: "",
+  });
+  assertEqual(videoLabelSession.unmatchedParticipants?.length ?? 0, 0, "'Video https://...' must not become speaker 'Video https'");
+}
+
+{
+  // parser-10: teacher notes are not speaker lines.
+  const notesSession = createGeneratedSession({
+    title: "Notes are not speakers",
+    template: "General classroom",
+    transcript: "Maya Chen: I can explain the slope.",
+    notes: "Absent: Ethan\nReminder: bring calculators\nJordan: struggled with fractions, may need tutoring",
+    roster: "Maya Chen, maya@classloop.test\nJordan Lee, jordan@classloop.test\nEthan Brooks, ethan@classloop.test",
+    resources: "",
+  });
+  assertEqual(notesSession.unmatchedParticipants?.length ?? 0, 0, "note labels should not become unmatched speakers");
+  assertEqual(
+    notesSession.participationEvents.filter((event) => event.studentId === studentNamed(notesSession, "Jordan Lee")).length,
+    0,
+    "a private teacher note about Jordan must not become his participation event",
+  );
+  assertEqual(notesSession.attendance[studentNamed(notesSession, "Ethan Brooks")], "absent", "notes still feed attendance");
+}
+
+{
+  // parser-11: an unreadable pasted roster raises its own blocking warning.
+  const unparsedRosterSession = createGeneratedSession({
+    title: "Roster did not parse",
+    template: "General classroom",
+    transcript: "Maya Chen: I can explain the slope.\nJordan Lee: I think it is negative.",
+    notes: "",
+    roster: "Period 4 roster",
+    resources: "",
+  });
+  assert(
+    unparsedRosterSession.importWarnings?.some((warning) => warning.id === "roster-not-parsed" && warning.severity === "blocking") ?? false,
+    "a pasted roster that parsed to nothing should block publishing",
+  );
+  assert(
+    unparsedRosterSession.importWarnings?.some((warning) => warning.id === "estimated-roster") ?? false,
+    "the estimated students should still be flagged",
+  );
+  assert(unparsedRosterSession.participationEvents.every((event) => !event.approved), "events should not auto-approve");
+}
+
+{
+  // parser-12 / parser-19: season names, period cells, ID/grade cells and guardian emails.
+  const cellSession = createGeneratedSession({
+    title: "Roster cell variants",
+    template: "General classroom",
+    transcript: "Maya Chen: I can explain the slope.",
+    notes: "",
+    roster: `Name,ID,Email,Guardian email
+Summer Johnson,,summer@classloop.test
+Winter Reyes,,winter@classloop.test
+Maya Chen,,maya@classloop.test,Period 4
+Jordan Lee,S1024,jordan@classloop.test
+Priya Shah,Grade 10,priya@classloop.test
+Leo Park,,leo@classloop.test,parent.park@classloop.test`,
+    resources: "",
+  });
+  [
+    ["Summer Johnson", "summer@classloop.test"],
+    ["Winter Reyes", "winter@classloop.test"],
+    ["Maya Chen", "maya@classloop.test"],
+    ["Jordan Lee", "jordan@classloop.test"],
+    ["Priya Shah", "priya@classloop.test"],
+    ["Leo Park", "leo@classloop.test"],
+  ].forEach(([name, email]) => {
+    assert(
+      cellSession.students.some((student) => student.name === name && student.email === email),
+      `${name} <${email}> should parse: ${cellSession.students.map((student) => `${student.name} <${student.email}>`).join(", ")}`,
+    );
+  });
+  assertEqual(cellSession.students.length, 6, "guardian emails and ID cells must not add or drop students");
+}
+
+{
+  // parser-13: one URL extractor for every caller.
+  assertEqual(
+    extractUrls("Read https://en.wikipedia.org/wiki/Function_(mathematics) now").join(" "),
+    "https://en.wikipedia.org/wiki/Function_(mathematics)",
+    "balanced parentheses stay in the URL",
+  );
+  assertEqual(
+    extractUrls("(see https://en.wikipedia.org/wiki/Function_(mathematics))").join(" "),
+    "https://en.wikipedia.org/wiki/Function_(mathematics)",
+    "an unbalanced closing parenthesis belongs to the prose",
+  );
+  assertEqual(
+    extractUrls("see https://example.com/guide! and <https://example.com/b>.").join(" "),
+    "https://example.com/guide https://example.com/b",
+    "trailing ! and > are dropped",
+  );
+  assertEqual(extractUrls("HTTPS://EXAMPLE.COM/x.png).").join(" "), "HTTPS://EXAMPLE.COM/x.png", "uppercase schemes are found");
+}
+
+{
+  // parser-14 / xperf-24: structured transcript segments from VTT, timestamps and URLs.
+  const vtt = createStructuredTranscriptFromText(zoomVttTranscript, { source: "file" });
+  assert(!vtt.segments.some((segment) => /WEBVTT|-->/.test(`${segment.speaker} ${segment.text}`)), "VTT headers and timings are not segments");
+  assertEqual(vtt.segments[0]?.speaker, "Aaliyah Carter", "VTT voice tags name the speaker");
+  assertEqual(vtt.segments[0]?.text, "Do we write this in a doc?", "VTT cue text is clean");
+  assertEqual(vtt.segments[0]?.startSeconds, 1, "the cue timing becomes the start time");
+  const timestamped = createStructuredTranscriptFromText(zoomTimestampedTranscript, { source: "paste" });
+  assertEqual(timestamped.segments[0]?.speaker, "Aaliyah Carter", "a bare timestamp before the speaker is not the speaker");
+  assertEqual(timestamped.segments[1]?.speaker, "Danny Reyes", "bare-timestamp Zoom lines keep their speaker");
+  const urlLine = createStructuredTranscriptFromText("see https://x.com/page", { source: "paste" });
+  assertEqual(urlLine.segments[0]?.text, "see https://x.com/page", "a URL is not split into speaker and text");
+  const repeated = createStructuredTranscriptFromText("Maya Chen: yes\nMaya Chen: yes", { source: "paste" });
+  assertEqual(new Set(repeated.segments.map((segment) => segment.id)).size, 2, "repeated lines get unique segment ids");
+}
+
+{
+  // parser-17: inline "[Chat]" after the label is chat.
+  const jalenId = studentNamed(session, "Jalen Thompson");
+  const tiktok = session.participationEvents.find((event) => event.studentId === jalenId && /TikTok/.test(event.text));
+  assert(Boolean(tiktok) && !tiktok?.approved, "Jalen's inline [Chat] message should be an unapproved chat event");
+  assert(session.participationEvents.every((event) => !event.text.includes("[Chat]")), "event text should not include the [Chat] marker");
+}
+
+{
+  // parser-18 / parser-26: content words are not noise or confusion.
+  const contentSession = createGeneratedSession({
+    title: "Content words",
+    template: "CS workshop",
+    transcript: `Maya Chen: I see a connection between diffusion and osmosis in the lab results.
+Jordan Lee: We should debug the loop first before the hardware timer fires.`,
+    notes: "",
+    roster: "Maya Chen, maya@classloop.test\nJordan Lee, jordan@classloop.test",
+    resources: "",
+  });
+  assert(
+    contentSession.participationEvents.some((event) => event.studentId === studentNamed(contentSession, "Maya Chen")),
+    "a long sentence mentioning 'connection' should still count",
+  );
+  assert(
+    !contentSession.followUps.some((followUp) => followUp.tasks.some((task) => /Redo the step/.test(task))),
+    "'debug' and 'hardware' are not misconceptions",
+  );
+}
+
+{
+  // parser-20: glued rosters with first.last emails, and an ambiguity warning when the split is unknown.
+  const dottedSession = createGeneratedSession({
+    title: "Glued first.last roster",
+    template: "General classroom",
+    transcript: "Maya Chen: hi there, I can explain it.",
+    notes: "",
+    roster: "1Maya Chenmaya.chen@classloop.test2Jordan Leejlee@classloop.test",
+    resources: "",
+  });
+  assert(
+    dottedSession.students.some((student) => student.name === "Maya Chen" && student.email === "maya.chen@classloop.test"),
+    `first.last glued emails should split: ${dottedSession.students.map((student) => `${student.name} <${student.email}>`).join(", ")}`,
+  );
+  assert(!(dottedSession.importWarnings ?? []).some((warning) => warning.id === "glued-roster-ambiguous"), "a clean split needs no warning");
+  const idEmailSession = createGeneratedSession({
+    title: "Glued ID-style roster",
+    template: "General classroom",
+    transcript: "Maya Chen: hi there, I can explain it.",
+    notes: "",
+    roster: "1Maya Chens123456@district.test2Jordan Leejlee@district.test",
+    resources: "",
+  });
+  assert(
+    idEmailSession.importWarnings?.some((warning) => warning.id === "glued-roster-ambiguous" && warning.severity === "blocking") ?? false,
+    "an unsplittable glued email should ask the teacher to confirm",
+  );
+}
+
+{
+  // parser-21: SRT cues and a timestamp heading with several speakers.
+  const roster = "Maya Chen, maya@classloop.test\nJordan Lee, jordan@classloop.test";
+  const srtSession = createGeneratedSession({
+    title: "SRT upload",
+    template: "General classroom",
+    transcript: `1
+00:00:01,000 --> 00:00:04,000
+Maya Chen: When is the lab
+report due for this unit?
+
+2
+00:00:05,000 --> 00:00:07,000
+Jordan Lee: I think it is Friday because the board says so.`,
+    notes: "",
+    roster,
+    resources: "",
+  });
+  assert(
+    srtSession.participationEvents.some(
+      (event) => event.studentId === studentNamed(srtSession, "Maya Chen") && event.type === "asked_question",
+    ),
+    "an SRT cue's second line should join its question",
+  );
+  const headingSession = createGeneratedSession({
+    title: "Timestamp heading",
+    template: "General classroom",
+    transcript: `00:05:00
+Maya Chen: I think the slope is negative because it falls.
+Ms. Ortiz: Good, who else?
+Jordan Lee: Is the intercept at zero?`,
+    notes: "",
+    roster,
+    resources: "",
+  });
+  const mayaText = headingSession.participationEvents
+    .filter((event) => event.studentId === studentNamed(headingSession, "Maya Chen"))
+    .map((event) => event.text)
+    .join(" ");
+  assert(!/intercept|who else/.test(mayaText), `later speakers must not be folded into Maya's turn: ${mayaText}`);
+  assert(
+    headingSession.participationEvents.some((event) => event.studentId === studentNamed(headingSession, "Jordan Lee")),
+    "Jordan's line under the same timestamp should be credited to Jordan",
+  );
+  // Numbered or one-word caption labels ("Step 1:", "Answer:") continue the cue instead of starting a speaker.
+  const stepsSession = createGeneratedSession({
+    title: "Numbered cue lines",
+    template: "General classroom",
+    transcript: `00:10:31
+Keisha Brown: Okay so we wrote
+Step 1: pick up the bread bag
+Step 2: open the jar`,
+    notes: "",
+    roster: "Keisha Brown, keisha@classloop.test\nMaya Chen, maya@classloop.test",
+    resources: "",
+  });
+  const keishaEvents = stepsSession.participationEvents.filter(
+    (event) => event.studentId === studentNamed(stepsSession, "Keisha Brown") && event.type !== "absent" && event.type !== "quiet",
+  );
+  assertEqual(keishaEvents.length, 1, `Keisha's multi-line cue should be one event: ${JSON.stringify(keishaEvents.map((event) => event.text))}`);
+  assert(/Step 2/.test(keishaEvents[0]?.text ?? ""), `Keisha's event should keep the Step 2 line: ${keishaEvents[0]?.text}`);
+  assertEqual(stepsSession.unmatchedParticipants?.length ?? 0, 0, "'Step 1'/'Step 2' must not become unmatched speakers");
+  // A two-word caption heading ("The answer:") continues the cue; a real two-word name ("Danny Reyes:") still splits it.
+  const headingCueRoster = "Keisha Brown, keisha@classloop.test\nDanny Reyes, danny@classloop.test";
+  const headingCueSession = createGeneratedSession({
+    title: "Caption heading in cue",
+    template: "General classroom",
+    transcript: `00:10:31.000 --> 00:10:40.000
+Keisha Brown: I solved the equation as follows.
+The answer: x equals five because we subtract three.
+Danny Reyes: Why do we subtract three first?`,
+    notes: "",
+    roster: headingCueRoster,
+    resources: "",
+  });
+  const keishaHeadingText = headingCueSession.participationEvents
+    .filter((event) => event.studentId === studentNamed(headingCueSession, "Keisha Brown"))
+    .map((event) => event.text)
+    .join(" ");
+  assert(/x equals five/.test(keishaHeadingText), `the explanation should stay in Keisha's event: ${keishaHeadingText}`);
+  assert(!/subtract three first/.test(keishaHeadingText), `Danny's line must not join Keisha's turn: ${keishaHeadingText}`);
+  assert(
+    !(headingCueSession.unmatchedParticipants ?? []).some((participant) => /the answer/i.test(participant.name)),
+    "'The answer' must not become an unmatched speaker",
+  );
+  assert(
+    headingCueSession.participationEvents.some((event) => event.studentId === studentNamed(headingCueSession, "Danny Reyes")),
+    "Danny's line inside Keisha's cue should be credited to Danny",
+  );
+  // Lowercase display names and caseless (CJK) names inside a cue are real speaker changes too.
+  for (const [nextLine, otherName, otherText] of [
+    ["danny reyes: why subtract three first?", "Danny Reyes", /subtract three first/],
+    ["张伟: 我得到七 because subtract three", "张伟", /我得到七/],
+    ["Anh van Dijk: I got seven instead", "Anh van Dijk", /got seven instead/],
+  ] as const) {
+    const caseCueSession = createGeneratedSession({
+      title: "Uncased speaker in cue",
+      template: "General classroom",
+      transcript: `00:10:31.000 --> 00:10:40.000\nKeisha Brown: I solved the equation as follows.\n${nextLine}`,
+      notes: "",
+      roster: `${headingCueRoster}\n张伟, zhang@classloop.test\nAnh van Dijk, anh@classloop.test`,
+      resources: "",
+    });
+    const keishaCaseText = caseCueSession.participationEvents
+      .filter((event) => event.studentId === studentNamed(caseCueSession, "Keisha Brown"))
+      .map((event) => event.text)
+      .join(" ");
+    assert(!otherText.test(keishaCaseText), `${otherName}'s line must not join Keisha's turn: ${keishaCaseText}`);
+    assert(
+      caseCueSession.participationEvents.some((event) => event.studentId === studentNamed(caseCueSession, otherName) && otherText.test(event.text)),
+      `${otherName}'s line inside Keisha's cue should be its own event`,
+    );
+  }
+  // Title Case classroom headings ("Exit Ticket:", "Warm Up:") continue the cue like "The answer:".
+  for (const heading of ["Exit Ticket", "Warm Up", "Key Idea", "Learning Target"]) {
+    const titleHeadingSession = createGeneratedSession({
+      title: "Title Case heading in cue",
+      template: "General classroom",
+      transcript: `00:10:31.000 --> 00:10:40.000\nKeisha Brown: I solved the equation as follows.\n${heading}: write one sentence about balancing.`,
+      notes: "",
+      roster: headingCueRoster,
+      resources: "",
+    });
+    const keishaTitleText = titleHeadingSession.participationEvents
+      .filter((event) => event.studentId === studentNamed(titleHeadingSession, "Keisha Brown"))
+      .map((event) => event.text)
+      .join(" ");
+    assert(/one sentence about balancing/.test(keishaTitleText), `the '${heading}:' line should stay in Keisha's event: ${keishaTitleText}`);
+    assertEqual(titleHeadingSession.unmatchedParticipants?.length ?? 0, 0, `'${heading}' must not become an unmatched speaker`);
+  }
+}
+
+{
+  // parser-6: an "Absent:/Late:" list ends at the sentence, so later names in the note stay present.
+  const roster = "Ethan Brooks, ethan@classloop.test\nMaya Chen, maya@classloop.test";
+  const statusFor = (notes: string) => {
+    const session = createGeneratedSession({ title: "List notes", template: "General classroom", transcript: "", notes, roster, resources: "" });
+    return session.attendance[studentNamed(session, "Maya Chen")];
+  };
+  assertEqual(statusFor("Absent: Ethan. Maya answered question 3 well."), "present", "'Absent: Ethan.' must not mark Maya absent");
+  assertEqual(statusFor("Late: none today. Maya stayed after class."), "present", "'Late: none today.' must not mark Maya late");
+}
+
+{
+  // parser-23: personal meeting dates and due text.
+  const fractionMeeting = createPersonalMeetingDraft({
+    ownerEmail: "rushil@classloop.test",
+    title: "Retro",
+    minutes: "We shipped 3/4 of the features.\n- Follow up on pricing with Sam",
+  });
+  assert(
+    /^\d{4}-\d{2}-\d{2}$/.test(fractionMeeting.date) && fractionMeeting.date.startsWith(`${new Date().getFullYear()}`),
+    `'3/4' is not a date: ${fractionMeeting.date}`,
+  );
+  assert(!fractionMeeting.nextMeeting?.date.startsWith("2001"), "the next meeting is not in 2001");
+  assert(fractionMeeting.tasks.every((task) => task.dueDateText === ""), "'on pricing with Sam' is not a due date");
+  const namedDateMeeting = createPersonalMeetingDraft({
+    ownerEmail: "rushil@classloop.test",
+    title: "",
+    minutes: "Meeting title: Sync\nDate: May 27\nMinutes:\n- I need to send notes.",
+  });
+  assertEqual(namedDateMeeting.date, `${new Date().getFullYear()}-05-27`, "a month-name template date is normalised");
+}
+
+{
+  // tests-unit-5: the due date follows the day named in the assignment.
+  const thursdaySession = createGeneratedSession({
+    title: "CS4All Intro to Computational Thinking — Demo Session",
+    template: "General classroom",
+    transcript: zoomTranscript,
+    notes: "",
+    roster: compressedRoster,
+    resources: "",
+    now: new Date(2026, 3, 28, 10, 0),
+  });
+  assertEqual(thursdaySession.followUps[0]?.dueDate, "2026-04-30", "'Homework for Thursday' on Tue Apr 28 is due Thu Apr 30");
+  assertEqual(thursdaySession.actionItems[0]?.dueDate, "2026-04-30", "the class action item shares the due date");
+}
+
+{
+  // parser-29: display-name suffixes still match the roster.
+  const suffixSession = createGeneratedSession({
+    title: "Display-name suffixes",
+    template: "General classroom",
+    transcript: "Maya Chen (Guest): I can explain the slope.\nJordan Lee (iPad): I think it is negative.",
+    notes: "",
+    roster: "Maya Chen, maya@classloop.test\nJordan Lee, jordan@classloop.test",
+    resources: "",
+  });
+  assertEqual(suffixSession.unmatchedParticipants?.length ?? 0, 0, "'(Guest)' and '(iPad)' suffixes should not block matching");
+}
+
+{
+  // xperf-13: 40 students x 5,000 lines stays responsive (generous bound; the point is no per-student re-parse).
+  const letter = (index: number) => String.fromCharCode(65 + (index % 26));
+  const perfRoster = Array.from({ length: 40 }, (_, index) => `Perf ${letter(index)}student${index}, perf${index}@classloop.test`);
+  const perfTranscript = Array.from({ length: 5_000 }, (_, index) =>
+    index % 10 === 0
+      ? `Ms. Ortiz: Prompt ${index} for the class.`
+      : `Perf ${letter(index % 30)}student${index % 30}: I think step ${index} works because it repeats.`,
+  ).join("\n");
+  const perfStart = Date.now();
+  const perfSession = createGeneratedSession({
+    title: "Large import timing",
+    template: "General classroom",
+    transcript: perfTranscript,
+    notes: "",
+    roster: perfRoster.join("\n"),
+    resources: "",
+  });
+  const perfElapsed = Date.now() - perfStart;
+  assertEqual(perfSession.students.length, 40, "the large roster should parse");
+  assert(perfElapsed < 15_000, `a 5,000-line, 40-student import should finish quickly (${perfElapsed}ms)`);
+}
+
+{
+  // parser-lean-1: a Zoom DM ends at the transcript's end or the next timestamped line; notes and later speech survive.
+  const base = {
+    title: "Osmosis lab",
+    template: "General classroom" as const,
+    roster: "Maya Chen, maya@classloop.test\nJordan Lee, jordan@classloop.test\nPriya Mehta, priya@classloop.test",
+    resources: "",
+  };
+  const trailingDm = createGeneratedSession({
+    ...base,
+    transcript: "16:10:00 From Maya Chen To Everyone:\nosmosis moves water\n16:12:00 From Jordan Lee To Ms. Rivera:\nthanks, bye",
+    notes: "Homework: finish the osmosis lab worksheet by Friday.",
+  });
+  assert(
+    trailingDm.actionItems.some((item) => /osmosis lab worksheet/i.test(item.title)),
+    `notes after a trailing DM should still give the homework (got ${trailingDm.actionItems.map((item) => item.title).join(" | ")})`,
+  );
+  const dmAboveSpeech = createGeneratedSession({
+    ...base,
+    transcript: `00:01:22 From Maya Chen To Ms. Rivera: can I go to the bathroom
+[00:02:05] Priya Mehta: Is it a set of steps to solve a problem?
+[00:02:30] Jordan Lee: Decomposition breaks it into smaller parts.`,
+    notes: "",
+  });
+  const spokenBy = new Set(dmAboveSpeech.participationEvents.map((event) => event.studentId));
+  assert(spokenBy.has("priya-mehta") && spokenBy.has("jordan-lee"), "spoken lines after a DM header should still count");
+  assert(
+    !JSON.stringify([dmAboveSpeech.participationEvents, dmAboveSpeech.recap, dmAboveSpeech.followUps]).includes("bathroom"),
+    "the DM itself should stay out of participation, recap and follow-ups",
+  );
+}
+
+{
+  // parser-lean-2: rosters without emails keep the name column, not a grade/section column or a lone first name.
+  const transcript = "Maya Chen: I think osmosis moves water.\nJordan Lee: It goes toward more salt.";
+  for (const roster of [
+    "Maya Chen, Grade 10\nJordan Lee, Grade 10",
+    "Last Name, First Name\nChen, Maya\nLee, Jordan",
+    "Maya Chen\tA12\nJordan Lee\tA13",
+  ]) {
+    const rosterSession = createGeneratedSession({ title: "No-email roster", template: "General classroom", transcript, notes: "", roster, resources: "" });
+    assertEqual(
+      rosterSession.students.map((student) => student.name).join(" | "),
+      "Maya Chen | Jordan Lee",
+      `roster ${JSON.stringify(roster)} should keep the student names`,
+    );
+    for (const student of rosterSession.students) {
+      assert(
+        rosterSession.participationEvents.some((event) => event.studentId === student.id),
+        `${student.name} should be credited with roster ${JSON.stringify(roster)}`,
+      );
+    }
+  }
+}
+
+{
+  // parser-lean-3: title lines are not students, and a name-only repeat of an email row is the same student.
+  const titleSession = createGeneratedSession({
+    title: "Title row",
+    template: "General classroom",
+    transcript: "Maya Chen: hi",
+    notes: "",
+    roster: "AP Biology\nMaya Chen, maya@x.edu\nJordan Lee, jordan@x.edu",
+    resources: "",
+  });
+  assertEqual(titleSession.students.map((student) => student.name).join(" | "), "Maya Chen | Jordan Lee", "a title line should not become a student");
+  const repeatSession = createGeneratedSession({
+    title: "Repeat row",
+    template: "General classroom",
+    transcript: "Maya Chen: I think osmosis moves water.",
+    notes: "",
+    roster: "Maya Chen, maya@x.edu\nMaya Chen",
+    resources: "",
+  });
+  assertEqual(repeatSession.students.length, 1, "a name-only repeat of an email row should not add a second student");
+  assert(
+    repeatSession.participationEvents.some((event) => event.studentId === repeatSession.students[0].id),
+    "the repeated name should still be credited",
+  );
+}
+
+{
+  // parser-lean-4: ids do not depend on row order for non-Latin names, and accents fold.
+  const idsFor = (roster: string) =>
+    Object.fromEntries(
+      createGeneratedSession({ title: "Ids", template: "General classroom", transcript: "", notes: "", roster, resources: "" }).students.map(
+        (student) => [student.name, student.id],
+      ),
+    );
+  for (const [forward, swapped] of [
+    ["李明, li@x.edu\n王芳, wang@x.edu", "王芳, wang@x.edu\n李明, li@x.edu"],
+    ["李明\n王芳", "王芳\n李明"],
+  ]) {
+    const forwardIds = idsFor(forward);
+    assertEqual(Object.keys(forwardIds).length, 2, `both students should parse from ${JSON.stringify(forward)}`);
+    assertEqual(JSON.stringify(idsFor(swapped), Object.keys(forwardIds)), JSON.stringify(forwardIds), `swapping rows should keep each student's id (${JSON.stringify(forward)})`);
+    assert(Object.values(forwardIds).every((id) => /^[a-z0-9-]+$/.test(id)), "ids should stay ASCII");
+  }
+  assertEqual(idsFor("José García, jose@x.edu")["José García"], "jose-garcia", "accented names should fold to the plain id");
+}
+
+{
+  // review-3: a question or a past absence is not today's absence, and a student who spoke is present.
+  const roster = "Maya Chen, maya@x.edu\nJalen Thompson, jalen@x.edu";
+  const mayaStatus = (transcript: string) => {
+    const session = createGeneratedSession({ title: "Absence mentions", template: "General classroom", transcript, notes: "", roster, resources: "" });
+    return session.attendance[studentNamed(session, "Maya Chen")];
+  };
+  assertEqual(mayaStatus("Ms. Rivera: Is Maya absent today?\nJalen Thompson: I think so."), "present", "a question is not an absence");
+  assertEqual(mayaStatus("Jalen Thompson: Maya was absent yesterday, so I shared my notes."), "present", "yesterday's absence is not today's");
+  assertEqual(mayaStatus("Ms. Rivera: Maya is absent.\nMaya Chen: Sorry, I just joined! I think it's 12."), "present", "a student who spoke is present");
+  assertEqual(mayaStatus("Ms. Rivera: Maya was absent, so she needs the recap."), "absent", "'Maya was absent' still marks her absent");
+  assertEqual(mayaStatus("Ms. Rivera: Maya is absent, so send her last week's notes."), "absent", "a later 'last' does not cancel today's absence");
+  assertEqual(mayaStatus("Ms. Rivera: Maya is absent today, can someone send her the notes?"), "absent", "a question after the comma does not cancel the absence");
+  const late = createGeneratedSession({
+    title: "Late question",
+    template: "General classroom",
+    transcript: "Ms. Rivera: Is Maya late?\nJalen Thompson: I think so.",
+    notes: "",
+    roster,
+    resources: "",
+  });
+  assertEqual(late.attendance[studentNamed(late, "Maya Chen")], "present", "a question is not a late signal");
+}
+
+{
+  // review-4: footer and section lines after the email rows are not name-only students.
+  const footerSession = createGeneratedSession({
+    title: "Roster footer",
+    template: "General classroom",
+    transcript: "Maya Chen: hi",
+    notes: "",
+    roster: `Maya Chen, maya@x.edu
+Jalen Thompson, jalen@x.edu
+Jordan Lee
+Jordan Two Bulls
+Total Enrolled
+Exported From Google Classroom
+Last Updated Monday
+Algebra Two Honors
+Room Change Pending
+Page One
+Page 2 of 3`,
+    resources: "",
+  });
+  assertEqual(
+    footerSession.students.map((student) => student.name).join(" | "),
+    "Maya Chen | Jalen Thompson | Jordan Lee | Jordan Two Bulls",
+    "footer lines should not become students",
+  );
+}
+
+{
+  // review-5: only "due today" or "by today" makes work due on the session day; "for today" and "today's" do not.
+  const dueFor = (transcript: string) =>
+    createGeneratedSession({
+      title: "Due today",
+      template: "General classroom",
+      transcript,
+      notes: "",
+      roster: "Maya Chen, maya@x.edu",
+      resources: "",
+      now: new Date(2026, 3, 28, 10, 0),
+    }).followUps[0]?.dueDate;
+  assertEqual(dueFor("Ms. Rivera: Your homework for today is the fractions worksheet."), "2026-05-01", "'homework for today' is due next Friday");
+  assertEqual(dueFor("Ms. Rivera: Homework: keep working on today's practice set."), "2026-05-01", "'on today's' is not a due date");
+  assertEqual(dueFor("Ms. Rivera: Homework: focus on Monday's notes."), "2026-05-01", "'on Monday's' is not a due date");
+  assertEqual(dueFor("Ms. Rivera: Homework: the fractions worksheet is due today."), "2026-04-28", "'due today' is the session day");
+  assertEqual(dueFor("Ms. Rivera: Homework for Thursday's class: read chapter 3."), "2026-04-30", "'for Thursday's class' is the deadline");
+  assertEqual(dueFor("Ms. Rivera: Homework: the worksheet is due tomorrow's class."), "2026-04-29", "'due tomorrow's class' is the deadline");
+}
+
+{
+  // review-13: a "Part B:" heading inside a caption cue continues the speaker's turn.
+  const speakers = extractTranscriptSpeakers(`WEBVTT
+
+00:00:01.000 --> 00:00:06.000
+Maya Chen: so for the second one
+Part B: the slope is two`);
+  assertEqual(speakers.map((line) => line.speaker).join(" | "), "Maya Chen", "'Part B' must not become a speaker");
+  assert(/slope is two/.test(speakers[0]?.text ?? ""), `Maya's turn should keep the Part B line: ${speakers[0]?.text}`);
+}
+
+{
+  // review-17: the saved Transcript panel keeps caption headings in the cue like the participation parser does.
+  const cue = createStructuredTranscriptFromText(
+    "00:10:31.000 --> 00:10:40.000\nKeisha Brown: Okay so we wrote\nStep 1: pick up the bread bag\nThe answer: x equals five\nPart B: the slope is two",
+    { source: "file" },
+  );
+  assertEqual(cue.segments.map((segment) => segment.speaker).join(" | "), "Keisha Brown", "caption headings must not become transcript speakers");
+  assert(/Step 1: pick up.*The answer: x equals five.*Part B: the slope/.test(cue.segments[0]?.text ?? ""), `the headings should stay in Keisha's text: ${cue.segments[0]?.text}`);
+  const turns = createStructuredTranscriptFromText(
+    "00:10:31.000 --> 00:10:40.000\nKeisha Brown: Okay so we wrote\nDanny Reyes: why subtract three?\nSpeaker 2: I agree",
+    { source: "file" },
+  );
+  assertEqual(turns.segments.length, 3, "real speakers inside a cue still start their own segment");
+}
+
+console.log("import flow tests passed");

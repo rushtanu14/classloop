@@ -88,12 +88,27 @@ export function toOwnerCloudWorkspaceState<T extends LocalOwnerWorkspaceShape>(
   } as Omit<T, "accounts" | "billingProfile">;
 }
 
+// The cloud row is scoped to the signed-in auth user, so every record in it is theirs, including records
+// saved before a confirmed email change.
+export function reownCloudWorkspaceState<T extends Partial<OwnerWorkspaceShape>>(state: T, ownerEmail: string): T {
+  const owner = normalizeOwnerEmail(ownerEmail);
+  const next: Partial<OwnerWorkspaceShape> = { ...state };
+  (["sessions", "personalMeetings", "classGroups", "rosterTemplates"] as const).forEach((key) => {
+    const records = state[key];
+    if (records) next[key] = records.map((record) => ({ ...record, ownerEmail: owner }));
+  });
+  if (state.draft) next.draft = { ...state.draft, ownerEmail: owner };
+  if (state.auditLog) next.auditLog = state.auditLog.map((entry) => ({ ...entry, actorEmail: owner }));
+  return next as T;
+}
+
 export function mergeOwnerCloudWorkspaceState<T extends OwnerWorkspaceShape>(
   localState: T,
-  remoteState: Partial<Omit<T, "accounts" | "billingProfile">>,
+  cloudState: Partial<Omit<T, "accounts" | "billingProfile">>,
   ownerEmail: string,
 ): T {
   const normalizedOwner = normalizeOwnerEmail(ownerEmail);
+  const remoteState = reownCloudWorkspaceState(cloudState, normalizedOwner);
   const localDraftBelongsToOwner = Boolean(
     localState.draft && belongsToOwner(localState.draft, normalizedOwner),
   );

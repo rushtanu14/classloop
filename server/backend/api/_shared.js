@@ -46,20 +46,15 @@ export function httpError(statusCode, message, { expose = true, details } = {}) 
 }
 
 export function sendApiError(response, error, fallbackMessage = "Request failed.") {
-  const statusCode = Number.isInteger(error?.statusCode) ? error.statusCode : 500;
-  const message = statusCode < 500 || error?.expose ? error?.message || fallbackMessage : fallbackMessage;
-  return json(response, statusCode, { error: message });
+  // Only httpError() sets expose; third-party errors (Stripe, Supabase) carry their own status and raw text.
+  const exposed = error?.expose === true && Number.isInteger(error.statusCode);
+  const statusCode = exposed ? error.statusCode : 500;
+  if (!exposed) console.error("ClassLoop API error:", error);
+  return json(response, statusCode, { error: exposed ? error.message || fallbackMessage : fallbackMessage });
 }
 
 export function methodNotAllowed(response, allowedMethods) {
   return json(response, 405, { error: "Method not allowed." }, { Allow: allowedMethods.join(", ") });
-}
-
-export function originUrl(request) {
-  const forwardedHost = request.headers["x-forwarded-host"];
-  const host = Array.isArray(forwardedHost) ? forwardedHost[0] : forwardedHost || request.headers.host;
-  const protocol = request.headers["x-forwarded-proto"] || "http";
-  return `${protocol}://${host}`;
 }
 
 export function requiredEnv(name) {
@@ -349,36 +344,6 @@ export const field = {
         return safe;
       }, {});
     };
-  },
-  anyJson({ optional = false, defaultValue, maxString = 10_000, maxDepth = 8 } = {}) {
-    const validate = (value, name, depth) => {
-      if (isMissing(value)) {
-        if (optional) return defaultValue;
-        throw httpError(400, `${name} is required.`);
-      }
-      if (typeof value === "string") {
-        const safe = cleanText(value);
-        if (safe.length > maxString) throw httpError(400, `${name} must be ${maxString} characters or fewer.`);
-        return safe;
-      }
-      if (typeof value === "number") {
-        if (!Number.isFinite(value)) throw httpError(400, `${name} must be a finite number.`);
-        return value;
-      }
-      if (typeof value === "boolean" || value === null) return value;
-      if (depth >= maxDepth) throw httpError(400, `${name} is nested too deeply.`);
-      if (Array.isArray(value)) return value.map((item, index) => validate(item, `${name}[${index}]`, depth + 1));
-      if (isPlainObject(value)) {
-        return Object.entries(value).reduce((safe, [key, entryValue]) => {
-          const safeKey = cleanText(key).trim();
-          if (!safeKey || safeKey.length > 120) throw httpError(400, `${name} contains an invalid key.`);
-          safe[safeKey] = validate(entryValue, `${name}.${safeKey}`, depth + 1);
-          return safe;
-        }, {});
-      }
-      throw httpError(400, `${name} must be JSON-compatible.`);
-    };
-    return (value, name) => validate(value, name, 0);
   },
 };
 

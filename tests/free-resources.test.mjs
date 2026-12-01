@@ -164,6 +164,34 @@ assert.equal(cachedResponse.statusCode, 200);
 assert.equal(cachedResponse.json().cached, true);
 assert.equal(handlerSearchCalls, 1, "repeat queries should use the short-lived provider cache");
 
+{
+  // A degraded answer (one provider timed out) is cached for a minute, not the full 15.
+  resetFreeResourceCacheForTests();
+  let clock = Date.parse("2026-08-06T12:00:00.000Z");
+  let degradedCalls = 0;
+  const degradedHandler = createFreeResourcesHandler({
+    now: () => clock,
+    search: async (query) => {
+      degradedCalls += 1;
+      return { query, results: [], warnings: degradedCalls === 1 ? ["Wikipedia is temporarily unavailable."] : [] };
+    },
+  });
+  const first = mockResponse();
+  await degradedHandler(mockRequest({ query: { q: "cell biology" } }), first);
+  assert.deepEqual(first.json().warnings, ["Wikipedia is temporarily unavailable."]);
+  clock += 30 * 1000;
+  await degradedHandler(mockRequest({ query: { q: "cell biology" } }), mockResponse());
+  assert.equal(degradedCalls, 1, "a degraded answer is still briefly cached");
+  clock += 31 * 1000;
+  const recovered = mockResponse();
+  await degradedHandler(mockRequest({ query: { q: "cell biology" } }), recovered);
+  assert.equal(degradedCalls, 2, "a degraded answer must not be served once the short cache expires");
+  assert.deepEqual(recovered.json().warnings, []);
+  clock += 5 * 60 * 1000;
+  await degradedHandler(mockRequest({ query: { q: "cell biology" } }), mockResponse());
+  assert.equal(degradedCalls, 2, "a clean answer keeps the normal cache lifetime");
+}
+
 const invalidResponse = mockResponse();
 await handler(mockRequest({ query: { q: "x" } }), invalidResponse);
 assert.equal(invalidResponse.statusCode, 400);

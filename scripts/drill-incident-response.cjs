@@ -27,6 +27,28 @@ const syntaxFiles = [
   "server/backend/api/billing/entitlements.js",
 ];
 
+// Hosted credentials are blanked for child processes and, in main(), for the in-process handler calls,
+// so a drill run from a shell with real credentials never writes feedback rows or sends email.
+const blankEnv = {
+  VITE_SUPABASE_URL: "",
+  VITE_SUPABASE_ANON_KEY: "",
+  SUPABASE_URL: "",
+  SUPABASE_SERVICE_ROLE_KEY: "",
+  SUPABASE_KEEPALIVE_EMAIL: "",
+  SUPABASE_KEEPALIVE_PASSWORD: "",
+  STRIPE_SECRET_KEY: "",
+  STRIPE_PRO_PRICE_ID: "",
+  STRIPE_WEBHOOK_SECRET: "",
+  CRON_SECRET: "",
+  CLASSLOOP_GMAIL_USER: "",
+  CLASSLOOP_GMAIL_APP_PASSWORD: "",
+  CLASSLOOP_SMTP_HOST: "",
+  CLASSLOOP_SMTP_USER: "",
+  CLASSLOOP_SMTP_PASS: "",
+  FILESTACK_API_KEY: "",
+  FILESTACK_APP_SECRET: "",
+};
+
 function fail(message) {
   throw new Error(message);
 }
@@ -36,19 +58,9 @@ function runCommand(label, command, args) {
   const result = spawnSync(command, args, {
     cwd: rootDir,
     stdio: "inherit",
-    env: {
-      ...process.env,
-      VITE_SUPABASE_URL: "",
-      VITE_SUPABASE_ANON_KEY: "",
-      SUPABASE_URL: "",
-      SUPABASE_SERVICE_ROLE_KEY: "",
-      SUPABASE_KEEPALIVE_EMAIL: "",
-      SUPABASE_KEEPALIVE_PASSWORD: "",
-      STRIPE_SECRET_KEY: "",
-      STRIPE_PRO_PRICE_ID: "",
-      STRIPE_WEBHOOK_SECRET: "",
-      CRON_SECRET: "",
-    },
+    env: { ...process.env, ...blankEnv },
+    // npm is a .cmd shim on Windows, which cannot be spawned without a shell; args here are fixed.
+    shell: process.platform === "win32",
   });
   if (result.status !== 0) fail(`${label} failed with exit code ${result.status}.`);
   console.log(`PASS ${label}`);
@@ -180,7 +192,7 @@ function verifySupabaseSchema() {
     ["feedback RLS", /alter table public\.classloop_pilot_feedback enable row level security/i],
     ["own-profile policy", /profiles_select_own/i],
     ["own-workspace policy", /workspace_state_select_own/i],
-    ["own-feedback policy", /feedback_insert_own/i],
+    ["feedback insert revoke", /revoke insert on table public\.classloop_pilot_feedback from anon, authenticated;/i],
   ];
   for (const [label, pattern] of checks) {
     if (!pattern.test(schema)) fail(`Supabase schema is missing ${label}.`);
@@ -213,6 +225,7 @@ function verifyRunbookCoverage() {
 }
 
 async function main() {
+  Object.assign(process.env, blankEnv);
   verifySyntax();
   verifySupabaseSchema();
   verifyRunbookCoverage();
@@ -224,7 +237,7 @@ async function main() {
 
   console.log("\nIncident drill passed:");
   console.log("- Auth outage: protected APIs fail closed with clear sign-in guidance.");
-  console.log("- Sync outage: cloud auth states, conflict handling, and offline queue behavior passed.");
+  console.log("- Sync outage: cloud auth states, 409 version conflicts, and the no-queue rule for sensitive writes passed.");
   console.log("- Billing outage: checkout/portal require auth, webhook rejects bad/missing configuration, entitlement mapping passed.");
   console.log("- Parser regression: realistic import regression suite passed.");
 }

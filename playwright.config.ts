@@ -4,27 +4,30 @@ const testHost = process.env.CLASSLOOP_PLAYWRIGHT_HOST || "127.0.0.1";
 const testPort = Number(process.env.CLASSLOOP_PLAYWRIGHT_PORT || 5177);
 const baseURL = `http://${testHost}:${testPort}`;
 const reuseExistingServer = process.env.CLASSLOOP_REUSE_PLAYWRIGHT_SERVER === "1";
-const browserTestEnv =
-  "VITE_SUPABASE_URL=https://classloop-playwright.supabase.co " +
-  "VITE_SUPABASE_ANON_KEY=classloop-playwright-anon-key " +
-  "VITE_CLASSLOOP_FILESTACK_UPLOAD_ENABLED=1 " +
-  "VITE_STRIPE_PAYMENT_LINK_URL=https://buy.stripe.com/7sY28qeT16Mh5wi0ZbeME00";
+const browserTestEnv = {
+  VITE_SUPABASE_URL: "https://classloop-playwright.supabase.co",
+  VITE_SUPABASE_ANON_KEY: "classloop-playwright-anon-key",
+  VITE_CLASSLOOP_FILESTACK_UPLOAD_ENABLED: "1",
+  VITE_STRIPE_PAYMENT_LINK_URL: "https://buy.stripe.com/7sY28qeT16Mh5wi0ZbeME00",
+};
 
 export default defineConfig({
   testDir: "./tests/browser",
-  testIgnore: ["**/classloop-web.spec.ts", "**/composio-runtime.spec.ts"],
+  testIgnore: ["**/classloop-web.spec.ts"],
   timeout: 45_000,
+  forbidOnly: !!process.env.CI,
   expect: {
     timeout: 8_000,
   },
   use: {
     baseURL,
-    trace: "on-first-retry",
+    trace: "retain-on-failure",
   },
   webServer: reuseExistingServer
     ? undefined
     : {
-        command: `env -u FORCE_COLOR -u NO_COLOR ${browserTestEnv} npm run dev -- --host ${testHost} --port ${testPort} --strictPort`,
+        command: `npm run dev -- --host ${testHost} --port ${testPort} --strictPort`,
+        env: browserTestEnv,
         url: baseURL,
         timeout: 60_000,
       },

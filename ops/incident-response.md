@@ -54,15 +54,15 @@ Symptoms: cloud saves fail, conflicts appear, or multi-device state falls behind
 
 Immediate actions:
 
-- Preserve local state and queue mutating writes when possible.
-- Do not silently overwrite local edits with older remote snapshots.
+- Preserve local state. Sensitive cloud writes are never queued for later replay, and legacy queue entries left by older builds are discarded on load, so a failed upload must be retried by the teacher.
+- Do not silently overwrite cloud work: `/api/cloud-state` PUT is a compare-and-swap on the `updatedAt` the device last saw and answers 409 when another device saved first. The app then asks before replacing the cloud copy.
 - Show a sync-delayed message rather than a success state.
 - If remote state integrity is uncertain, pause cloud writes and keep desktop/local-only mode available.
 
 Verification:
 
-- `npm run test:cloud`
-- Manual conflict test with newer local and newer remote timestamps.
+- `npm run test:cloud` and `npm run test:security` (covers the 409 path in `tests/api-security.test.mjs`).
+- Manual conflict test: upload from device A, upload from device B without downloading, and confirm B gets the overwrite prompt.
 
 ## Parser Regression
 

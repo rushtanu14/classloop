@@ -1,0 +1,45 @@
+@media print {
+  body,
+  .app-shell {
+    background: #ffffff !important;
+  }
+
+  .sidebar,
+  .topbar,
+  .report-actions,
+  .logout-button,
+  .app-shell::before,
+  .demo-account-banner,
+  .celebration-toast,
+  .student-feedback-toast {
+    display: none !important;
+  }
+
+  table {
+    min-width: 0;
+  }
+
+  .table-wrap,
+  .main-area {
+    overflow: visible;
+  }
+
+  .main-area {
+    padding: 0;
+  }
+
+  .app-shell {
+    display: block;
+  }
+
+  .main-area {
+    width: 100%;
+  }
+
+  .panel,
+  .report-hero,
+  .metric-card {
+    box-shadow: none !important;
+    break-inside: avoid;
+  }
+}

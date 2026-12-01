@@ -1,0 +1,206 @@
+:root {
+  color-scheme: light;
+  font-family:
+    "Plus Jakarta Sans", "Avenir Next", ui-sans-serif, system-ui, -apple-system, BlinkMacSystemFont, "Segoe UI",
+    sans-serif;
+  background: #f6f3ee;
+  color: #1f2933;
+  font-synthesis: none;
+  text-rendering: optimizeLegibility;
+  -webkit-font-smoothing: antialiased;
+  --ink: #1f2933;
+  --heading: #17202b;
+  --muted: #5b6674;
+  --line: #e3ddd3;
+  --surface: #fffefa;
+  --surface-strong: #ffffff;
+  --soft: #f3eee6;
+  --nav: #182231;
+  --nav-soft: #243246;
+  --green: #0f766e;
+  --primary: #0f766e;
+  --primary-strong: #1c6f67;
+  --primary-soft: #dff8f4;
+  --on-primary: #ffffff;
+  --blue: #2563eb;
+  --amber: #b45309;
+  --rose: #e11d48;
+  --shadow: 0 18px 60px rgba(28, 38, 52, 0.11);
+  --custom-backdrop: linear-gradient(transparent, transparent);
+  --theme-overlay: linear-gradient(135deg, rgba(255, 255, 255, 0.74), rgba(255, 255, 255, 0.18));
+  --theme-wallpaper: linear-gradient(135deg, #f6f3ee 0%, #f7f0e4 45%, #e9f4f1 100%);
+  --brand-gradient: linear-gradient(135deg, #f7c948, #37d6c7);
+  --hero-gradient:
+    linear-gradient(120deg, rgba(255, 254, 250, 0.96), rgba(255, 254, 250, 0.72)),
+    linear-gradient(135deg, #fbf2d3 0%, #e8f7f4 46%, #edf1ff 100%);
+}
+
+:root[data-theme="abyssal"] {
+  color-scheme: dark;
+  --ink: #ecf7ff;
+  --heading: #f8fbff;
+  --muted: #d1e2f0;
+  --line: rgba(214, 235, 255, 0.32);
+  --surface: rgba(7, 20, 36, 0.86);
+  --surface-strong: rgba(5, 16, 31, 0.94);
+  --soft: rgba(49, 92, 132, 0.32);
+  --nav: rgba(3, 10, 22, 0.92);
+  --nav-soft: rgba(35, 83, 126, 0.48);
+  --primary-soft: rgba(56, 189, 248, 0.18);
+  --shadow: 0 24px 80px rgba(0, 8, 20, 0.38);
+  --theme-overlay:
+    linear-gradient(180deg, rgba(2, 8, 18, 0.34), rgba(2, 8, 18, 0.78)),
+    radial-gradient(circle at 50% 8%, rgba(125, 211, 252, 0.48), transparent 24%);
+  --theme-wallpaper:
+    url("/abyssal-landscape.png"),
+    radial-gradient(circle at 52% 18%, rgba(56, 189, 248, 0.86), transparent 14%),
+    radial-gradient(circle at 24% 88%, rgba(59, 130, 246, 0.42), transparent 26%),
+    linear-gradient(160deg, #01040b 0%, #031428 46%, #06101d 100%);
+  --brand-gradient: linear-gradient(135deg, #e0f2fe, #38bdf8 42%, #1d4ed8);
+  --hero-gradient:
+    linear-gradient(135deg, rgba(5, 16, 32, 0.9), rgba(5, 32, 54, 0.58)),
+    url("/abyssal-hero.png"),
+    radial-gradient(circle at 78% 22%, rgba(125, 211, 252, 0.52), transparent 30%),
+    linear-gradient(160deg, #020817, #06213a);
+}
+
+:root[data-theme="botanical"] {
+  --ink: #14211c;
+  --heading: #0c1914;
+  --muted: #53685f;
+  --line: #cadbd2;
+  --surface: rgba(251, 255, 249, 0.86);
+  --surface-strong: rgba(255, 255, 252, 0.92);
+  --soft: #e8f4ec;
+  --nav: #10231b;
+  --nav-soft: #1f3c2f;
+  --primary-soft: #dff4e8;
+  --theme-overlay:
+    linear-gradient(135deg, rgba(247, 255, 246, 0.72), rgba(242, 249, 236, 0.3)),
+    radial-gradient(circle at 74% 12%, rgba(132, 204, 22, 0.22), transparent 22%);
+  --theme-wallpaper:
+    radial-gradient(circle at 10% 20%, rgba(187, 247, 208, 0.7), transparent 24%),
+    radial-gradient(circle at 86% 68%, rgba(20, 184, 166, 0.25), transparent 25%),
+    linear-gradient(135deg, #f6f7ed, #e1f3e8 52%, #f9f1df);
+  --brand-gradient: linear-gradient(135deg, #facc15, #22c55e);
+  --hero-gradient:
+    linear-gradient(120deg, rgba(255, 255, 250, 0.94), rgba(243, 252, 242, 0.74)),
+    linear-gradient(135deg, #f8f0cf, #ddf4e2 52%, #d9f0ee);
+}
+
+:root[data-theme="graphite"] {
+  color-scheme: dark;
+  --ink: #f2f4f8;
+  --heading: #ffffff;
+  --muted: #cbd5e1;
+  --line: rgba(226, 232, 240, 0.28);
+  --surface: rgba(20, 24, 33, 0.88);
+  --surface-strong: rgba(14, 18, 27, 0.96);
+  --soft: rgba(71, 85, 105, 0.32);
+  --nav: #0b0f17;
+  --nav-soft: #1c2433;
+  --primary-soft: rgba(139, 92, 246, 0.18);
+  --shadow: 0 24px 80px rgba(0, 0, 0, 0.34);
+  --theme-overlay:
+    linear-gradient(135deg, rgba(8, 12, 20, 0.42), rgba(8, 12, 20, 0.82)),
+    radial-gradient(circle at 88% 0%, rgba(139, 92, 246, 0.3), transparent 30%);
+  --theme-wallpaper:
+    radial-gradient(circle at 78% 18%, rgba(139, 92, 246, 0.36), transparent 24%),
+    linear-gradient(135deg, #080b11, #141821 48%, #0b111c);
+  --brand-gradient: linear-gradient(135deg, #f8fafc, #8b5cf6);
+  --hero-gradient:
+    linear-gradient(120deg, rgba(18, 22, 31, 0.94), rgba(35, 28, 55, 0.72)),
+    linear-gradient(135deg, #10151f, #1c2030 48%, #211a35);
+}
+
+:root[data-theme="abyssal"],
+:root[data-theme="graphite"] {
+  --readable-card: rgba(6, 18, 34, 0.84);
+  --readable-card-strong: rgba(5, 14, 27, 0.95);
+  --readable-card-soft: rgba(20, 45, 68, 0.62);
+  --readable-border: rgba(214, 235, 255, 0.28);
+  --readable-muted: #d7e7f6;
+  --readable-subtle: #b7c9da;
+  --readable-chip: rgba(186, 230, 253, 0.14);
+  --readable-chip-strong: rgba(56, 189, 248, 0.22);
+}
+
+:root[data-theme="graphite"] {
+  --readable-card: rgba(18, 22, 31, 0.88);
+  --readable-card-strong: rgba(13, 17, 25, 0.96);
+  --readable-card-soft: rgba(35, 42, 57, 0.7);
+  --readable-border: rgba(226, 232, 240, 0.3);
+  --readable-chip: rgba(203, 213, 225, 0.14);
+  --readable-chip-strong: rgba(139, 92, 246, 0.24);
+}
+
+* {
+  box-sizing: border-box;
+}
+
+body {
+  margin: 0;
+  min-width: 320px;
+  min-height: 100vh;
+  overflow-x: hidden;
+  background:
+    var(--theme-overlay),
+    var(--custom-backdrop),
+    var(--theme-wallpaper);
+  background-attachment: fixed;
+  background-position: center;
+  background-size: cover;
+}
+
+button,
+input,
+textarea,
+select {
+  font: inherit;
+}
+
+button {
+  cursor: pointer;
+}
+
+a {
+  color: inherit;
+  text-decoration: none;
+}
+
+/* Inline content links (submitted attachments, source links) keep a visible link affordance. */
+:where(.main-area) a:not([class]) {
+  color: var(--green);
+  text-decoration: underline;
+  text-underline-offset: 3px;
+}
+
+button:focus-visible,
+a:focus-visible,
+input:focus-visible,
+textarea:focus-visible,
+select:focus-visible,
+[tabindex]:focus-visible,
+.upload-zone:has(input:focus-visible),
+.input-with-icon:has(input:focus-visible),
+.switch:has(input:focus-visible) {
+  outline: 3px solid #2563eb;
+  outline-offset: 3px;
+}
+
+/* Programmatic focus targets (public page frame, dialog containers) should not draw a ring around the whole page. */
+.landing-route-frame:focus,
+[role="dialog"][tabindex="-1"]:focus {
+  outline: none;
+}
+
+.landing-page {
+  min-height: 100vh;
+  color: #0b1724;
+  background:
+    linear-gradient(180deg, rgba(248, 252, 255, 0.96), rgba(242, 247, 244, 0.985)),
+    linear-gradient(90deg, rgba(248, 252, 255, 0.82), rgba(248, 252, 255, 0.3) 42%, rgba(248, 252, 255, 0.84)),
+    url("/classroom-background.svg");
+  background-size: cover;
+  background-position: center center;
+}

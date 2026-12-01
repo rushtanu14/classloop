@@ -5,7 +5,7 @@
 | Terminology/trust boundaries | `AGENTS.md`, `CONTEXT.md`, `LEGAL.md` | `npm run test:security` |
 | Domain records | `src/types.ts` | `npm run typecheck` |
 | Import generation | `src/data.ts`, `src/transcript.ts` | `npm run test:import` |
-| UI/routing/publishing | `src/App.tsx`, `src/styles.css` | `npm run test:browser` |
+| UI/routing/publishing | `src/App.tsx`, `src/app/`, `src/features/`, `src/styles/` | `npm run test:browser` |
 | Supabase auth/API | `src/cloud.ts` | `npm run test:cloud` |
 | Queue/conflicts | `src/cloudSync.ts` | `npm run test:cloud` |
 | Owner payload scoping | `src/cloudWorkspace.ts` | `npm run test:cloud` |
@@ -15,7 +15,7 @@
 | Entitlements | billing handlers, `src/cloud.ts` | `npm run test:entitlements` |
 | Database/RLS | `supabase/schema.sql` | `npm run test:security` |
 | Email delivery | email handler | security tests and delivery Playwright spec |
-| MCP/Composio | `mcp/`, integration server | `npm run test:mcp` |
+| Local MCP server | `mcp/` | `npm run test:mcp` |
 | Electron state/security | `desktop/main.cjs` | `npm run test:desktop:state` |
 | Swift wrapper | `macos-swift/ClassLoopSwift/` | `npm run test:swift:mac` on macOS |
 | PWA/install metadata | `public/` | `npm run test:web:local` |

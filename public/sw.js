@@ -1,4 +1,4 @@
-const CACHE_NAME = "classloop-mobile-shell-v6";
+const CACHE_NAME = "classloop-mobile-shell-v7";
 const SHELL_ASSETS = [
   "/",
   "/manifest.webmanifest",
@@ -8,9 +8,7 @@ const SHELL_ASSETS = [
   "/classroom-background.svg",
   "/screenshots/classloop-import-review.svg",
   "/screenshots/classloop-student-dashboard.svg",
-  "/screenshots/classloop-analytics.svg",
-  "/abyssal-hero.png",
-  "/abyssal-landscape.png"
+  "/screenshots/classloop-analytics.svg"
 ];
 
 self.addEventListener("install", (event) => {
@@ -39,11 +37,27 @@ self.addEventListener("fetch", (event) => {
   }
 
   if (event.request.mode === "navigate") {
-    event.respondWith(fetch(event.request).catch(() => caches.match("/")));
+    event.respondWith(
+      fetch(event.request)
+        .then((response) => {
+          // Keep the offline shell in step with the last online visit, whose hashed bundles that visit cached.
+          if (requestUrl.pathname === "/" && response.ok && !response.redirected) {
+            const shellCopy = response.clone();
+            event.waitUntil(caches.open(CACHE_NAME).then((cache) => cache.put("/", shellCopy)));
+          }
+          return response;
+        })
+        .catch(() => caches.match("/"))
+    );
     return;
   }
 
-  if (requestUrl.pathname === "/classloop-downloads.json") {
+  // Small mutable files stay network-first; hashed /assets/ and images below stay cache-first.
+  if (
+    requestUrl.pathname === "/classloop-downloads.json" ||
+    requestUrl.pathname === "/classloop-template-links.json" ||
+    requestUrl.pathname === "/manifest.webmanifest"
+  ) {
     event.respondWith(
       fetch(event.request)
         .then((response) => {

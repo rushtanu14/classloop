@@ -8,7 +8,16 @@
     "esModuleInterop": true,
     "allowSyntheticDefaultImports": true,
     "outDir": ".test-build",
-    "rootDir": "."
+    "rootDir": ".",
+    "incremental": true,
+    "tsBuildInfoFile": ".test-build/.tsbuildinfo"
   },
-  "include": ["src/data.ts", "src/types.ts", "tests/**/*.ts"]
+  "include": [
+    "src/data.ts",
+    "src/types.ts",
+    "tests/**/*.ts",
+    "vite.config.ts",
+    "playwright.config.ts",
+    "playwright.web.config.ts"
+  ]
 }

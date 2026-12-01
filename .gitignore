@@ -1,10 +1,15 @@
 node_modules
+dist
+.env
+.env.*
+!.env.example
 .build
 .test-build
 dist-mcp
 .env.local
 .env.*.local
 .classloop-data.json
+.classloop-data.json.tmp
 .classloop-storage-key
 .classloop-integrations.json
 .DS_Store

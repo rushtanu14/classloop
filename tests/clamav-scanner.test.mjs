@@ -44,7 +44,7 @@ async function startFakeClamd(scanReplies, versionReply = version) {
       if (!request.subarray(0, 10).equals(Buffer.from("zINSTREAM\0", "utf8"))) return;
       if (request.length < 14 || request.readUInt32BE(request.length - 4) !== 0) return;
       scannedPayloads.push(parseInstreamPayload(request));
-      socket.end(`${scanReplies.shift() || "stream: OK"}\0`);
+      socket.end(`${scanReplies.length ? scanReplies.shift() : "stream: OK"}\0`);
     });
   });
   server.listen(0, "127.0.0.1");
@@ -107,6 +107,20 @@ try {
   await fakeClamd.close();
 }
 
+// A bare "\0" or an over-long reply must reject the scan, not throw inside the socket listener and kill the gateway.
+const malformedClamd = await startFakeClamd(["", `stream: ${"x".repeat(600)} ERROR`]);
+try {
+  for (const label of ["empty", "oversized"]) {
+    await assert.rejects(
+      scanBufferWithClamd(Buffer.from(label), { host: malformedClamd.host, port: malformedClamd.port, now: () => nowMs }),
+      /could not complete|invalid|ClamAV/i,
+      label,
+    );
+  }
+} finally {
+  await malformedClamd.close();
+}
+
 const staleClamd = await startFakeClamd([], "ClamAV 1.4.3/20000/Mon Aug  3 09:00:00 2026");
 try {
   await assert.rejects(
@@ -123,15 +137,16 @@ try {
   await staleClamd.close();
 }
 
-async function startGateway({ scanImpl, rateLimit = "30", maxFileBytes = "10485760" }) {
+async function startGateway({ scanImpl, healthImpl, maxFileBytes = "10485760", now = () => nowMs, env = {} }) {
   const server = createScannerServer({
     env: {
       SCANNER_AUTH_TOKEN: token,
-      SCANNER_RATE_LIMIT_PER_MINUTE: rateLimit,
       MAX_FILE_BYTES: maxFileBytes,
+      ...env,
     },
     scanImpl,
-    now: () => nowMs,
+    ...(healthImpl ? { healthImpl } : {}),
+    now,
   });
   server.listen(0, "127.0.0.1");
   await once(server, "listening");
@@ -223,7 +238,6 @@ const failureGateway = await startGateway({
   scanImpl: async () => {
     throw new Error("raw clamd socket detail must stay private");
   },
-  rateLimit: "1",
 });
 try {
   const failure = await fetch(`${failureGateway.url}/scan`, {
@@ -240,18 +254,64 @@ try {
   assert.match(failureBody, /could not complete/i);
   assert.doesNotMatch(failureBody, /raw clamd|socket detail/i);
 
-  const limited = await fetch(`${failureGateway.url}/scan`, {
-    method: "POST",
-    headers: {
-      Authorization: `Bearer ${token}`,
-      "Content-Type": "application/octet-stream",
-      "Content-Length": "4",
-    },
-    body: "file",
-  });
-  assert.equal(limited.status, 429);
+  // All scans share the backend's egress IP, so a busy minute across teachers must not be rejected here.
+  for (let scan = 0; scan < 40; scan += 1) {
+    const busy = await fetch(`${failureGateway.url}/scan`, {
+      method: "POST",
+      headers: {
+        Authorization: `Bearer ${token}`,
+        "Content-Type": "application/octet-stream",
+        "Content-Length": "4",
+      },
+      body: "file",
+    });
+    assert.notEqual(busy.status, 429, "the gateway must not rate-limit the shared backend IP");
+    await busy.arrayBuffer();
+  }
 } finally {
   await failureGateway.close();
+}
+
+// /health is unauthenticated, so one clamd round trip (success or failure) serves callers for 15 seconds.
+{
+  let clock = nowMs;
+  let healthCalls = 0;
+  let healthy = false;
+  const healthGateway = await startGateway({
+    scanImpl: async () => {
+      throw new Error("not used");
+    },
+    healthImpl: async () => {
+      healthCalls += 1;
+      if (!healthy) throw new Error("clamd down");
+      return { engine: "ClamAV", signatureUpdatedAt: "2026-08-08T11:30:00.000Z" };
+    },
+    now: () => clock,
+  });
+  try {
+    assert.equal((await fetch(`${healthGateway.url}/health`)).status, 503);
+    healthy = true;
+    assert.equal((await fetch(`${healthGateway.url}/health`)).status, 503, "a failure is cached too");
+    assert.equal(healthCalls, 1);
+    clock += 16_000;
+    const ready = await fetch(`${healthGateway.url}/health`);
+    assert.equal(ready.status, 200);
+    assert.equal((await ready.json()).status, "ready");
+    await fetch(`${healthGateway.url}/health`);
+    assert.equal(healthCalls, 2);
+  } finally {
+    await healthGateway.close();
+  }
+}
+
+// The backend rejects signatures older than 48 hours, so the gateway refuses a longer setting instead of disagreeing.
+{
+  const lenientGateway = await startGateway({ scanImpl: async () => ({}), env: { MAX_SIGNATURE_AGE_HOURS: "72" } });
+  try {
+    assert.equal((await fetch(`${lenientGateway.url}/health`)).status, 503);
+  } finally {
+    await lenientGateway.close();
+  }
 }
 
 console.log("ClamAV scanner gateway tests passed.");

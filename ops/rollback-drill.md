@@ -8,12 +8,13 @@ ClassLoop desktop releases are manual download/install releases. The app does no
 npm run drill:rollback
 ```
 
-The drill is non-destructive. It verifies the local `release/` artifacts and update metadata for macOS arm64 plus Windows and Linux across x64 and arm64 where packaged, inspects each unpacked `app.asar`, and writes a simulated bad-release quarantine manifest in a temporary directory.
+The drill is non-destructive. It verifies the local `release/` artifacts for the Swift macOS arm64 app plus Windows and Linux across x64 and arm64 where packaged, inspects each unpacked Electron `app.asar`, and writes a simulated bad-release quarantine manifest in a temporary directory.
 
 Pass criteria:
 
-- macOS DMG/ZIP, Windows NSIS/ZIP, Linux AppImage, and `latest*.yml` files exist and are large enough to be real release artifacts. Debian packages are optional and must be built/verified on a Linux host before offering `.deb` downloads.
-- Each unpacked app has a readable executable, `package.json`, `desktop/main.cjs`, and `dist/index.html` inside `app.asar`.
+- The Swift macOS DMG/ZIP (`ClassLoop-Swift-<version>-arm64.dmg` and `-arm64-mac.zip`), Windows NSIS/ZIP, and Linux AppImage files exist and are large enough to be real release artifacts. `latest*.yml` metadata is optional (public downloads use direct installer URLs) and is checked only when present. Debian packages are optional and must be built/verified on a Linux host before offering `.deb` downloads.
+- The Swift app at `release/swift-mac-arm64/ClassLoop.app` has a readable executable and a bundled `Contents/Resources/dist/index.html` (it has no `app.asar`).
+- Each unpacked Windows/Linux Electron app has a readable executable, `package.json`, `desktop/main.cjs`, and `dist/index.html` inside `app.asar`.
 - Public download links can be rolled back to known-good URLs or left unset so the landing page says `Packaging pending`.
 
 ## Real Rollback Steps

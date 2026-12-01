@@ -212,7 +212,11 @@ open_macos_app_bundle() {
   fi
 
   if command -v open >/dev/null 2>&1; then
-    open -n "$app_bundle"
+    # Quit a running copy first so two instances never share (and overwrite) the same data file.
+    if command -v osascript >/dev/null 2>&1; then
+      osascript -e 'if application id "com.classloop.app" is running then tell application id "com.classloop.app" to quit' >/dev/null 2>&1 || true
+    fi
+    open "$app_bundle"
   else
     "$app_binary" &
   fi
@@ -224,6 +228,7 @@ run_local_desktop_app() {
       if [ "$(uname -m)" != "arm64" ]; then
         echo "ClassLoop native macOS local app builds are Apple silicon arm64 only." >&2
         echo "Launching the Electron fallback locally instead." >&2
+        ensure_desktop_build
         npm start
         return
       fi
@@ -238,6 +243,7 @@ run_local_desktop_app() {
       ;;
     *)
       echo "Opening local ClassLoop app with Electron..."
+      ensure_desktop_build
       npm start
       ;;
   esac

@@ -77,6 +77,7 @@ test("teacher searches verified free APIs and explicitly adds a resource", async
   await page.getByRole("button", { name: /^search$/i }).click();
   await expect(page.getByRole("heading", { name: "Photosynthesis" })).toBeVisible();
   await expect(page.getByText("Spoofed provider result")).toHaveCount(0);
+  await expect(page.getByRole("status").filter({ hasText: /^1 resource found\.$/ })).toBeVisible();
   expect(capturedQuery).toBe("photosynthesis");
 
   await page.getByRole("button", { name: /add photosynthesis/i }).click();

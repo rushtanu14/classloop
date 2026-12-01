@@ -2,9 +2,12 @@
 
 ## Component Structure
 
-**App.tsx Organization**:
-- Top-level routing and auth state
-- View components: ImportFlow, SessionReview, StudentDashboard
+**UI Module Organization**:
+- Top-level routing and auth state in `App` (`src/App.tsx`), which also keeps the local-storage encryption cluster it mutates
+- View components are grouped by feature area in `src/features/`: `TeacherDashboard` (teacher-dashboard.tsx), `ImportSession` (import.tsx), `ReviewDraft`/`PublishPreview` (review-publish.tsx), `SessionReport`/`TeacherAnalytics` (analytics-report.tsx), `StudentDashboard` (student.tsx), `SyncBillingPage` (sync-billing.tsx), and others
+- Shared types, routing, persistence and session helpers, and small shared UI (`Panel`, `EmptyState`, `Avatar`, `StatusPill`) live in `src/app/`; heavier components used by several features (`RosterManager`, `StudentVisibleEditor`, `StructuredTranscriptPanel`) live in `src/app/shared-panels.tsx`
+- Features import from `src/app/*` only, never from each other or `App.tsx`; no barrel index files
+- A few self-contained pieces live in `src/components/` (`FreeResourceSearch`, `FilestackResourceUpload`)
 - State management: React hooks only (useState, useEffect, useMemo)
 - No Redux or external state libraries
 
@@ -12,15 +15,15 @@
 - Functional components with hooks
 - Props interfaces defined inline or in types.ts
 - State variables: descriptive names
-- Keep new domain logic in focused modules instead of adding unrelated responsibilities to `src/App.tsx`
+- Keep new domain logic in focused modules instead of adding unrelated responsibilities to `src/App.tsx` or a feature module
 
 ## UI Patterns
 
 **Color Scheme**:
-- Primary: `#10b981` (education green)
-- Surfaces: White backgrounds
-- Text: Dark gray for readability
-- Theme: Clean, professional, accessible
+- Plain CSS partials in `src/styles/` with CSS custom-property tokens; `src/styles.css` only `@import`s them, and that order is the cascade order. No Tailwind or PostCSS
+- Primary: `#0f766e` teal in the default classroom theme
+- Four theme presets (`classroom`, `abyssal`, `botanical`, `graphite`) set through `html[data-theme]`, plus a user-selectable accent color on the Appearance page
+- Text and surfaces come from the active theme's tokens; keep WCAG AA contrast in every preset
 
 **Layout**:
 - Responsive grid system
@@ -78,14 +81,16 @@
 
 **Bundle Optimization**:
 - Tree shaking enabled
-- Vite vendor chunking for React, Supabase, Stripe, Lucide, and other dependencies
-- Route-level code splitting is future work because most application views currently live in `src/App.tsx`
+- Vite vendor chunking (`vite.config.ts`) for React, Supabase, Lucide, and other dependencies. A `stripe` chunk rule exists, but the browser bundle does not import any Stripe package because the app opens a Payment Link
+- Route-level code splitting is future work; views are split into `src/features/` modules but all load in the main chunk
 
 ## Development Workflow
 
 **Build Process**:
 - `npm run dev`: Vite dev server
-- `npm run build`: Production build
+- `npm run build`: Production build into `dist/` (not tracked; build before packaging or `npm start`)
+- Node.js 24.x is required (`package.json` engines)
+- The hosted app ships a Content-Security-Policy from `vercel.json` (`script-src 'self'`, `connect-src` limited to `'self'`, Supabase, and Filestack). Any new browser-side fetch, script, font, or frame origin must be added there
 - `npm run test:import`: Test suite
 
 **Code Quality**:
@@ -99,12 +104,12 @@
 **Data Display**:
 - Lists: `map()` with unique keys
 - Conditional rendering: `&&` operator
-- Loading states: Skeleton components
+- Loading states: status text and the `AppLoader` boot screen (no skeleton components)
 
-**Error Boundaries**:
-- Wrap async operations
-- Graceful error messages
-- Recovery options
+**Error Handling**:
+- `src/main.tsx` wraps `App` in one top-level `AppErrorBoundary`. A render error replaces the whole app with a "Reload ClassLoop" screen; there are no per-view boundaries, so one failing view still takes down the page until reload
+- Async operations catch their own errors and show a status message (`setSyncMessage`, `setBillingMessage`, and similar)
+- Open item: add per-view error boundaries so one broken panel does not blank the whole workspace
 
 **Responsive Design**:
 - Mobile-first CSS

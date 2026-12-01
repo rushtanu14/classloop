@@ -19,8 +19,6 @@ const transcriptSources = [
 const participationTypes = ["asked_question", "answered_question", "chat", "quiet", "absent"];
 const attendanceStatuses = ["present", "absent", "late"];
 const studentSubmissionStatuses = ["todo", "working", "submitted", "reviewed"];
-const themeKeys = ["abyssal", "classroom", "botanical", "graphite"];
-const billingStatuses = ["active", "trialing", "past_due", "canceled", "not_configured", "incomplete", "incomplete_expired", "unpaid", "paused"];
 const feedbackSources = ["pilot_feedback", "student_followup_popup", "download_install_feedback", "incident_drill"];
 
 // Feedback metadata is intentionally a small typed record so support context can
@@ -31,6 +29,9 @@ const metadataValue = (value, name) => {
   if (typeof value === "boolean") return value;
   throw httpError(400, `${name} must be a string, number, or boolean.`);
 };
+
+// One pasted transcript line can be a long ASR paragraph; the body cap in cloud-state.js still bounds total size.
+const transcriptLineMax = 20_000;
 
 const optionalIsoDate = field.string({ max: 40, optional: true, pattern: isoDatePattern });
 const requiredIsoDate = field.string({ max: 40, pattern: isoDatePattern });
@@ -60,7 +61,8 @@ const studentSchema = {
 const resourceSchema = {
   id: requiredTrimmed(160, looseIdPattern),
   title: requiredTrimmed(220),
-  url: field.string({ max: 2_048, pattern: /^https?:\/\/[^\s]+$/ }),
+  // \S* (not \S+) so an unfinished "https://" row from Add resource does not block every cloud save.
+  url: field.string({ max: 2_048, pattern: /^https?:\/\/\S*$/ }),
   type: field.enum(["video", "worksheet", "link", "slides"]),
   relatedTopic: optionalTrimmed(220, ""),
 };
@@ -68,7 +70,7 @@ const resourceSchema = {
 const actionItemSchema = {
   id: requiredTrimmed(160, looseIdPattern),
   title: requiredTrimmed(220),
-  description: optionalText(2_000, undefined),
+  description: optionalText(transcriptLineMax, undefined),
   ownerId: optionalTrimmed(160, undefined, looseIdPattern),
   dueDate: field.string({ max: 80 }),
   status: field.enum(taskStatuses),
@@ -79,10 +81,10 @@ const participationEventSchema = {
   id: requiredTrimmed(160, looseIdPattern),
   studentId: requiredTrimmed(160, looseIdPattern),
   type: field.enum(participationTypes),
-  text: optionalText(4_000, ""),
+  text: optionalText(transcriptLineMax, ""),
   confidence: field.number({ min: 0, max: 1 }),
   approved: field.boolean({ optional: true, defaultValue: false }),
-  sourceLine: optionalText(4_000),
+  sourceLine: optionalText(transcriptLineMax),
   reviewRequired: field.boolean({ optional: true }),
 };
 
@@ -90,7 +92,7 @@ const followUpSchema = {
   studentId: requiredTrimmed(160, looseIdPattern),
   reminder: optionalText(4_000, ""),
   catchUp: optionalText(4_000, ""),
-  tasks: field.array(requiredTrimmed(300), { max: 50 }),
+  tasks: field.array(requiredTrimmed(transcriptLineMax), { max: 50 }),
   dueDate: field.string({ max: 80 }),
   status: field.enum(taskStatuses),
   score: field.number({ min: 0, max: 100 }),
@@ -98,7 +100,7 @@ const followUpSchema = {
 
 const unmatchedParticipantSchema = {
   name: requiredTrimmed(160),
-  lines: field.array(requiredText(2_000), { max: 50 }),
+  lines: field.array(requiredText(transcriptLineMax), { max: 50 }),
   suggestedStudentId: optionalTrimmed(160, undefined, looseIdPattern),
 };
 
@@ -149,12 +151,18 @@ const publishAuditSchema = {
   createdAt: requiredIsoDate,
 };
 
+const attachmentText = field.string({ max: 2_048, optional: true, defaultValue: "" });
+
 const submissionSchema = {
   studentId: requiredTrimmed(160, looseIdPattern),
   sessionId: requiredTrimmed(160, looseIdPattern),
   status: field.enum(studentSubmissionStatuses),
   note: optionalText(2_000, ""),
-  attachmentUrl: field.string({ max: 2_048, optional: true, defaultValue: "" }),
+  // Older saves hold free text here; blank non-http(s) values instead of failing the whole workspace sync.
+  attachmentUrl: (value, name) => {
+    const text = attachmentText(value, name);
+    return /^https?:\/\/\S+$/i.test(text) ? text : "";
+  },
   submittedAt: optionalIsoDate,
   reviewedAt: optionalIsoDate,
 };
@@ -162,7 +170,7 @@ const submissionSchema = {
 const transcriptSegmentSchema = {
   id: requiredTrimmed(160, looseIdPattern),
   speaker: requiredTrimmed(160),
-  text: requiredText(4_000),
+  text: requiredText(transcriptLineMax),
   startSeconds: field.number({ min: 0, max: 24 * 60 * 60, optional: true }),
   endSeconds: field.number({ min: 0, max: 24 * 60 * 60, optional: true }),
 };
@@ -174,7 +182,8 @@ const structuredTranscriptSchema = {
   language: optionalTrimmed(40),
   durationSeconds: field.number({ min: 0, max: 24 * 60 * 60, optional: true }),
   generatedAt: requiredIsoDate,
-  text: optionalText(300_000, ""),
+  // Legacy duplicate of the segments; clients no longer send it, so do not add an empty one.
+  text: optionalText(300_000),
   segments: field.array(field.object(transcriptSegmentSchema), { max: 5_000 }),
 };
 
@@ -220,12 +229,6 @@ const sessionSchema = {
   deliveryLogs: field.array(field.object(deliveryLogSchema), { max: 500, optional: true, defaultValue: [] }),
   publishAudit: field.array(field.object(publishAuditSchema), { max: 1_000, optional: true, defaultValue: [] }),
   submissions: field.array(field.object(submissionSchema), { max: 500, optional: true, defaultValue: [] }),
-};
-
-const themeSchema = {
-  key: field.enum(themeKeys),
-  accent: field.string({ max: 40, pattern: /^#[0-9A-Fa-f]{6}$/ }),
-  imageUrl: field.string({ max: 2_048, optional: true, defaultValue: "" }),
 };
 
 const personalTaskSchema = {
@@ -420,23 +423,14 @@ export function validateCheckoutPayload(payload) {
   );
 }
 
-export function validateBillingAccountPayload(payload) {
-  return validateSchema(
-    payload,
-    {
-      email: field.string({ max: 320, pattern: emailPattern }),
-      password: field.string({ min: 8, max: 200 }),
-      role: field.enum(["teacher"]),
-      name: optionalTrimmed(160, ""),
-    },
-    { name: "billing account" },
-  );
-}
+// Recap email never reads the transcript, so the client leaves it out and the send stays well under the body cap.
+const recapSessionSchema = { ...sessionSchema, transcript: optionalText(300_000, "") };
+
 export function validateEmailRecapPayload(payload) {
   return validateSchema(
     payload,
     {
-      sessionId: requiredTrimmed(160, looseIdPattern),
+      session: field.object(recapSessionSchema),
       recipients: field.array(field.string({ max: 320, pattern: emailPattern }), {
         max: 100,
         optional: true,

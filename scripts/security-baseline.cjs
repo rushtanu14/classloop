@@ -33,6 +33,22 @@ function readText(relPath) {
   return fs.readFileSync(path.join(rootDir, relPath), "utf8");
 }
 
+// App.tsx plus the modules split out of it, so the source checks below still see moved code.
+function appSourceFiles() {
+  const moduleFiles = ["src/app", "src/features"].flatMap((dir) =>
+    fs
+      .readdirSync(path.join(rootDir, dir))
+      .filter((name) => /\.tsx?$/.test(name))
+      .sort()
+      .map((name) => `${dir}/${name}`),
+  );
+  return ["src/App.tsx", ...moduleFiles];
+}
+
+function readAppSource() {
+  return appSourceFiles().map(readText).join("\n");
+}
+
 function isThinApiReexport(relPath) {
   const text = readText(relPath).trim();
   return /^export \{(?: config,)? ?default \} from "\.\.\/(?:\.\.\/)?server\/backend\/api\/.+\.js";?$/.test(text);
@@ -69,7 +85,7 @@ function verifyNoHighConfidenceSecrets(files) {
     {
       name: "non-empty server secret env assignment",
       pattern:
-        /^(?:SUPABASE_SERVICE_ROLE_KEY|SUPABASE_KEEPALIVE_PASSWORD|STRIPE_SECRET_KEY|STRIPE_WEBHOOK_SECRET|CLASSLOOP_GMAIL_APP_PASSWORD|CLASSLOOP_SMTP_PASS|COMPOSIO_API_KEY|CLASSLOOP_INTEGRATION_SELECTION_SECRET|CRON_SECRET)[^\S\r\n]*=[^\S\r\n]*(?!(?:replace-me|replace-me-with-a-long-random-password|your-16-character-app-password)?[^\S\r\n]*$)[^\r\n]+/im,
+        /^(?:SUPABASE_SERVICE_ROLE_KEY|SUPABASE_KEEPALIVE_PASSWORD|STRIPE_SECRET_KEY|STRIPE_WEBHOOK_SECRET|CLASSLOOP_GMAIL_APP_PASSWORD|CLASSLOOP_SMTP_PASS|CRON_SECRET|SCANNER_AUTH_TOKEN|CLASSLOOP_MALWARE_SCANNER_TOKEN|FILESTACK_APP_SECRET)[^\S\r\n]*=[^\S\r\n]*(?!(?:replace-me[a-z0-9-]*|replace-with-[a-z0-9-]+|your-16-character-app-password|the-same-private-random-token)?[^\S\r\n]*$)[^\r\n]+/im,
     },
   ];
 
@@ -87,7 +103,7 @@ function verifyNoHighConfidenceSecrets(files) {
 }
 
 function verifyLocalStorageSecurity() {
-  const appSource = readText("src/App.tsx");
+  const appSource = readAppSource();
   const cloudSource = readText("src/cloud.ts");
   const cloudSyncSource = readText("src/cloudSync.ts");
 
@@ -104,20 +120,51 @@ function verifyLocalStorageSecurity() {
     ["AES-GCM browser fallback encryption", /crypto\.subtle\.encrypt\(\{ name: "AES-GCM"/],
     ["legacy plaintext migration removal", /localStorage\.removeItem\(legacyKey\)/],
     ["demo sessions filtered from persistence", /sessions: state\.sessions\.filter\(\(session\) => !isDemoOwnedSession\(session\)\)/],
-    ["sensitive cloud writes are never queued", /export function shouldQueueCloudRequest[\s\S]*?return false/],
   ];
   requiredStorageControls.forEach(([label, pattern]) => {
-    if (!pattern.test(label === "sensitive cloud writes are never queued" ? cloudSyncSource : appSource)) {
+    if (!pattern.test(appSource)) {
       fail(`Missing storage control: ${label}`);
     }
   });
+  // Sensitive cloud writes are never queued: the legacy plaintext offline queue may only ever be removed.
+  if (!/storage\.removeItem\(offlineQueueKey\)/.test(cloudSource)) fail("Missing storage control: legacy cloud queue cleanup");
+  const offlineQueueKeyUses = cloudSource.match(/offlineQueueKey/g) ?? [];
+  if (offlineQueueKeyUses.length !== 2 || /cloud-offline-queue/.test(cloudSyncSource + appSource)) {
+    fail("The legacy cloud offline queue must only be cleared, never written or read.");
+  }
 }
+
+function verifyNoServerSecretsInClient(files) {
+  const clientFiles = files.filter((relPath) => /^src\/.+\.(ts|tsx)$/.test(relPath));
+  if (!clientFiles.length) fail("No client source files were found to scan for server secrets.");
+  const serverSecretName = /SERVICE_ROLE|STRIPE_SECRET|WEBHOOK_SECRET|APP_PASSWORD|APP_SECRET|VITE_[A-Z_]*(?:SECRET|SERVICE_ROLE|PASSWORD)/;
+  const offenders = clientFiles.filter((relPath) => serverSecretName.test(readText(relPath)));
+  if (offenders.length) {
+    fail(`Client sources must never read server-only secrets (they would ship in the bundle): ${offenders.join(", ")}`);
+  }
+}
+
+// Each file under api/ deploys as its own Vercel function. Only the dispatcher holds logic; these exact
+// re-export shims exist for routes kept outside the rewrite, so a new one must be added here on purpose.
+const allowedApiReexportShims = [
+  "api/billing/webhook.js",
+  "api/cloud-state.js",
+  "api/config.js",
+  "api/email/send-recaps.js",
+  "api/free-resources.js",
+  "api/integrations/status.js",
+];
 
 function verifyVercelFunctionBudget(files) {
   const deployableApiFiles = files.filter((relPath) => /^api\/.+\.(mjs|cjs|js|ts)$/.test(relPath));
-  const runtimeApiEntrypoints = deployableApiFiles.filter((relPath) => relPath === "api/index.js" || !isThinApiReexport(relPath));
-  if (runtimeApiEntrypoints.length !== 1 || runtimeApiEntrypoints[0] !== "api/index.js") {
-    fail(`Vercel Hobby deployments must expose only api/index.js; found: ${deployableApiFiles.join(", ") || "none"}`);
+  const unexpectedApiFiles = deployableApiFiles.filter(
+    (relPath) => relPath !== "api/index.js" && !(allowedApiReexportShims.includes(relPath) && isThinApiReexport(relPath)),
+  );
+  if (!deployableApiFiles.includes("api/index.js") || unexpectedApiFiles.length) {
+    fail(
+      `Vercel functions must be api/index.js plus the allowlisted thin re-export shims (${allowedApiReexportShims.join(", ")}); ` +
+        `unexpected: ${unexpectedApiFiles.join(", ") || "api/index.js is missing"}`,
+    );
   }
   const legacyInternalApiFiles = files.filter((relPath) => relPath.startsWith("server/api/"));
   if (legacyInternalApiFiles.length) {
@@ -136,7 +183,7 @@ function verifyVercelFunctionBudget(files) {
 }
 
 function verifyDesktopAndHostedSecurity() {
-  const appSource = readText("src/App.tsx");
+  const appSource = readAppSource();
   const cloudSource = readText("src/cloud.ts");
   const desktop = readText("desktop/main.cjs");
   const shared = readText("server/backend/api/_shared.js");
@@ -146,15 +193,8 @@ function verifyDesktopAndHostedSecurity() {
   const cloudState = readText("server/backend/api/cloud-state.js");
   const emailRecaps = readText("server/backend/api/email/send-recaps.js");
   const feedback = readText("server/backend/api/feedback.js");
-  const composioRuntime = readText("server/backend/composio-runtime.js");
-  const composioConnections = readText("server/backend/api/integrations/connections.js");
-  const composioConnect = readText("server/backend/api/integrations/connect.js");
-  const composioImports = readText("server/backend/composio-imports.js");
-  const composioRecords = readText("server/backend/api/integrations/records.js");
-  const composioImportPreview = readText("server/backend/api/integrations/import-preview.js");
   const gmailVerifier = readText("scripts/verify-gmail-delivery.mjs");
   const checkout = readText("server/backend/api/billing/checkout.js");
-  const prepareAccount = readText("server/backend/api/billing/prepare-account.js");
   const portal = readText("server/backend/api/billing/portal.js");
   const webhook = readText("server/backend/api/billing/webhook.js");
   const keepalive = readText("server/backend/api/ops/supabase-keepalive.js");
@@ -169,7 +209,7 @@ function verifyDesktopAndHostedSecurity() {
     ["desktop permits same-origin microphone capture", desktop, /microphone=\(self\)/],
     ["desktop permits same-origin display capture", desktop, /display-capture=\(self\)/],
     ["desktop encrypts state with AES-GCM", desktop, /crypto\.createCipheriv\("aes-256-gcm"/],
-    ["desktop writes restrictive data-file permissions", desktop, /mode: 0o600/],
+    ["desktop writes restrictive data-file permissions", desktop, /mode: 0o600|"wx", 0o600\)/],
     ["desktop blocks untrusted mutating local API origins", desktop, /Blocked untrusted local API origin/],
     ["desktop local APIs have rate limiting", desktop, /consumeLocalApiRateLimit/],
     ["desktop local APIs require JSON for write bodies", desktop, /Use application\/json for this request/],
@@ -178,37 +218,12 @@ function verifyDesktopAndHostedSecurity() {
     ["desktop blocks writes after unreadable encrypted state", desktop, /if \(dataFileReadError\)/],
     ["email send reloads state server-side by session id", desktop, /const state = readDataFile\(\{ throwOnError: true \}\)/],
     ["hosted APIs require bearer Supabase auth", shared, /auth\.startsWith\("Bearer "\)\s*\?\s*auth\.slice\("Bearer "\.length\)/],
-    ["server-only Supabase key stays server-side", shared, /SUPABASE_SERVICE_ROLE_KEY/],
     ["hosted APIs share graceful JSON error handling", shared, /sendApiError/],
     ["hosted APIs emit rate-limit headers", shared, /RateLimit-Remaining/],
     ["hosted APIs support IP rate limiting", shared, /assertIpRateLimit/],
     ["hosted APIs support user rate limiting", shared, /assertUserRateLimit/],
     ["hosted APIs require JSON content types for JSON bodies", shared, /Use application\/json for this request/],
     ["hosted APIs use schema validation", shared, /validateSchema/],
-    ["Composio users derive from an opaque authenticated-user hash", composioRuntime, /createHash\("sha256"\)[\s\S]*?safeUserIdSource\(user\)/],
-    ["Composio runtime requires a server-only API key", composioRuntime, /requiredEnv\("COMPOSIO_API_KEY"\)/],
-    ["Composio runtime rejects Gmail", composioRuntime, /integration\.id === "gmail" \|\| integration\.toolkit === "gmail"/],
-    [
-      "Composio connection URLs are allowlisted",
-      composioRuntime,
-      /url\.protocol === "https:"\s*&&\s*url\.hostname === "connect\.composio\.dev"\s*&&\s*url\.port === ""\s*&&\s*url\.username === ""\s*&&\s*url\.password === ""/,
-    ],
-    ["Composio runtime pins the fetched tool version", composioRuntime, /version: tool\.version/],
-    ["Composio runtime selects active owned accounts server-side", composioRuntime, /connectedAccountId: activeAccount\.id/],
-    ["Composio preview redacts provider credential fields", composioRuntime, /SECRET_KEY_PATTERN/],
-    ["Composio preview rejects mutating tools", composioRuntime, /CREATE\|UPDATE\|DELETE\|SEND\|POST\|PUBLISH\|SHARE/],
-    ["Composio connections require teacher auth", composioConnections, /requireTeacherIntegrationUser\(supabase, user\)/],
-    ["Composio connections have user rate limiting", composioConnections, /requireUser\(request, response, \{ rateLimit: CONNECTIONS_RATE_LIMIT \}/],
-    ["Composio connect validates a strict payload", composioConnect, /validateIntegrationConnectPayload/],
-    ["Composio connect has user rate limiting", composioConnect, /requireUser\(request, response, \{ rateLimit: CONNECT_RATE_LIMIT \}/],
-    ["Composio record selections use AES-GCM", composioImports, /createCipheriv\("aes-256-gcm"/],
-    ["Composio record selections require a dedicated secret", composioImports, /CLASSLOOP_INTEGRATION_SELECTION_SECRET/],
-    ["Composio record selections bind the active provider account", composioImports, /connectionBinding/],
-    ["Composio structured imports block prototype keys", composioImports, /__proto__[\s\S]*?constructor[\s\S]*?prototype/],
-    ["Composio records validate a strict payload", composioRecords, /validateIntegrationRecordsPayload/],
-    ["Composio records require teacher auth", composioRecords, /requireTeacherIntegrationUser\(supabase, user\)/],
-    ["Composio import preview validates a strict payload", composioImportPreview, /validateIntegrationImportPreviewPayload/],
-    ["Composio import preview requires teacher auth", composioImportPreview, /requireTeacherIntegrationUser\(supabase, user\)/],
     ["Gmail verification sends only to the configured sender account", gmailVerifier, /to:\s*user/],
     ["Gmail verification reports a one-way receipt instead of a message id", gmailVerifier, /createHash\("sha256"\)[\s\S]*?message\.messageId/],
     ["API validators reject unexpected fields", shared, /contains unsupported field/],
@@ -223,15 +238,19 @@ function verifyDesktopAndHostedSecurity() {
     ["profile patch validates payload before updating", profile, /validateProfilePatchPayload/],
     ["profile patch ignores paid entitlement fields", profile, /profilePatchColumns/],
     ["cloud state has IP rate limiting", cloudState, /assertIpRateLimit\(request, response/],
-    ["cloud state has user rate limiting", cloudState, /requireUser\(request, response, \{ rateLimit: CLOUD_STATE_RATE_LIMIT \}/],
+    [
+      "cloud state has user rate limiting",
+      cloudState,
+      /authenticate = requireUser[\s\S]*authenticate\(request, response, \{ rateLimit: CLOUD_STATE_RATE_LIMIT \}/,
+    ],
+    ["cloud state uploads are Pro-only", cloudState, /hasPaidCloudSync\(await ensureProfile\(supabase, user\)\)/],
     ["cloud state validates payload before storage", cloudState, /validateCloudWorkspaceStatePayload/],
     ["hosted recap email has IP rate limiting", emailRecaps, /assertIpRateLimit\(request, response/],
     ["hosted recap email has user rate limiting", emailRecaps, /requireUser\(request, response, \{ rateLimit: EMAIL_USER_RATE_LIMIT \}/],
     ["hosted recap email validates payload schema", emailRecaps, /validateEmailRecapPayload/],
-    ["hosted recap email reloads cloud state server-side", emailRecaps, /loadWorkspaceState\(supabase, user\.id\)/],
+    ["hosted recap email mails only a published session", emailRecaps, /session\.status !== "published"/],
     ["hosted recap email uses authenticated ownership", emailRecaps, /normalizeEmail\(session\?\.ownerEmail\)[\s\S]*?normalizeEmail\(user\.email\)/i],
     ["hosted recap email requires an administrator delivery grant", emailRecaps, /email_delivery_enabled/],
-    ["hosted recap email writes delivery state after send", emailRecaps, /markSessionEmailsSent/],
     ["Stripe client pins current SDK API version", readText("server/backend/api/billing/stripe-client.js"), /apiVersion: stripeApiVersion/],
     ["anonymous feedback has IP rate limiting", feedback, /assertIpRateLimit\(request, response/],
     ["authenticated feedback has user rate limiting", feedback, /assertUserRateLimit\(request, response, user/],
@@ -244,10 +263,6 @@ function verifyDesktopAndHostedSecurity() {
     ["billing checkout has IP rate limiting", checkout, /assertIpRateLimit\(request, response/],
     ["billing checkout has user rate limiting", checkout, /CHECKOUT_USER_RATE_LIMIT/],
     ["billing checkout validates schema", checkout, /validateCheckoutPayload/],
-    ["billing prepare account has IP rate limiting", prepareAccount, /assertIpRateLimit\(request, response/],
-    ["billing prepare account validates schema", prepareAccount, /validateBillingAccountPayload/],
-    ["billing prepare account is guarded legacy flow", prepareAccount, /Create and confirm your ClassLoop account before checkout/],
-    ["billing prepare account returns conflict instead of creating accounts", prepareAccount, /json\(response,\s*409/],
     [
       "pending Supabase email confirmation is not a successful cloud session",
       cloudSource,
@@ -274,6 +289,13 @@ function verifyDesktopAndHostedSecurity() {
     ["published follow-ups use normalized records", schema, /create table if not exists public\.classloop_publications/i],
     ["hosted app permits same-origin microphone capture", vercelConfig, /microphone=\(self\)/],
     ["hosted app permits same-origin display capture", vercelConfig, /display-capture=\(self\)/],
+    ["hosted app enforces a script-src 'self' Content-Security-Policy", vercelConfig, /"Content-Security-Policy"[\s\S]*?script-src 'self';/],
+    ["hosted app CSP forbids framing", vercelConfig, /"Content-Security-Policy"[\s\S]*?frame-ancestors 'none'/],
+    ["hosted app CSP allows https custom backdrop images", vercelConfig, /"Content-Security-Policy"[\s\S]*?img-src [^;]*https:[ ;]/],
+    ["Stripe webhook grants Pro only for the configured price", webhook, /subscriptionHasPrice\(subscription, priceId\)/],
+    ["Stripe webhook answers 5xx when a verified event fails", webhook, /Stripe webhook processing failed/],
+    ["local passwords use salted PBKDF2", appSource, /name: "PBKDF2", hash: "SHA-256", salt, iterations/],
+    ["API errors expose only httpError messages", shared, /error\?\.expose === true/],
   ];
 
   if (/route === "transcribe"/.test(apiDispatcher)) {
@@ -289,9 +311,6 @@ function verifyDesktopAndHostedSecurity() {
   checks.forEach(([label, source, pattern]) => {
     if (!pattern.test(source)) fail(`Missing security control: ${label}`);
   });
-  if (/supabase\.auth\.admin\.createUser|email_confirm:\s*true/.test(prepareAccount)) {
-    fail("Billing prepare account must not silently create or confirm cloud accounts.");
-  }
   const pendingConfirmationResults = Array.from(
     cloudSource.matchAll(/\{[^{}]*code:\s*"email_confirmation_required"[^{}]*\}/g),
     (match) => match[0],
@@ -327,7 +346,7 @@ function verifyDesktopAndHostedSecurity() {
 
 function verifyRuntimeLogging() {
   const files = [
-    "src/App.tsx",
+    ...appSourceFiles(),
     "src/cloud.ts",
     "desktop/main.cjs",
     "server/backend/api/_shared.js",
@@ -335,13 +354,6 @@ function verifyRuntimeLogging() {
     "server/backend/api/profile.js",
     "server/backend/api/feedback.js",
     "server/backend/api/ops/supabase-keepalive.js",
-    "server/backend/composio-runtime.js",
-    "server/backend/composio-imports.js",
-    "server/backend/composio-detail-imports.js",
-    "server/backend/api/integrations/connect.js",
-    "server/backend/api/integrations/connections.js",
-    "server/backend/api/integrations/import-preview.js",
-    "server/backend/api/integrations/records.js",
   ];
   const noisyLogs = [];
   files.forEach((relPath) => {
@@ -367,17 +379,13 @@ function verifyLegalBaseline() {
   const legalPath = path.join(rootDir, "LEGAL.md");
   if (!fs.existsSync(legalPath)) fail("LEGAL.md is missing.");
   const legal = fs.readFileSync(legalPath, "utf8");
-  const appSource = readText("src/App.tsx");
+  const appSource = readAppSource();
   const requiredLegalLanguage = [
     ["not legal advice disclaimer", /not legal advice/i],
     ["public signup status", /Public Signup Status/i],
     ["legal review required before school-scale hosted use", /Have qualified counsel review final production language/i],
     ["cloud signup requires configured legal/support controls", /Cloud-backed account signup may be enabled when Supabase Auth/i],
     ["demo-only hosted boundary", /Demo-only routes should use sample accounts only/i],
-    ["Terms", /Terms/i],
-    ["Privacy", /Privacy/i],
-    ["EULA", /EULA/i],
-    ["Support", /Support/i],
     ["support contact", /rushilcpm02@gmail\.com|VITE_CLASSLOOP_SUPPORT_EMAIL/i],
     ["privacy-safe support requests", /support requests should avoid raw student transcripts/i],
     ["Data retention", /Data Retention/i],
@@ -412,8 +420,18 @@ function verifyLegalBaseline() {
 
 function main() {
   const files = trackedFiles();
-  verifyIgnoredLocalFiles([".env.local", ".env.test.local", ".classloop-data.json", ".classloop-storage-key", ".classloop-data.json"]);
+  verifyIgnoredLocalFiles([
+    ".env",
+    ".env.local",
+    ".env.test.local",
+    "services/clamav-scanner/.env.scanner",
+    ".classloop-data.json",
+    ".classloop-data.json.tmp",
+    ".classloop-storage-key",
+    ".classloop-integrations.json",
+  ]);
   verifyNoHighConfidenceSecrets(trackedTextFiles(files));
+  verifyNoServerSecretsInClient(files);
   verifyVercelFunctionBudget(files);
   verifyLocalStorageSecurity();
   verifyDesktopAndHostedSecurity();

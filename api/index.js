@@ -1,17 +1,16 @@
 import checkout from "../server/backend/api/billing/checkout.js";
 import portal from "../server/backend/api/billing/portal.js";
-import prepareAccount from "../server/backend/api/billing/prepare-account.js";
 import webhook from "../server/backend/api/billing/webhook.js";
 import cloudState from "../server/backend/api/cloud-state.js";
 import configHandler from "../server/backend/api/config.js";
 import emailRecaps from "../server/backend/api/email/send-recaps.js";
 import feedback from "../server/backend/api/feedback.js";
-import { filestackFinalizeHandler, filestackUploadSessionHandler } from "../server/backend/api/file-uploads.js";
+import {
+  filestackFinalizeHandler,
+  filestackRemoveHandler,
+  filestackUploadSessionHandler,
+} from "../server/backend/api/file-uploads.js";
 import freeResources from "../server/backend/api/free-resources.js";
-import integrationsConnect from "../server/backend/api/integrations/connect.js";
-import integrationsConnections from "../server/backend/api/integrations/connections.js";
-import integrationsImportPreview from "../server/backend/api/integrations/import-preview.js";
-import integrationsRecords from "../server/backend/api/integrations/records.js";
 import integrationsStatus from "../server/backend/api/integrations/status.js";
 import profile from "../server/backend/api/profile.js";
 import supabaseKeepalive from "../server/backend/api/ops/supabase-keepalive.js";
@@ -26,19 +25,15 @@ export const config = {
 const handlers = new Map([
   ["billing/checkout", checkout],
   ["billing/portal", portal],
-  ["billing/prepare-account", prepareAccount],
   ["billing/webhook", webhook],
   ["cloud-state", cloudState],
   ["config", configHandler],
   ["email/send-recaps", emailRecaps],
   ["feedback", feedback],
   ["file-uploads/finalize", filestackFinalizeHandler],
+  ["file-uploads/remove", filestackRemoveHandler],
   ["file-uploads/session", filestackUploadSessionHandler],
   ["free-resources", freeResources],
-  ["integrations/connect", integrationsConnect],
-  ["integrations/connections", integrationsConnections],
-  ["integrations/import-preview", integrationsImportPreview],
-  ["integrations/records", integrationsRecords],
   ["integrations/status", integrationsStatus],
   ["ops/supabase-keepalive", supabaseKeepalive],
   ["profile", profile],

@@ -90,7 +90,9 @@ private func makeApplicationMenu() -> NSMenu {
 }
 
 @main
-final class ClassLoopSwiftApp: NSObject, NSApplicationDelegate, NSWindowDelegate, WKNavigationDelegate, WKUIDelegate {
+final class ClassLoopSwiftApp: NSObject, NSApplicationDelegate, NSWindowDelegate, WKNavigationDelegate, WKUIDelegate,
+  WKDownloadDelegate, WKScriptMessageHandler
+{
   private static var retainedDelegate: ClassLoopSwiftApp?
 
   private var window: NSWindow?
@@ -110,21 +112,9 @@ final class ClassLoopSwiftApp: NSObject, NSApplicationDelegate, NSWindowDelegate
   }
 
   func applicationDidFinishLaunching(_ notification: Notification) {
-    let startApp = { [weak self] in
-      DispatchQueue.main.async {
-        self?.launchSource = ClassLoopLaunchSource.resolve()
-        self?.createWindow()
-      }
-    }
-
-    if ProcessInfo.processInfo.environment["CLASSLOOP_SWIFT_RESET_WEB_STORAGE"] == "1" {
-      WKWebsiteDataStore.default().removeData(
-        ofTypes: WKWebsiteDataStore.allWebsiteDataTypes(),
-        modifiedSince: .distantPast,
-        completionHandler: startApp
-      )
-    } else {
-      startApp()
+    DispatchQueue.main.async { [weak self] in
+      self?.launchSource = ClassLoopLaunchSource.resolve()
+      self?.createWindow()
     }
   }
 
@@ -146,8 +136,19 @@ final class ClassLoopSwiftApp: NSObject, NSApplicationDelegate, NSWindowDelegate
 
   private func createWindow() {
     let configuration = WKWebViewConfiguration()
-    configuration.websiteDataStore = .default()
+    // A custom data dir (smoke tests) gets throwaway web storage so it never touches the installed app's store.
+    let customDataDir = ProcessInfo.processInfo.environment["CLASSLOOP_USER_DATA_DIR"] ?? ""
+    configuration.websiteDataStore = customDataDir.isEmpty ? .default() : .nonPersistent()
     configuration.defaultWebpagePreferences.allowsContentJavaScript = true
+    // WKWebView ignores window.print(), so route it to a native print operation.
+    configuration.userContentController.add(self, name: "classloopPrint")
+    configuration.userContentController.addUserScript(
+      WKUserScript(
+        source: "window.print = () => window.webkit.messageHandlers.classloopPrint.postMessage(null);",
+        injectionTime: .atDocumentStart,
+        forMainFrameOnly: true
+      )
+    )
 
     let webView = WKWebView(frame: .zero, configuration: configuration)
     webView.allowsBackForwardNavigationGestures = true
@@ -241,6 +242,12 @@ final class ClassLoopSwiftApp: NSObject, NSApplicationDelegate, NSWindowDelegate
     decidePolicyFor navigationAction: WKNavigationAction,
     decisionHandler: @escaping (WKNavigationActionPolicy) -> Void
   ) {
+    // <a download href="blob:..."> exports (CSV, reports, JSON) must become file downloads.
+    if navigationAction.shouldPerformDownload {
+      decisionHandler(.download)
+      return
+    }
+
     guard let url = navigationAction.request.url else {
       decisionHandler(.allow)
       return
@@ -255,13 +262,71 @@ final class ClassLoopSwiftApp: NSObject, NSApplicationDelegate, NSWindowDelegate
     decisionHandler(.allow)
   }
 
+  func webView(_ webView: WKWebView, navigationAction: WKNavigationAction, didBecome download: WKDownload) {
+    download.delegate = self
+  }
+
+  func download(
+    _ download: WKDownload,
+    decideDestinationUsing response: URLResponse,
+    suggestedFilename: String,
+    completionHandler: @escaping (URL?) -> Void
+  ) {
+    let panel = NSSavePanel()
+    panel.nameFieldStringValue = suggestedFilename
+    guard panel.runModal() == .OK, let url = panel.url else {
+      completionHandler(nil)
+      return
+    }
+    // WKDownload fails if the file exists; the save panel already confirmed replacing it.
+    try? FileManager.default.removeItem(at: url)
+    completionHandler(url)
+  }
+
+  func userContentController(_ userContentController: WKUserContentController, didReceive message: WKScriptMessage) {
+    guard message.name == "classloopPrint", let webView, let window else { return }
+    let operation = webView.printOperation(with: NSPrintInfo.shared)
+    // Without a frame WKWebView prints blank pages.
+    operation.view?.frame = webView.bounds
+    operation.runModal(for: window, delegate: nil, didRun: nil, contextInfo: nil)
+  }
+
+  func webView(
+    _ webView: WKWebView,
+    runOpenPanelWith parameters: WKOpenPanelParameters,
+    initiatedByFrame frame: WKFrameInfo,
+    completionHandler: @escaping ([URL]?) -> Void
+  ) {
+    let panel = NSOpenPanel()
+    panel.allowsMultipleSelection = parameters.allowsMultipleSelection
+    panel.canChooseDirectories = parameters.allowsDirectories
+    panel.canChooseFiles = true
+    completionHandler(panel.runModal() == .OK ? panel.urls : nil)
+  }
+
+  func webView(
+    _ webView: WKWebView,
+    runJavaScriptConfirmPanelWithMessage message: String,
+    initiatedByFrame frame: WKFrameInfo,
+    completionHandler: @escaping (Bool) -> Void
+  ) {
+    let alert = NSAlert()
+    alert.messageText = message
+    alert.addButton(withTitle: "OK")
+    alert.addButton(withTitle: "Cancel")
+    completionHandler(alert.runModal() == .alertFirstButtonReturn)
+  }
+
   func webView(
     _ webView: WKWebView,
     createWebViewWith configuration: WKWebViewConfiguration,
     for navigationAction: WKNavigationAction,
     windowFeatures: WKWindowFeatures
   ) -> WKWebView? {
-    if navigationAction.targetFrame == nil, let url = navigationAction.request.url {
+    // Student-supplied links can carry file:, smb: or app schemes; only hand web and mail links to macOS.
+    if navigationAction.targetFrame == nil, let url = navigationAction.request.url,
+      ["http", "https", "mailto"].contains(url.scheme?.lowercased() ?? "")
+    {
       NSWorkspace.shared.open(url)
     }
     return nil
@@ -389,13 +454,19 @@ struct LocalHttpRequest {
 final class LocalDistServer {
   let rootURL: URL
   let appURL: URL
+  let port: Int
 
   private let socketFD: Int32
   private let queue = DispatchQueue(label: "com.classloop.local-dist-server")
+  private let connectionQueue = DispatchQueue(label: "com.classloop.local-dist-server.connections", attributes: .concurrent)
+  // Serializes data-file reads/writes and dataFileReadError now that connections run concurrently.
+  private let stateLock = NSLock()
   private var dataFileReadError: String?
-  private let localStateBodyMaxBytes = 8_000_000
+  private let localStateBodyMaxBytes = 64_000_000
   private let hostedProxyBodyMaxBytes = 8_000_000
   private let hostedProxyTimeoutSeconds: TimeInterval = 30
+  // Recap delivery runs inside a 60 s function; match recapEmailTimeoutMs so the send result is never cut off.
+  private let hostedRecapProxyTimeoutSeconds: TimeInterval = 75
   private let hostedApiBaseURL = URL(
     string: ProcessInfo.processInfo.environment["CLASSLOOP_PUBLIC_URL"]
       ?? ProcessInfo.processInfo.environment["VITE_CLASSLOOP_PUBLIC_URL"]
@@ -404,9 +475,13 @@ final class LocalDistServer {
   private let hostedProxyPaths: Set<String> = [
     "/api/cloud-state",
     "/api/profile",
-    "/api/billing/prepare-account",
     "/api/billing/checkout",
     "/api/billing/portal",
+    "/api/free-resources",
+    "/api/file-uploads/session",
+    "/api/file-uploads/finalize",
+    "/api/file-uploads/remove",
+    "/api/feedback",
   ]
 
   init?(rootURL: URL) {
@@ -421,6 +496,7 @@ final class LocalDistServer {
 
     self.socketFD = listenerConfig.socketFD
     self.rootURL = standardizedRoot
+    self.port = listenerConfig.port
     self.appURL = URL(string: "http://127.0.0.1:\(listenerConfig.port)/#/dashboard")!
 
     queue.async { [weak self] in
@@ -438,7 +514,13 @@ final class LocalDistServer {
       if clientFD < 0 {
         break
       }
-      handle(clientFD)
+      connectionQueue.async { [weak self] in
+        guard let self else {
+          Darwin.close(clientFD)
+          return
+        }
+        self.handle(clientFD)
+      }
     }
   }
 
@@ -447,6 +529,8 @@ final class LocalDistServer {
 
     var noSigPipe: Int32 = 1
     setsockopt(clientFD, SOL_SOCKET, SO_NOSIGPIPE, &noSigPipe, socklen_t(MemoryLayout<Int32>.size))
+    var receiveTimeout = timeval(tv_sec: 5, tv_usec: 0)
+    setsockopt(clientFD, SOL_SOCKET, SO_RCVTIMEO, &receiveTimeout, socklen_t(MemoryLayout<timeval>.size))
 
     guard let requestData = readRequestData(from: clientFD) else { return }
     let response = self.response(for: requestData)
@@ -529,6 +613,17 @@ final class LocalDistServer {
     let path = request.path
     let body = method == "HEAD" ? Data() : nil
 
+    // The fixed ports are guessable: reject DNS-rebinding hosts and cross-origin writes from other pages.
+    let ownHosts: Set<String> = ["127.0.0.1:\(port)", "localhost:\(port)"]
+    let foreignOrigin = request.headers["origin"].map { origin in
+      !ownHosts.contains { "http://\($0)" == origin.lowercased() }
+    } ?? false
+    if !ownHosts.contains(request.headers["host"]?.lowercased() ?? "")
+      || (method != "GET" && method != "HEAD" && foreignOrigin)
+    {
+      return httpResponse(status: "403 Forbidden", contentType: "application/json", body: jsonData(["error": "Blocked untrusted local request."]))
+    }
+
     if path == "/api/state" {
       return stateResponse(for: request, bodyOverride: body)
     }
@@ -537,10 +632,19 @@ final class LocalDistServer {
       guard method == "GET" || method == "HEAD" else {
         return httpResponse(status: "405 Method Not Allowed", contentType: "application/json", body: body ?? jsonData(["error": "Method not allowed."]))
       }
+      // This shell has no local SMTP: only a send carrying a cloud bearer token reaches hosted delivery, so only then
+      // is the hosted status the truth. Pages poll this on mount, so cap it like Electron's 5s.
+      if request.headers["authorization"] != nil {
+        let hostedStatus = hostedApiProxyResponse(for: request, bodyOverride: body, timeoutSeconds: 5)
+        if hostedStatus.starts(with: Data("HTTP/1.1 200".utf8)) {
+          return hostedStatus
+        }
+      }
       let data = jsonData([
         "email": [
           "configured": false,
           "provider": "not_configured",
+          "reason": "Sign in to cloud sync to send recap emails from the desktop app.",
         ],
       ])
       return httpResponse(status: "200 OK", contentType: "application/json", body: body ?? data, declaredLength: data.count)
@@ -550,7 +654,11 @@ final class LocalDistServer {
       guard method == "POST" else {
         return httpResponse(status: "405 Method Not Allowed", contentType: "application/json", body: body ?? jsonData(["error": "Method not allowed."]))
       }
-      let data = jsonData(["error": "Email is not configured. Set SMTP or Gmail app-password environment variables before sending."])
+      // A cloud-signed-in send carries a bearer token and is delivered by the hosted API.
+      if request.headers["authorization"] != nil {
+        return hostedApiProxyResponse(for: request, bodyOverride: body, timeoutSeconds: hostedRecapProxyTimeoutSeconds)
+      }
+      let data = jsonData(["error": "Desktop email delivery needs cloud sign-in. Sign in to cloud sync, then send again."])
       return httpResponse(status: "503 Service Unavailable", contentType: "application/json", body: data)
     }
 
@@ -584,7 +692,7 @@ final class LocalDistServer {
     }
   }
 
-  private func hostedApiProxyResponse(for request: LocalHttpRequest, bodyOverride: Data?) -> Data {
+  private func hostedApiProxyResponse(for request: LocalHttpRequest, bodyOverride: Data?, timeoutSeconds: TimeInterval? = nil) -> Data {
     let allowedMethods: Set<String> = ["GET", "HEAD", "POST", "PUT", "PATCH", "DELETE"]
     guard allowedMethods.contains(request.method) else {
       return httpResponse(
@@ -624,7 +732,9 @@ final class LocalDistServer {
       )
     }
 
+    let proxyTimeout = timeoutSeconds ?? hostedProxyTimeoutSeconds
     var upstreamRequest = URLRequest(url: url)
+    upstreamRequest.timeoutInterval = proxyTimeout
     upstreamRequest.httpMethod = request.method
     if request.method != "GET", request.method != "HEAD" {
       upstreamRequest.httpBody = request.body
@@ -656,7 +766,7 @@ final class LocalDistServer {
     }
     task.resume()
 
-    if semaphore.wait(timeout: .now() + .seconds(Int(hostedProxyTimeoutSeconds))) == .timedOut {
+    if semaphore.wait(timeout: .now() + proxyTimeout) == .timedOut {
       task.cancel()
       return httpResponse(
         status: "504 Gateway Timeout",
@@ -690,6 +800,8 @@ final class LocalDistServer {
   }
 
   private func stateResponse(for request: LocalHttpRequest, bodyOverride: Data?) -> Data {
+    stateLock.lock()
+    defer { stateLock.unlock() }
     if request.method == "GET" || request.method == "HEAD" {
       let state = readDataFile()
       let data = jsonData(state)
@@ -719,8 +831,9 @@ final class LocalDistServer {
         }
         let payload = try parseJsonObject(request.body)
         let state = try writeDataFile(payload)
-        let data = jsonData(state)
-        return httpResponse(status: "200 OK", contentType: "application/json", body: data, declaredLength: data.count)
+        var saved: [String: Any] = ["ok": true]
+        saved["updatedAt"] = state["updatedAt"]
+        return httpResponse(status: "200 OK", contentType: "application/json", body: jsonData(saved))
       } catch let error as LocalApiError {
         return httpResponse(status: error.status, contentType: "application/json", body: jsonData(["error": error.message]))
       } catch {
@@ -787,7 +900,9 @@ final class LocalDistServer {
     let data = try JSONSerialization.data(withJSONObject: stored, options: [.prettyPrinted, .sortedKeys])
     let dataURL = currentDataFileURL()
     try FileManager.default.createDirectory(at: dataURL.deletingLastPathComponent(), withIntermediateDirectories: true)
-    try data.write(to: dataURL)
+    // .atomic writes a temp file and renames it, so a crash mid-save never truncates the workspace.
+    // The rename creates a new inode, so permissions are reset after every save.
+    try data.write(to: dataURL, options: .atomic)
     try FileManager.default.setAttributes([.posixPermissions: 0o600], ofItemAtPath: dataURL.path)
     return nextState
   }
@@ -798,6 +913,8 @@ final class LocalDistServer {
       "sessions",
       "personalMeetings",
       "draft",
+      "drafts",
+      "generationLog",
       "demoLoaded",
       "classGroups",
       "rosterTemplates",
@@ -817,7 +934,7 @@ final class LocalDistServer {
         throw LocalApiError(status: "400 Bad Request", message: "ClassLoop state.\(key) must be an array.")
       }
     }
-    for key in ["privacySettings", "billingProfile"] {
+    for key in ["privacySettings", "billingProfile", "drafts", "generationLog"] {
       if payload[key] != nil, !(payload[key] is [String: Any]) {
         throw LocalApiError(status: "400 Bad Request", message: "ClassLoop state.\(key) must be an object.")
       }
@@ -830,6 +947,8 @@ final class LocalDistServer {
       "sessions": payload["sessions"] as? [Any] ?? [],
       "personalMeetings": payload["personalMeetings"] as? [Any] ?? [],
       "draft": payload["draft"] ?? NSNull(),
+      "drafts": payload["drafts"] as? [String: Any] ?? [:],
+      "generationLog": payload["generationLog"] as? [String: Any] ?? [:],
       "demoLoaded": payload["demoLoaded"] as? Bool ?? false,
       "classGroups": payload["classGroups"] as? [Any] ?? [],
       "rosterTemplates": payload["rosterTemplates"] as? [Any] ?? [],
@@ -917,7 +1036,7 @@ final class LocalDistServer {
     ] as [String: Any]
     let data = try JSONSerialization.data(withJSONObject: keyFile, options: [.prettyPrinted, .sortedKeys])
     try FileManager.default.createDirectory(at: keyURL.deletingLastPathComponent(), withIntermediateDirectories: true)
-    try data.write(to: keyURL)
+    try data.write(to: keyURL, options: .atomic)
     try FileManager.default.setAttributes([.posixPermissions: 0o600], ofItemAtPath: keyURL.path)
     return SymmetricKey(data: keyData)
   }
@@ -935,15 +1054,7 @@ final class LocalDistServer {
   }
 
   private func readableDataFileURL() -> URL {
-    let dataURL = currentDataFileURL()
-    if FileManager.default.fileExists(atPath: dataURL.path) {
-      return dataURL
-    }
-    let legacyURL = rootURL.deletingLastPathComponent().appendingPathComponent(".classloop-data.json")
-    if FileManager.default.fileExists(atPath: legacyURL.path) {
-      return legacyURL
-    }
-    return dataURL
+    currentDataFileURL()
   }
 
   private func applicationSupportURL() -> URL {
@@ -991,6 +1102,11 @@ final class LocalDistServer {
       "Content-Length: \(declaredLength ?? body.count)",
       "Cache-Control: no-store",
       "X-Content-Type-Options: nosniff",
+      // Same policy as Electron's securityHeaders in desktop/main.cjs: a CSP backstop and no framing by other sites.
+      "X-Frame-Options: DENY",
+      "Referrer-Policy: no-referrer",
+      "Permissions-Policy: camera=(), geolocation=(), microphone=(self), display-capture=(self)",
+      "Content-Security-Policy: default-src 'self'; script-src 'self' https://js.stripe.com; style-src 'self' 'unsafe-inline'; img-src 'self' data: blob: https:; media-src 'self' blob:; connect-src 'self' https:; frame-src 'self' https://js.stripe.com https://checkout.stripe.com https://hooks.stripe.com https://buy.stripe.com; child-src 'self' https://js.stripe.com https://checkout.stripe.com https://hooks.stripe.com https://buy.stripe.com; frame-ancestors 'none'; base-uri 'self'; form-action 'none'",
       "Connection: close",
       "",
       "",

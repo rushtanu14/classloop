@@ -42,6 +42,13 @@ alter table public.classloop_profiles add column if not exists email_delivery_en
 alter table public.classloop_profiles drop constraint if exists classloop_profiles_role_check;
 alter table public.classloop_profiles
   add constraint classloop_profiles_role_check check (role in ('teacher', 'student', 'individual'));
+-- The no-training promise cannot be switched off, even through the column grant below.
+update public.classloop_profiles
+set no_training_on_student_data = true
+where not no_training_on_student_data;
+alter table public.classloop_profiles drop constraint if exists classloop_profiles_no_training_check;
+alter table public.classloop_profiles
+  add constraint classloop_profiles_no_training_check check (no_training_on_student_data);
 update public.classloop_workspace_state
 set state = state - 'accounts' - 'billingProfile'
 where state ? 'accounts' or state ? 'billingProfile';
@@ -61,6 +68,10 @@ create index if not exists classloop_profiles_stripe_customer_id_idx
 create index if not exists classloop_pilot_feedback_owner_id_idx
   on public.classloop_pilot_feedback(owner_id);
 
+-- FUTURE SCHEMA: classloop_classes, classloop_class_memberships, classloop_publications,
+-- classloop_submissions and classloop_publication_versions (and their policies) are not read or
+-- written by the app yet. Sessions, publications and student submissions live in the
+-- classloop_workspace_state JSON. Their policies are kept tested so the tables are safe if adopted.
 create table if not exists public.classloop_classes (
   id uuid primary key default gen_random_uuid(),
   teacher_id uuid not null references auth.users(id) on delete cascade,
@@ -191,8 +202,6 @@ revoke update (
   updated_at,
   no_training_on_student_data
 ) on public.classloop_profiles from anon, authenticated;
-grant update (no_training_on_student_data)
-  on public.classloop_profiles to authenticated;
 
 -- Cloud workspace writes go through /api/cloud-state, where the authenticated
 -- user and payload schema are validated before the service-role write.
@@ -202,9 +211,10 @@ revoke insert (owner_id, state, updated_at)
 revoke update (owner_id, state, updated_at)
   on public.classloop_workspace_state from anon, authenticated;
 
--- Submission identity stays immutable. Both students and teachers may change
--- workflow fields, while the row policies below decide which status/review
--- transitions each authenticated user is allowed to make.
+-- No API or client uses the class, publication, and submission tables yet, so
+-- direct writes stay closed: otherwise any signed-up user could fill the
+-- database with unbounded jsonb rows through the public anon key. The row
+-- policies below stay in place so these tables can be reopened through an API.
 revoke update on table public.classloop_submissions from anon, authenticated;
 revoke update (
   id,
@@ -216,8 +226,16 @@ revoke update (
   reviewed_at,
   updated_at
 ) on public.classloop_submissions from anon, authenticated;
-grant update (status, note, submitted_at, reviewed_at)
-  on public.classloop_submissions to authenticated;
+revoke insert, update, delete on table
+  public.classloop_classes,
+  public.classloop_class_memberships,
+  public.classloop_publications,
+  public.classloop_publication_versions,
+  public.classloop_submissions
+  from anon, authenticated;
+
+-- Feedback is written by /api/feedback with the service role.
+revoke insert on table public.classloop_pilot_feedback from anon, authenticated;
 
 drop policy if exists "profiles_select_own" on public.classloop_profiles;
 create policy "profiles_select_own"
@@ -227,10 +245,6 @@ create policy "profiles_select_own"
 drop policy if exists "profiles_insert_own" on public.classloop_profiles;
 
 drop policy if exists "profiles_update_own" on public.classloop_profiles;
-create policy "profiles_update_own"
-  on public.classloop_profiles for update
-  using ((select auth.uid()) = id)
-  with check ((select auth.uid()) = id);
 
 drop policy if exists "workspace_state_select_own" on public.classloop_workspace_state;
 create policy "workspace_state_select_own"
@@ -242,9 +256,6 @@ drop policy if exists "workspace_state_insert_own" on public.classloop_workspace
 drop policy if exists "workspace_state_update_own" on public.classloop_workspace_state;
 
 drop policy if exists "feedback_insert_own" on public.classloop_pilot_feedback;
-create policy "feedback_insert_own"
-  on public.classloop_pilot_feedback for insert
-  with check ((select auth.uid()) = owner_id);
 
 drop policy if exists "feedback_select_own" on public.classloop_pilot_feedback;
 create policy "feedback_select_own"

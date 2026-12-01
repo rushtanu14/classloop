@@ -26,6 +26,7 @@ const fixtureExpectations = {
     "random meme",
     "private accommodation detail",
     "bot summary",
+    "otter-notes",
   ],
   maxUnmatchedParticipants: 0,
 };

@@ -1,8 +1,7 @@
-import { createClient, type Session as SupabaseSession, type SupabaseClient } from "@supabase/supabase-js";
-import {
-  cloudAuthStateFromSession,
-  shouldQueueCloudRequest,
-} from "./cloudSync.js";
+// Type-only: the Supabase client loads on first use, so the landing page and demo never download it.
+import type { Session as SupabaseSession, SupabaseClient } from "@supabase/supabase-js";
+import { cloudAuthStateFromSession } from "./cloudSync.js";
+import { parseCloudWorkspaceResponse } from "./cloudWorkspace.js";
 
 export type PlanTier = "free" | "pro";
 
@@ -26,7 +25,6 @@ export type BillingProfile = {
 export type BackendStatus = {
   supabaseConfigured: boolean;
   stripeConfigured: boolean;
-  stripeEmbeddedConfigured: boolean;
   stripePaymentLinkConfigured: boolean;
   webReady: boolean;
 };
@@ -48,7 +46,8 @@ export type CloudAuthResult = {
     | "email_confirmation_required"
     | "password_reset_requested"
     | "signup_failed"
-    | "signin_failed";
+    | "signin_failed"
+    | "network_error";
   email?: string;
   redirectUrl?: string;
   session?: SupabaseSession | null;
@@ -59,21 +58,35 @@ export type CloudAccountOptions = {
   name?: string;
   redirectRoute?: string;
   source?: string;
+  /** false: report invalid_credentials instead of signing up a second cloud user for this email. */
+  createIfMissing?: boolean;
 };
+
+export const workspaceTooLargeMessage =
+  "This workspace is too large to save. Export or delete old sessions, then try again.";
+export const cloudSyncProMessage =
+  "Cloud sync is a Pro feature. Upgrade to Pro in Plan options to upload and sync this workspace across devices. Free accounts can still download or delete an existing cloud copy.";
+const cloudConnectionMessage = "ClassLoop could not reach cloud sync. Check your connection and try again.";
+const cloudTimeoutMessage = "The request timed out. Try again.";
+const cloudRequestTimeoutMs = 30_000;
+// A 3.5 MB workspace upload on a slow school uplink needs longer than a read.
+const cloudUploadTimeoutMs = 60_000;
+// Recap delivery runs up to the server's 40 s send budget inside a 60 s function, so outlast both.
+const recapEmailTimeoutMs = 75_000;
 
 export const planCatalog = [
   {
     tier: "free" as const,
     name: "Free",
     price: "$0",
-    detail: "1 generated session per day, transcript import, student accounts, recap email delivery, roster tools, and multi-device cloud sync.",
+    detail: "1 generated session per day, transcript import, student accounts, roster tools, and local encrypted storage.",
     sessionLimit: 1,
   },
   {
     tier: "pro" as const,
     name: "Pro",
     price: "$3.99/mo",
-    detail: "Unlimited sessions, online meeting capture, delivery proof, private analytics, and JSON/CSV/print report exports.",
+    detail: "Unlimited sessions, online meeting capture, multi-device cloud sync, delivery proof, private analytics, and JSON/CSV/print report exports.",
     sessionLimit: Number.POSITIVE_INFINITY,
   },
 ];
@@ -93,19 +106,13 @@ let passwordRecoverySessionPromise: Promise<SupabaseSession | null> | null = nul
 export function getBackendStatus(): BackendStatus {
   const supabaseConfigured = Boolean(supabaseUrl && supabaseAnonKey);
   const stripeConfigured = Boolean(stripePaymentLinkUrl);
-  const stripeEmbeddedConfigured = false;
   const stripePaymentLinkConfigured = Boolean(stripePaymentLinkUrl);
   return {
     supabaseConfigured,
     stripeConfigured,
-    stripeEmbeddedConfigured,
     stripePaymentLinkConfigured,
     webReady: supabaseConfigured && stripeConfigured,
   };
-}
-
-export function getStripePaymentLinkUrl() {
-  return stripePaymentLinkUrl;
 }
 
 export function buildStripePaymentLinkUrl({
@@ -124,10 +131,36 @@ export function buildStripePaymentLinkUrl({
   return url.toString();
 }
 
-export function getSupabaseClient() {
+// AbortSignal.timeout only exists from Safari 16, but the build still loads on iOS 15, where calling it would throw.
+function timeoutSignal(ms: number) {
+  if (typeof AbortSignal.timeout === "function") return AbortSignal.timeout(ms);
+  const controller = new AbortController();
+  setTimeout(() => controller.abort(), ms);
+  return controller.signal;
+}
+
+// Auth calls (sign-in, refresh) get the same stall guard as API calls.
+function timedFetch(input: RequestInfo | URL, init?: RequestInit) {
+  return fetch(input, { ...init, signal: init?.signal ?? timeoutSignal(cloudRequestTimeoutMs) });
+}
+
+// Shares one in-flight load but forgets a failed one, so a chunk that failed to download once is fetched again next call.
+export function memoizeUntilRejected<T>(load: () => Promise<T>) {
+  let pending: Promise<T> | null = null;
+  return () =>
+    (pending ??= load().catch((error: unknown) => {
+      pending = null;
+      throw error;
+    }));
+}
+
+const importSupabase = memoizeUntilRejected(() => import("@supabase/supabase-js"));
+
+export async function getSupabaseClient() {
   if (supabaseClient) return supabaseClient;
   if (!supabaseUrl || !supabaseAnonKey) return null;
-  supabaseClient = createClient(supabaseUrl, supabaseAnonKey);
+  const { createClient } = await importSupabase();
+  supabaseClient ??= createClient(supabaseUrl, supabaseAnonKey, { global: { fetch: timedFetch } });
   return supabaseClient;
 }
 
@@ -221,16 +254,6 @@ export function isPaidPlan(profile?: BillingProfile | null) {
   );
 }
 
-export function isManualProEmail(email = "") {
-  void email;
-  return false;
-}
-
-export function manualProBillingProfileForEmail(email = ""): BillingProfile | null {
-  void email;
-  return null;
-}
-
 export function isManualProBillingProfile(profile?: BillingProfile | null) {
   return Boolean(profile?.customerId?.startsWith("manual_pro_"));
 }
@@ -246,7 +269,7 @@ export function isStripeBillingPortalUrl(value: unknown): value is string {
 }
 
 export async function getCloudSession() {
-  const client = getSupabaseClient();
+  const client = await getSupabaseClient();
   if (!client) return null;
   const { data } = await client.auth.getSession();
   return data.session ?? null;
@@ -258,7 +281,13 @@ export async function getCloudAuthState() {
 
 function cloudQueueStorage() {
   if (typeof window === "undefined") return null;
-  const storage = window.localStorage;
+  let storage: Storage;
+  try {
+    // Runs at import: browsers that block site storage throw here, which would blank even the public pages.
+    storage = window.localStorage;
+  } catch {
+    return null;
+  }
   if (
     !storage ||
     typeof storage.getItem !== "function" ||
@@ -293,6 +322,12 @@ function isAccountExistsError(error: unknown) {
   );
 }
 
+// Same test as supabase-js isAuthRetryableFetchError, kept off the static import so the client loads lazily.
+// auth-js throws it with status 0 when fetch fails (offline, timeout) and for 5xx answers.
+function isRetryableFetchError(error: unknown) {
+  return typeof error === "object" && error !== null && "__isAuthError" in error && (error as { name?: unknown }).name === "AuthRetryableFetchError";
+}
+
 function isEmailConfirmationError(error: unknown) {
   const text = supabaseErrorText(error);
   const code = typeof error === "object" && error && "code" in error ? String((error as { code?: unknown }).code ?? "") : "";
@@ -325,14 +360,16 @@ function clearSupabaseLocalSessionStorage() {
 // Clear it as soon as this module loads, including while the user is signed out.
 clearLegacyCloudQueue();
 
-export function getQueuedCloudOperationCount() {
-  clearLegacyCloudQueue();
-  return 0;
-}
-
 async function authorizedCloudFetch(path: string, operation: RequestInit, accessToken: string) {
+  const timeoutMs =
+    path === "/api/email/send-recaps"
+      ? recapEmailTimeoutMs
+      : (operation.method ?? "GET").toUpperCase() === "PUT"
+        ? cloudUploadTimeoutMs
+        : cloudRequestTimeoutMs;
   return fetch(path, {
     ...operation,
+    signal: operation.signal ?? timeoutSignal(timeoutMs),
     headers: {
       "Content-Type": "application/json",
       ...(operation.headers ?? {}),
@@ -341,20 +378,18 @@ async function authorizedCloudFetch(path: string, operation: RequestInit, access
   });
 }
 
-export async function flushQueuedCloudRequests() {
-  clearLegacyCloudQueue();
-  return { flushed: 0, remaining: [] };
-}
-
 export async function signIntoCloud(email: string, password: string): Promise<CloudAuthResult> {
   const normalizedEmail = normalizeCloudEmail(email);
   if (!isValidAccountEmail(normalizedEmail)) {
     return { ok: false, code: "invalid_email", message: "Enter a valid email address." };
   }
-  const client = getSupabaseClient();
+  const client = await getSupabaseClient();
   if (!client) return { ok: false, code: "not_configured", message: "Cloud sync is not available in this build." };
   const { data, error } = await client.auth.signInWithPassword({ email: normalizedEmail, password });
   if (error) {
+    if (isRetryableFetchError(error)) {
+      return { ok: false, code: "network_error", message: cloudConnectionMessage };
+    }
     if (isEmailConfirmationError(error)) return emailConfirmationRequiredResult(email);
     if (isInvalidCredentialsError(error)) {
       return {
@@ -365,7 +400,7 @@ export async function signIntoCloud(email: string, password: string): Promise<Cl
     }
     return { ok: false, code: "signin_failed", message: "Unable to sign in to cloud sync right now." };
   }
-  await flushQueuedCloudRequests();
+  clearLegacyCloudQueue();
   return { ok: true, message: "Cloud sync connected.", session: data.session };
 }
 
@@ -374,7 +409,7 @@ export async function createCloudAccount(email: string, password: string, option
   if (!isValidAccountEmail(normalizedEmail)) {
     return { ok: false, code: "invalid_email", message: "Enter a valid email address." };
   }
-  const client = getSupabaseClient();
+  const client = await getSupabaseClient();
   if (!client) return { ok: false, code: "not_configured", message: "Account creation is not available in this build." };
   const redirectUrl = getCloudEmailRedirectUrl(options.redirectRoute ?? "dashboard");
   const { data, error } = await client.auth.signUp({
@@ -402,7 +437,7 @@ export async function createCloudAccount(email: string, password: string, option
     if (isEmailConfirmationError(error)) return emailConfirmationRequiredResult(normalizedEmail, undefined, options.redirectRoute ?? "dashboard");
     return { ok: false, code: "signup_failed", message: "Unable to create a cloud account right now." };
   }
-  await flushQueuedCloudRequests();
+  clearLegacyCloudQueue();
   if (!data.session) {
     return {
       ok: false,
@@ -422,7 +457,7 @@ export async function resendCloudConfirmation(email: string, redirectUrl = getCl
   if (!isValidAccountEmail(normalizedEmail)) {
     return { ok: false, code: "invalid_email", message: "Enter a valid email address." };
   }
-  const client = getSupabaseClient();
+  const client = await getSupabaseClient();
   if (!client) return { ok: false, message: "Cloud email is not available in this build." };
   const { error } = await client.auth.resend({
     type: "signup",
@@ -452,7 +487,7 @@ export async function requestCloudPasswordReset(email: string): Promise<CloudAut
   if (!isValidAccountEmail(normalizedEmail)) {
     return { ok: false, code: "invalid_email", message: "Enter a valid email address." };
   }
-  const client = getSupabaseClient();
+  const client = await getSupabaseClient();
   if (!client) return { ok: false, code: "not_configured", message: "Cloud password reset is not available in this build." };
   await client.auth
     .resetPasswordForEmail(normalizedEmail, {
@@ -472,7 +507,7 @@ export async function updateCloudPassword(newPassword: string): Promise<CloudAut
   if (newPassword.length < 8) {
     return { ok: false, message: "Use at least 8 characters for the new password." };
   }
-  const client = getSupabaseClient();
+  const client = await getSupabaseClient();
   if (!client) return { ok: false, code: "not_configured", message: "Cloud password update is not available in this build." };
   const { error } = await client.auth.updateUser({ password: newPassword });
   if (error) {
@@ -495,10 +530,19 @@ export function getCloudPasswordRecoverySession(): Promise<SupabaseSession | nul
     url.searchParams.get("cloud") === "recovery" ? url.searchParams.get("code") : null;
   if (!implicitAccessToken && !pkceRecoveryCode) return Promise.resolve(null);
 
-  const client = getSupabaseClient();
-  if (!client) return Promise.resolve(null);
+  if (!supabaseClient && (!supabaseUrl || !supabaseAnonKey)) return Promise.resolve(null);
 
-  passwordRecoverySessionPromise = new Promise((resolve) => {
+  passwordRecoverySessionPromise = getSupabaseClient().then((client) => client ? waitForRecoverySession(client, implicitAccessToken, implicitRefreshToken, pkceRecoveryCode) : null);
+  return passwordRecoverySessionPromise;
+}
+
+function waitForRecoverySession(
+  client: SupabaseClient,
+  implicitAccessToken: string | null,
+  implicitRefreshToken: string | null,
+  pkceRecoveryCode: string | null,
+) {
+  return new Promise<SupabaseSession | null>((resolve) => {
     let settled = false;
     let timeoutId: ReturnType<typeof setTimeout> | undefined;
     let subscription: { unsubscribe: () => void } | null = null;
@@ -549,9 +593,9 @@ export function getCloudPasswordRecoverySession(): Promise<SupabaseSession | nul
         })
         .catch(() => finish(null));
     }
-    timeoutId = setTimeout(() => finish(null), 2_000);
+    // Slow school and mobile networks can take several seconds, and the one-time code is spent either way.
+    timeoutId = setTimeout(() => finish(null), 15_000);
   });
-  return passwordRecoverySessionPromise;
 }
 
 export async function requestCloudEmailChange(
@@ -565,7 +609,7 @@ export async function requestCloudEmailChange(
   if (!isValidAccountEmail(normalizedCurrentEmail) || !isValidAccountEmail(normalizedNextEmail)) {
     return { ok: false, code: "invalid_email", message: "Enter a valid email address." };
   }
-  const client = getSupabaseClient();
+  const client = await getSupabaseClient();
   if (!client) return { ok: false, message: "Cloud email changes are not available in this build." };
   const redirectUrl = getCloudEmailRedirectUrl(redirectRoute);
 
@@ -617,7 +661,7 @@ export async function ensureCloudAccount(email: string, password: string, option
   if (signInResult.code === "not_configured" || signInResult.code === "email_confirmation_required") {
     return signInResult;
   }
-  if (signInResult.code !== "invalid_credentials") {
+  if (signInResult.code !== "invalid_credentials" || options.createIfMissing === false) {
     return signInResult;
   }
 
@@ -626,7 +670,7 @@ export async function ensureCloudAccount(email: string, password: string, option
 }
 
 export async function signOutCloud() {
-  const client = getSupabaseClient();
+  const client = await getSupabaseClient();
   try {
     if (client) {
       const result = await client.auth.signOut({ scope: "local" });
@@ -639,8 +683,11 @@ export async function signOutCloud() {
 }
 
 export async function cloudRequest<T>(path: string, options: RequestInit = {}, expectedEmail?: string) {
-  const session = await getCloudSession();
-  const authState = cloudAuthStateFromSession(session);
+  const client = await getSupabaseClient();
+  const sessionResult = client ? await client.auth.getSession() : null;
+  // Offline, an expired token fails to refresh and leaves no session: report the connection, not a sign-out.
+  if (sessionResult?.error && !sessionResult.data.session) throw new Error(cloudConnectionMessage);
+  const authState = cloudAuthStateFromSession(sessionResult?.data.session ?? null);
   if (authState.status === "signed_out") {
     throw new Error("Sign in to cloud sync before continuing.");
   }
@@ -655,16 +702,88 @@ export async function cloudRequest<T>(path: string, options: RequestInit = {}, e
   try {
     response = await authorizedCloudFetch(path, options, authState.accessToken);
   } catch (error) {
-    if (shouldQueueCloudRequest(options.method ?? "GET")) throw new Error("Cloud request failed.");
-    throw error;
+    const name = (error as { name?: unknown } | null)?.name;
+    // status 0: the request may have reached the server, so callers cannot assume it did nothing.
+    throw Object.assign(new Error(name === "TimeoutError" || name === "AbortError" ? cloudTimeoutMessage : cloudConnectionMessage), {
+      status: 0,
+    });
   }
   const data = await response.json().catch(() => ({}));
   if (!response.ok) {
-    throw new Error(data.error || "Cloud request failed. Try again later.");
+    // Vercel answers an oversized body with a non-JSON 413, so map the status rather than the message.
+    const message = response.status === 413 ? workspaceTooLargeMessage : data.error || "Cloud request failed. Try again later.";
+    throw Object.assign(new Error(message), { status: response.status });
   }
   return data as T;
 }
 
+export function isCloudConflictError(error: unknown) {
+  return (error as { status?: unknown } | null)?.status === 409;
+}
+
 export async function getCloudProfile(expectedEmail?: string) {
   return cloudRequest<CloudProfile>("/api/profile", {}, expectedEmail);
+}
+
+// Last cloud-state version this device downloaded or uploaded, per owner. Kept in memory only, so after a
+// reload the first upload asks before replacing the cloud copy.
+const syncedCloudVersions = new Map<string, string>();
+
+export function syncedCloudVersion(email: string) {
+  return syncedCloudVersions.get(normalizeCloudEmail(email));
+}
+
+export function rememberSyncedCloudVersion(email: string, updatedAt?: string | null) {
+  if (updatedAt) syncedCloudVersions.set(normalizeCloudEmail(email), updatedAt);
+  else syncedCloudVersions.delete(normalizeCloudEmail(email));
+}
+
+// PostgREST returns +00:00 timestamps while the PUT reply uses Z, so compare instants.
+export function isSameCloudVersion(left?: string | null, right?: string | null) {
+  if (!left || !right) return !left && !right;
+  return left === right || Date.parse(left) === Date.parse(right);
+}
+
+export async function getCloudWorkspaceState<T extends object>(ownerEmail: string) {
+  return parseCloudWorkspaceResponse<T>(
+    await cloudRequest<{ state: Partial<T>; updatedAt?: string } | null>("/api/cloud-state", {}, ownerEmail),
+  );
+}
+
+/**
+ * Read-modify-write on the cloud copy. The patch is a function of what it reads, so a 409 (another write landed
+ * in between) is safe to retry once from a fresh read. patch returns null to leave the cloud copy alone.
+ * Resolves to the version read and the version written, or undefined when nothing was written.
+ */
+export async function patchCloudWorkspaceState<T extends object>(
+  ownerEmail: string,
+  patch: (remote: Partial<T> | null) => object | null,
+) {
+  for (let attempt = 1; ; attempt += 1) {
+    const snapshot = await getCloudWorkspaceState<T>(ownerEmail);
+    const next = patch(snapshot?.state ?? null);
+    if (!next) return undefined;
+    try {
+      return { readVersion: snapshot?.updatedAt, updatedAt: await putCloudWorkspaceState(ownerEmail, next, snapshot?.updatedAt) };
+    } catch (error) {
+      if (attempt >= 2 || !isCloudConflictError(error)) throw error;
+    }
+  }
+}
+
+/** Conditional write: the server answers 409 unless the cloud copy is still at expectedUpdatedAt (or absent when omitted). */
+export async function putCloudWorkspaceState(ownerEmail: string, state: object, expectedUpdatedAt?: string | null) {
+  const query = expectedUpdatedAt ? `?expectedUpdatedAt=${encodeURIComponent(expectedUpdatedAt)}` : "";
+  const result = await cloudRequest<{ updatedAt?: string }>(
+    `/api/cloud-state${query}`,
+    { method: "PUT", body: JSON.stringify(state) },
+    ownerEmail,
+  );
+  return result.updatedAt;
+}
+
+/** Deletes this account's whole cloud copy. Open to Free accounts so they can remove cloud data they cannot overwrite. */
+export async function deleteCloudWorkspaceState(ownerEmail: string) {
+  await cloudRequest<{ ok: true }>("/api/cloud-state", { method: "DELETE" }, ownerEmail);
+  rememberSyncedCloudVersion(ownerEmail, null);
 }

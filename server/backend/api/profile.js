@@ -1,5 +1,10 @@
 import { assertIpRateLimit, json, methodNotAllowed, readJsonBody, requireUser, sendApiError } from "./_shared.js";
-import { applyManualProGrantToRow, manualProProfileColumns } from "./billing/manual-pro.js";
+import {
+  applyManualProGrantToRow,
+  isManualProCustomerId,
+  isManualProEmail,
+  manualProProfileColumns,
+} from "./billing/manual-pro.js";
 import { validateProfilePatchPayload } from "./validators.js";
 
 const PROFILE_RATE_LIMIT = { endpoint: "profile", limit: 120, windowMs: 60 * 1000 };
@@ -25,7 +30,7 @@ export function profilePatchColumns(payload = {}) {
   return allowed;
 }
 
-async function ensureProfile(supabase, user) {
+export async function ensureProfile(supabase, user, { retried = false } = {}) {
   const requestedRole = user?.user_metadata?.role;
   const initialRole = ["teacher", "student", "individual"].includes(requestedRole) ? requestedRole : "teacher";
   const { data, error } = await supabase
@@ -34,6 +39,25 @@ async function ensureProfile(supabase, user) {
     .eq("id", user.id)
     .maybeSingle();
   if (error) throw error;
+  const authEmail = (user.email || "").trim().toLowerCase();
+  if (data && authEmail && (data.email || "").trim().toLowerCase() !== authEmail) {
+    // Confirmed auth email change: refresh the profile, and drop an owner grant that belonged to the old address.
+    const revokeManualGrant = isManualProCustomerId(data.stripe_customer_id ?? "") && !isManualProEmail(authEmail);
+    const { data: refreshed, error: refreshError } = await supabase
+      .from("classloop_profiles")
+      .update({
+        email: user.email || "",
+        updated_at: new Date().toISOString(),
+        ...(revokeManualGrant
+          ? { plan_tier: "free", subscription_status: "not_configured", stripe_customer_id: null, subscription_id: null, current_period_end: null }
+          : {}),
+      })
+      .eq("id", user.id)
+      .select(profileSelectColumns)
+      .single();
+    if (refreshError) throw refreshError;
+    return applyManualProGrantToRow(refreshed);
+  }
   if (data) return applyManualProGrantToRow(data);
 
   const { data: inserted, error: insertError } = await supabase
@@ -49,6 +73,8 @@ async function ensureProfile(supabase, user) {
     })
     .select(profileSelectColumns)
     .single();
+  // Two first requests race to insert; the loser re-reads the row the winner created.
+  if (insertError?.code === "23505" && !retried) return ensureProfile(supabase, user, { retried: true });
   if (insertError) throw insertError;
   return applyManualProGrantToRow(inserted);
 }

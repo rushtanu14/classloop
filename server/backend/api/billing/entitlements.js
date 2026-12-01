@@ -5,7 +5,8 @@ export function planTierForSubscriptionStatus(tier = "pro", status = "not_config
 }
 
 export function currentPeriodEnd(subscription) {
-  const seconds = subscription?.current_period_end;
+  // Stripe API 2025-03-31+ moved the period end onto subscription items; event payloads may still use the older shape.
+  const seconds = subscription?.current_period_end ?? subscription?.items?.data?.[0]?.current_period_end;
   return typeof seconds === "number" ? new Date(seconds * 1000).toISOString() : null;
 }
 
@@ -30,7 +31,19 @@ export function subscriptionProfilePayload({
 export async function applySubscriptionProfileUpdate(supabase, { userId, customerId, ...details }) {
   const payload = subscriptionProfilePayload({ customerId, ...details });
   const query = supabase.from("classloop_profiles").update(payload);
-  const { error } = userId ? await query.eq("id", userId) : await query.eq("stripe_customer_id", customerId);
+  // A payer-supplied user id must not take over a profile that a different customer is paying for.
+  const target = userId
+    ? query
+        .eq("id", userId)
+        .or(`stripe_customer_id.is.null,stripe_customer_id.eq.${customerId},subscription_status.not.in.(active,canceling)`)
+    : query.eq("stripe_customer_id", customerId);
+  // A late event for an older subscription on the same customer must not downgrade a profile paying for a newer one.
+  const guarded = paidSubscriptionStatuses.has(payload.subscription_status)
+    ? target
+    : target.or(
+        `subscription_id.is.null,subscription_id.eq.${details.subscriptionId},subscription_status.not.in.(active,canceling)`,
+      );
+  const { data, error } = await guarded.select("id");
   if (error) throw error;
-  return payload;
+  return { payload, matched: data?.length ?? 0 };
 }

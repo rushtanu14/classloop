@@ -2,7 +2,9 @@
 
 ## Core paths
 
-- `src/App.tsx`: routing, boot/auth/persistence, pages, publishing, analytics, and billing UI.
+- `src/App.tsx`: routing, boot/auth/persistence and local-storage encryption.
+- `src/app/`: shared UI types, helpers, persistence, and small shared components.
+- `src/features/`: pages and flows (landing, auth, dashboard, import, review/publish, classes, student, personal, analytics/report, sync/billing, settings).
 - `src/data.ts`: roster/transcript parsing and generated sessions.
 - `src/types.ts`: classroom and personal records.
 - `src/cloud*.ts`: Supabase auth, offline conflicts, and owner-scoped workspace conversion.

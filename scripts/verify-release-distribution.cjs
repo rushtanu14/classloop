@@ -251,8 +251,11 @@ function verifyCleanHostEvidence(packagedTargets) {
     if (!/test:desktop:first-run/.test(check.command || "")) {
       fail(`${target.label} clean-host evidence must record the npm run test:desktop:first-run command that passed.`);
     }
-    if (!check.artifact) {
-      fail(`${target.label} clean-host evidence must name the installer or unpacked artifact that was tested.`);
+    const knownArtifacts = [...target.artifacts, target.executable, target.appPath].filter(Boolean);
+    if (!knownArtifacts.includes(check.artifact)) {
+      fail(
+        `${target.label} clean-host evidence must name the installer or unpacked artifact that was tested, one of: ${knownArtifacts.join(", ")}.`,
+      );
     }
     console.log(`PASS ${target.label} clean-host first-run evidence`);
   });
@@ -276,7 +279,8 @@ function main() {
   if (!packagedTargets.length) {
     fail("No packaged release artifacts found. Run the package scripts before distribution verification.");
   }
-  if (!packagedTargets.some((target) => target.id === "macos-arm64")) {
+  // Swift macOS artifacts can only be packaged on macOS; Windows/Linux hosts verify their own installers.
+  if (process.platform === "darwin" && !packagedTargets.some((target) => target.id === "macos-arm64")) {
     fail("Missing Swift macOS arm64 release artifacts. Run npm run package:mac before distribution verification.");
   }
 

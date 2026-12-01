@@ -7,8 +7,10 @@ coverage
 .git
 .DS_Store
 *.log
-.env.local
-.env.*.local
+.env
+.env.*
+!.env.example
 .classloop-data.json
+.classloop-data.json.tmp
 .classloop-storage-key
 .classloop-integrations.json

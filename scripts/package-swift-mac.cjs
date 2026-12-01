@@ -54,16 +54,6 @@ function copyRecursive(source, destination) {
   fs.cpSync(source, destination, { recursive: true });
 }
 
-function findSwiftExecutable() {
-  const candidates = [
-    path.join(swiftPackagePath, ".build", "release", "ClassLoopSwift"),
-    path.join(swiftPackagePath, ".build", "arm64-apple-macosx", "release", "ClassLoopSwift"),
-    path.join(swiftPackagePath, ".build", "debug", "ClassLoopSwift"),
-    path.join(swiftPackagePath, ".build", "arm64-apple-macosx", "debug", "ClassLoopSwift"),
-  ];
-  return candidates.find((candidate) => fs.existsSync(candidate));
-}
-
 function plistEscape(value) {
   return String(value)
     .replaceAll("&", "&amp;")
@@ -107,12 +97,8 @@ function writeInfoPlist() {
   <dict>
     <key>NSAllowsLocalNetworking</key>
     <true/>
-    <key>NSAllowsArbitraryLoadsInWebContent</key>
-    <true/>
   </dict>
   <key>NSSupportsAutomaticTermination</key>
-  <true/>
-  <key>NSSupportsSuddenTermination</key>
   <true/>
 </dict>
 </plist>
@@ -127,13 +113,16 @@ function packageApp() {
     fail("Missing dist/index.html. Run npm run package:prepare before Swift macOS packaging.");
   }
 
-  run("swift", ["build", "--package-path", swiftPackagePath], "Swift app build", {
+  const swiftBuildArgs = ["build", "-c", "release", "--arch", "arm64", "--package-path", swiftPackagePath];
+  run("swift", swiftBuildArgs, "Swift app build", {
     stdio: "inherit",
   });
 
-  const swiftExecutable = findSwiftExecutable();
-  if (!swiftExecutable) {
-    fail("Could not find the compiled ClassLoopSwift executable after swift build.");
+  // Ask SwiftPM where this exact configuration landed instead of guessing (a stale or debug binary could ship).
+  const binPath = run("swift", [...swiftBuildArgs, "--show-bin-path"], "Swift bin path lookup").trim().split("\n")[0];
+  const swiftExecutable = path.join(binPath, "ClassLoopSwift");
+  if (!fs.existsSync(swiftExecutable)) {
+    fail(`Could not find the compiled ClassLoopSwift executable at ${swiftExecutable}.`);
   }
 
   fs.rmSync(appPath, { recursive: true, force: true });

@@ -1,7 +1,10 @@
 const fs = require("fs");
+const http = require("http");
 const os = require("os");
 const path = require("path");
+const { spawn } = require("child_process");
 const { _electron: electron } = require("playwright");
+const electronBinary = require("electron");
 
 const rootDir = path.resolve(__dirname, "..");
 const dataFileName = ".classloop-data.json";
@@ -126,6 +129,59 @@ async function apiState(page, method = "GET", payload) {
   );
 }
 
+// Node's http client can send a raw path and a foreign Host header, which the window's fetch cannot.
+function rawStatus(port, requestPath, headers = {}) {
+  return new Promise((resolve, reject) => {
+    const request = http.request({ host: "127.0.0.1", port, path: requestPath, headers }, (response) => {
+      response.resume();
+      response.on("end", () => resolve(response.statusCode));
+    });
+    request.on("error", reject);
+    request.end();
+  });
+}
+
+async function expectLocalServerHardening(page) {
+  const workers = await page.evaluate(async () => (await navigator.serviceWorker.getRegistrations()).length);
+  if (workers !== 0) {
+    throw new Error(`The desktop app registered ${workers} service worker(s) on its per-launch origin.`);
+  }
+
+  const { port } = new URL(page.url());
+  for (const badPath of ["/%", "//"]) {
+    const status = await rawStatus(port, badPath);
+    if (status !== 400) throw new Error(`Malformed request ${badPath} should answer 400, got ${status}.`);
+  }
+  const rebound = await rawStatus(port, "/api/state", { Host: `rebind.example:${port}` });
+  if (rebound !== 403) throw new Error(`A foreign Host header should be rejected with 403, got ${rebound}.`);
+
+  const statuses = await page.evaluate(() =>
+    Promise.all(Array.from({ length: 260 }, () => fetch("/api/state").then((response) => response.status))),
+  );
+  const throttled = statuses.filter((status) => status !== 200);
+  if (throttled.length) {
+    throw new Error(`Frequent /api/state requests must not be rate limited, got statuses ${[...new Set(throttled)].join(", ")}.`);
+  }
+  await expectEmptyWorkspace(page, "after malformed, foreign-host and burst requests");
+}
+
+async function expectSecondInstanceQuits(userDataDir) {
+  const second = spawn(electronBinary, [rootDir], {
+    cwd: rootDir,
+    env: { ...process.env, CLASSLOOP_USER_DATA_DIR: userDataDir },
+    stdio: "ignore",
+  });
+  try {
+    await withTimeout(
+      new Promise((resolve) => second.once("exit", resolve)),
+      20_000,
+      "A second ClassLoop process kept running against the same data folder; the single-instance lock is missing.",
+    );
+  } finally {
+    if (second.exitCode === null && second.signalCode === null) second.kill("SIGKILL");
+  }
+}
+
 async function waitForSessionTitle(page, title, timeoutMs = 5_000) {
   const startedAt = Date.now();
   let lastRead;
@@ -245,6 +301,8 @@ async function run() {
   const dataKeyFile = path.join(userDataDir, dataKeyFileName);
   const backupFile = path.join(userDataDir, `${dataFileName}.backup`);
   const expected = sampleState();
+  // Over 200 KB of multi-byte text, so characters straddle the request's socket chunks.
+  expected.sessions[0].transcript += ` ${"José — 你好 🎉 ".repeat(12_000)}`;
   let classloop;
 
   try {
@@ -252,9 +310,12 @@ async function run() {
     await expectEmptyWorkspace(classloop.page, "on initial read");
     await wait(750);
     await expectEmptyWorkspace(classloop.page, "after startup sync settled");
+    await expectLocalServerHardening(classloop.page);
+    await expectSecondInstanceQuits(userDataDir);
 
     const writeResult = await apiState(classloop.page, "PUT", expected);
-    if (writeResult.status !== 200 || writeResult.body.sessions?.[0]?.title !== expected.sessions[0].title) {
+    // PUT answers with a small acknowledgement; the follow-up GET reads the saved workspace back.
+    if (writeResult.status !== 200 || writeResult.body.ok !== true || writeResult.body.sessions !== undefined) {
       throw new Error(`Expected state write to succeed, got status ${writeResult.status}: ${JSON.stringify(writeResult.body)}`);
     }
     await waitForFile(dataFile);
@@ -279,6 +340,9 @@ async function run() {
     ) {
       throw new Error(`Expected encrypted state to decrypt through /api/state, got status ${decryptedRead.status}.`);
     }
+    if (decryptedRead.body.sessions[0].transcript !== expected.sessions[0].transcript) {
+      throw new Error("Multi-byte transcript text did not round-trip exactly through the desktop state API.");
+    }
     await wait(750);
     const stableRead = await apiState(classloop.page);
     if (stableRead.status !== 200 || stableRead.body.sessions?.[0]?.title !== expected.sessions[0].title) {
@@ -293,6 +357,9 @@ async function run() {
     const relaunchRead = await waitForSessionTitle(classloop.page, expected.sessions[0].title);
     if (relaunchRead.status !== 200 || relaunchRead.body.sessions?.[0]?.title !== expected.sessions[0].title) {
       throw new Error(`Relaunch did not recover the encrypted desktop state: ${JSON.stringify(relaunchRead.body)}`);
+    }
+    if (relaunchRead.body.sessions[0].transcript !== expected.sessions[0].transcript) {
+      throw new Error("Multi-byte transcript text did not survive an app relaunch exactly.");
     }
     await close(classloop.app);
     classloop = null;
@@ -330,7 +397,9 @@ async function run() {
       throw new Error(`Restored encrypted backup did not load correctly: ${JSON.stringify(restoredRead.body)}`);
     }
 
-    console.log("Desktop state smoke passed: encrypted write/read, crash-corrupt read-only lock, and backup restore.");
+    console.log(
+      "Desktop state smoke passed: local server hardening, single-instance lock, encrypted multi-byte write/read, crash-corrupt read-only lock, and backup restore.",
+    );
   } finally {
     await close(classloop?.app);
     fs.rmSync(userDataDir, { recursive: true, force: true });

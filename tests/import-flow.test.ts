@@ -2089,6 +2089,16 @@ Danny Reyes: Why do we subtract three first?`,
   assertEqual(mayaStatus("Jalen Thompson: Maya was absent yesterday, so I shared my notes."), "present", "yesterday's absence is not today's");
   assertEqual(mayaStatus("Ms. Rivera: Maya is absent.\nMaya Chen: Sorry, I just joined! I think it's 12."), "present", "a student who spoke is present");
   assertEqual(mayaStatus("Ms. Rivera: Maya was absent, so she needs the recap."), "absent", "'Maya was absent' still marks her absent");
+  assertEqual(mayaStatus("Ms. Rivera: Maya is absent, so send her last week's notes."), "absent", "a later 'last' does not cancel today's absence");
+  const late = createGeneratedSession({
+    title: "Late question",
+    template: "General classroom",
+    transcript: "Ms. Rivera: Is Maya late?\nJalen Thompson: I think so.",
+    notes: "",
+    roster,
+    resources: "",
+  });
+  assertEqual(late.attendance[studentNamed(late, "Maya Chen")], "present", "a question is not a late signal");
 }
 
 {
@@ -2101,17 +2111,19 @@ Danny Reyes: Why do we subtract three first?`,
     roster: `Maya Chen, maya@x.edu
 Jalen Thompson, jalen@x.edu
 Jordan Lee
+Jordan Two Bulls
 Total Enrolled
 Exported From Google Classroom
 Last Updated Monday
 Algebra Two Honors
 Room Change Pending
-Page One`,
+Page One
+Page 2 of 3`,
     resources: "",
   });
   assertEqual(
     footerSession.students.map((student) => student.name).join(" | "),
-    "Maya Chen | Jalen Thompson | Jordan Lee",
+    "Maya Chen | Jalen Thompson | Jordan Lee | Jordan Two Bulls",
     "footer lines should not become students",
   );
 }
@@ -2132,6 +2144,8 @@ Page One`,
   assertEqual(dueFor("Ms. Rivera: Homework: keep working on today's practice set."), "2026-05-01", "'on today's' is not a due date");
   assertEqual(dueFor("Ms. Rivera: Homework: focus on Monday's notes."), "2026-05-01", "'on Monday's' is not a due date");
   assertEqual(dueFor("Ms. Rivera: Homework: the fractions worksheet is due today."), "2026-04-28", "'due today' is the session day");
+  assertEqual(dueFor("Ms. Rivera: Homework for Thursday's class: read chapter 3."), "2026-04-30", "'for Thursday's class' is the deadline");
+  assertEqual(dueFor("Ms. Rivera: Homework: the worksheet is due tomorrow's class."), "2026-04-29", "'due tomorrow's class' is the deadline");
 }
 
 {

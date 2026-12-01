@@ -752,11 +752,12 @@ function nextFriday(now: Date) {
 }
 
 // "Homework for Thursday", "Due Friday", "due tomorrow" or "by 5/1" in the chosen assignment line, counted from the
-// session day; next Friday when the line names no day. "Homework for today" and "today's practice" name the
-// lesson, not the deadline, so today counts only after "due" or "by", and possessives never count.
+// session day; next Friday when the line names no day. "Homework for today" and "on Monday's notes" name the
+// lesson, not the deadline: today counts only after "due" or "by", and after other words a possessive day
+// counts only when it names a class ("for Thursday's class").
 function dueDateFromAssignment(assignment: string, now: Date) {
   const match = assignment.match(
-    /\b(?:due|by|for|before|on)\s+(?:(?:next|this)\s+)?(sunday|monday|tuesday|wednesday|thursday|friday|saturday|tomorrow|\d{1,2}\/\d{1,2})\b(?!['’]s)|\b(?:due|by)\s+(today)\b(?!['’]s)/i,
+    /\b(?:due|by)\s+(?:(?:next|this)\s+)?(sunday|monday|tuesday|wednesday|thursday|friday|saturday|tomorrow|today|\d{1,2}\/\d{1,2})\b|\b(?:for|before|on)\s+(?:(?:next|this)\s+)?(sunday|monday|tuesday|wednesday|thursday|friday|saturday|tomorrow|\d{1,2}\/\d{1,2})\b(?!['’]s(?!\s+(?:class|lesson|session|period|meeting)\b))/i,
   );
   const day = (match?.[1] ?? match?.[2])?.toLowerCase();
   if (!day) return nextFriday(now);
@@ -933,10 +934,11 @@ function isRosterLabelLine(line: string) {
   if (line.includes("@")) return false;
   const tokens = normalizeSpeakerName(line).split(" ").filter(Boolean);
   return (
+    /^page\s+(?:\d+|one|two|three|four|five|six|seven|eight|nine|ten)(?:\s+of\s+\S+)?$/i.test(line.trim()) ||
     tokens.some((token) =>
       /^(?:roster|export|class|club|group|section|program|homeroom|advisory|cohort|period|course)$/.test(token) ||
-      // Footers and notes ("Total Enrolled", "Last Updated Monday", "Algebra Two Honors", "Page One"); no real name uses these words.
-      /^(?:total|enrolled|enrollment|exported|classroom|updated|honors|pending|one|two|three|four|five|six|seven|eight|nine)$/.test(token),
+      // Footers and notes ("Total Enrolled", "Last Updated Monday", "Algebra Two Honors"); no real name uses these words.
+      /^(?:total|enrolled|enrollment|exported|classroom|updated|honors|pending)$/.test(token),
     ) ||
     tokens.every((token) => /^(?:first|last|full|given|family|surname|preferred|student|students|name|names|email|e|mail|address|alias|aliases|id|no|number)$/.test(token))
   );
@@ -1815,7 +1817,7 @@ type AttendanceSignal = "absent" | "late" | "quiet";
 function attendanceSignalLine(lines: string[], labels: string[], signal: AttendanceSignal) {
   const name = `(?<![\\p{L}\\p{N}])(?:${labels.map((label) => escapeRegExp(label).replace(/\s+/g, "\\s+")).join("|")})(?![\\p{L}\\p{N}])`;
   const direct = new RegExp(
-    `${name}(?:\\s+(?:is|was))?\\s+${signal}(?![\\p{L}\\p{N}])(?![^.;!?\\n]*(?:\\?|\\b(?:yesterday|last)\\b))`,
+    `${name}(?:\\s+(?:is|was))?\\s+${signal}(?![\\p{L}\\p{N}])(?![^.;!?\\n]*\\?)(?!\\s+(?:yesterday|last)(?![\\p{L}\\p{N}]))`,
     "iu",
   );
   const listed = new RegExp(`(?<![\\p{L}\\p{N}])${signal}\\s*:[^\\n.;!?]*?${name}`, "iu");

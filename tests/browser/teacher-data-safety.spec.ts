@@ -336,6 +336,7 @@ Minutes:
     await uploadRosterCsv(page, "renamed.csv", "Name,Email\nMaya Rivera,maya.new@classloop.demo\nAarav Patel,aarav@classloop.demo\n");
     await expect(page.getByRole("status").filter({ hasText: /Imported 2 students from renamed.csv/ })).toBeVisible();
     await expect(mayaRow.locator(".roster-name-field input")).toHaveValue("Maya Rivera");
+    await expect(mayaRow.locator(".roster-aliases-field input")).toHaveValue(/Maya Chen/);
     await page.getByRole("tab", { name: /follow-up/i }).click();
     const renamedCard = page.locator(".followup-card").filter({ hasText: "Maya Rivera" });
     await expect(renamedCard.getByLabel(/personal reminder/i)).toHaveValue("Keep this reminder through the import.");

@@ -2327,7 +2327,12 @@ function mergeImportedRoster(current: Student[], imported: Student[]) {
           ...existing,
           name: row.name,
           email: row.email,
-          aliases: uniqueText([...(existing.aliases ?? []), ...(row.aliases ?? [])]),
+          // The old name stays an alias so older transcripts still match and MCP redaction still hides it.
+          aliases: uniqueText([
+            ...(existing.aliases ?? []),
+            ...(row.aliases ?? []),
+            ...(existing.name.trim().toLowerCase() !== row.name.trim().toLowerCase() ? [existing.name] : []),
+          ]),
           // Same rule as the email input: a new email drops the old account link, so the old account loses access.
           ...(existing.linkedAccountEmail && normalizeEmail(existing.linkedAccountEmail) !== row.email
             ? { linkedAccountEmail: "" }

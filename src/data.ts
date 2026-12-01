@@ -1824,9 +1824,13 @@ type AttendanceSignal = "absent" | "late" | "quiet";
 
 // "Maya is absent", "Maya Chen absent", "Priya was quiet" or "Absent: Ethan, Maya", with Unicode word boundaries,
 // so "Isabella is absent" does not mark Ella and "Maya later explained" is not "late". Returns the real line.
+// A question ("Is Maya absent today?") or a past mention ("Maya was absent yesterday") is not a signal.
 function attendanceSignalLine(lines: string[], labels: string[], signal: AttendanceSignal) {
   const name = `(?<![\\p{L}\\p{N}])(?:${labels.map((label) => escapeRegExp(label).replace(/\s+/g, "\\s+")).join("|")})(?![\\p{L}\\p{N}])`;
-  const direct = new RegExp(`${name}(?:\\s+(?:is|was))?\\s+${signal}(?![\\p{L}\\p{N}])`, "iu");
+  const direct = new RegExp(
+    `${name}(?:\\s+(?:is|was))?\\s+${signal}(?![\\p{L}\\p{N}])(?![^.;!?\\n]*(?:\\?|\\b(?:yesterday|last)\\b))`,
+    "iu",
+  );
   const listed = new RegExp(`(?<![\\p{L}\\p{N}])${signal}\\s*:[^\\n.;!?]*?${name}`, "iu");
   return lines.find((line) => direct.test(line) || listed.test(line));
 }
@@ -1911,13 +1915,15 @@ export function createGeneratedSession(input: ImportDraftInput): Session {
   const essentialQuestions = generateEssentialQuestions(sessionText, topics, dueDate);
 
   const nameLabels = new Map(roster.map((student) => [student.id, studentNameLabels(student, roster)]));
+  // A student with their own speaker lines was in class, whatever another line says about absence.
+  const speakingStudentIds = new Set(speakerLines.map((line) => resolveSpeaker(line.speaker).studentId));
   const signalLines = new Map(
     roster.map((student) => {
       const labels = nameLabels.get(student.id) ?? [student.name];
       return [
         student.id,
         {
-          absent: attendanceSignalLine(sessionLines, labels, "absent"),
+          absent: speakingStudentIds.has(student.id) ? undefined : attendanceSignalLine(sessionLines, labels, "absent"),
           late: attendanceSignalLine(sessionLines, labels, "late"),
           quiet: attendanceSignalLine(sessionLines, labels, "quiet"),
         },

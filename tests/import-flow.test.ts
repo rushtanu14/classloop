@@ -2077,4 +2077,17 @@ Danny Reyes: Why do we subtract three first?`,
   assertEqual(idsFor("José García, jose@x.edu")["José García"], "jose-garcia", "accented names should fold to the plain id");
 }
 
+{
+  // review-3: a question or a past absence is not today's absence, and a student who spoke is present.
+  const roster = "Maya Chen, maya@x.edu\nJalen Thompson, jalen@x.edu";
+  const mayaStatus = (transcript: string) => {
+    const session = createGeneratedSession({ title: "Absence mentions", template: "General classroom", transcript, notes: "", roster, resources: "" });
+    return session.attendance[studentNamed(session, "Maya Chen")];
+  };
+  assertEqual(mayaStatus("Ms. Rivera: Is Maya absent today?\nJalen Thompson: I think so."), "present", "a question is not an absence");
+  assertEqual(mayaStatus("Jalen Thompson: Maya was absent yesterday, so I shared my notes."), "present", "yesterday's absence is not today's");
+  assertEqual(mayaStatus("Ms. Rivera: Maya is absent.\nMaya Chen: Sorry, I just joined! I think it's 12."), "present", "a student who spoke is present");
+  assertEqual(mayaStatus("Ms. Rivera: Maya was absent, so she needs the recap."), "absent", "'Maya was absent' still marks her absent");
+}
+
 console.log("import flow tests passed");

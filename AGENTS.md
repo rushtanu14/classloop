@@ -2,7 +2,7 @@
 
 ## Project Overview
 
-ClassLoop is a desktop and mobile-web classroom follow-up platform (Electron + React + hosted PWA shell) that transforms messy class inputs—transcripts, notes, rosters, and resource links—into structured teacher review workflows and student-facing follow-up dashboards.
+ClassLoop is a desktop and mobile-web classroom follow-up platform (React web UI inside a Swift macOS app, an Electron app for Windows/Linux, and a hosted PWA shell) that transforms messy class inputs—transcripts, notes, rosters, and resource links—into structured teacher review workflows and student-facing follow-up dashboards.
 
 **Naming**: ClassLoop is the current product name and should appear consistently across product, app, website, billing, release, and support surfaces.
 
@@ -10,7 +10,7 @@ ClassLoop is a desktop and mobile-web classroom follow-up platform (Electron + R
 
 **Product ambition**: ClassLoop should feel as effortlessly useful as Granola-style meeting memory, but broader and more helpful for education: not just notes, but a classroom continuity layer that saves teachers time and gives every student clear next steps.
 
-**Tech Stack**: Electron (desktop), React 18, TypeScript, Vite (build), Vitest (tests).
+**Tech Stack**: SwiftUI + WebKit (macOS desktop), Electron (Windows/Linux desktop and legacy Mac fallback), React 18, TypeScript, Vite (build), plain CSS, node test scripts + Playwright (tests). Node.js 24.x is required (`package.json` engines; CI uses Node 24).
 
 **Branch policy**: `main` is the only active product branch. The former `codex/audio-session-improvements` work has been promoted into `main` and should not be treated as a separate active branch unless the user explicitly creates a new branch.
 
@@ -20,14 +20,15 @@ ClassLoop is a desktop and mobile-web classroom follow-up platform (Electron + R
 |------|---------|
 | **Run desktop app** | `./run.sh` |
 | **Dev server** | `npm run dev` |
-| **Build** | `npm run build` |
+| **Build** | `npm run build` (writes `dist/`, which is not tracked; build before packaging or `npm start`) |
 | **Test import flow** | `npm run test:import` |
 | **Browser tests** | `npm run test:browser` |
 | **Hosted web test** | `npm run test:web` |
 | **Package macOS app** | `npm run package:mac` |
 | **Package Windows app** | `npm run package:win` |
 | **Package Linux app** | `npm run package:linux` |
-| **Lint/type check** | `tsc` |
+| **Unit/security suites** | `npm run test:unit` |
+| **Lint/type check** | `npm run lint` (TypeScript type check; no ESLint) |
 
 **Demo Accounts**:
 - Teacher: `teacher@classloop.demo` / `classloop-teacher`
@@ -47,9 +48,11 @@ ClassLoop
 │   ├── data.ts              # Core parsing: transcript → structured session data
 │   ├── types.ts             # Session, Student, Participation, ActionItem, etc.
 │   ├── main.tsx             # React entry point
-│   └── styles.css           # Tailwind + custom (green education theme)
+│   └── styles.css           # Plain CSS with theme tokens (four presets)
 ├── desktop/
-│   └── main.cjs             # Electron main process, window creation
+│   └── main.cjs             # Electron main process (Windows/Linux, legacy Mac fallback)
+├── macos-swift/             # Swift macOS app that hosts the built dist/
+├── server/backend/api/      # Hosted API handlers (api/index.js dispatches /api/*)
 ├── public/                  # Static assets
 │   ├── manifest.webmanifest # Hosted mobile/PWA install metadata
 │   └── sw.js                # Browser shell cache; skips /api/*
@@ -93,7 +96,7 @@ ClassLoop
 - **Speaker normalization**: Converts `Student (Jalen Thompson)` → `jalen thompson` → matched to roster
 - **Metadata skipping**: Ignores lines like `CLASS ROSTER —`, `#Student NameEmail`, `Mr. Agrawal | Period 4`, teacher names (Ms. Rivera)
 - **Unmatched participant tracking**: Captures names not in roster for teacher review (e.g., guests, substitutes)
-- **Confidence scoring**: Marks participation with confidence level (1.0 = exact match, 0.5 = fuzzy match)
+- **Confidence scoring**: `participationConfidence` in `src/data.ts` gives 0.86 to a matched speaker line, 0.62 to chat lines, 0.42 to ambiguous generic speakers, and lower values when import warnings apply; events under 0.75 are left for teacher review
 
 **Sample test case** (from `tests/import-flow.test.ts`):
 ```
@@ -124,7 +127,7 @@ Core domain models:
 **Views**:
 1. **Sign-in** (teacher/student)
 2. **Teacher dashboard**: List of sessions, import button
-3. **Import flow**: 
+3. **Import flow**:
    - Paste transcript → roster → notes → resources
    - Template selection (General Classroom, Math review, CS workshop, etc.)
    - Live preview of parsed students & participation
@@ -133,7 +136,7 @@ Core domain models:
 6. **Analytics**: Attendance, participation distribution, quiet students, overdue work
 
 **UI patterns**:
-- Green education-focused color scheme (#10b981 primary, white surfaces)
+- `#0f766e` teal primary, four theme presets, and a user-selectable accent (Appearance page)
 - Responsive grid layout (sidebar for navigation, main content area)
 - Real-time parsing feedback (unmatched participants flagged)
 - Teacher-facing controls: edit, approve, publish workflow
@@ -149,12 +152,16 @@ Keep external services free-first and narrow:
 
 ## Hosted Backend / Freemium Notes
 
-- Hosted multi-device sync is scaffolded with Supabase Auth, `api/cloud-state.js`, and `supabase/schema.sql`.
-- Paid access is scaffolded with Stripe Checkout plus `api/billing/webhook.js`; the webhook updates `classloop_profiles` so entitlements are server-owned.
+- API handlers live in `server/backend/api/`; Vercel rewrites `/api/*` to the single dispatcher `api/index.js`. Files such as `api/cloud-state.js` are one-line re-exports.
+- Hosted multi-device sync uses Supabase Auth, `server/backend/api/cloud-state.js`, and `supabase/schema.sql`. A PUT is a compare-and-swap on the `updatedAt` the device last saw and answers 409 when another device saved first; the app then asks before replacing the cloud copy. Sensitive cloud writes are never queued for offline replay.
+- Cloud sync uploads and Filestack resource uploads are Pro-only and enforced on the server (403 for Free). Free accounts can still download an existing cloud copy.
+- Paid access uses the Stripe Payment Link (`VITE_STRIPE_PAYMENT_LINK_URL`) with `server/backend/api/billing/checkout.js` as a Checkout Session fallback. The signed webhook (`server/backend/api/billing/webhook.js`) updates `classloop_profiles`, so entitlements are server-owned, and it grants Pro only for subscriptions on a price listed in `STRIPE_PRO_PRICE_ID`.
+- `vercel.json` sends a Content-Security-Policy on every non-API route. A new browser-side origin (a fetch target, script, frame, or font host) must be added to that header or the hosted app will block it.
+- The Composio provider routes (`/api/integrations/{connect,connections,records,import-preview}`) answer 404 unless `CLASSLOOP_INTERNAL_INTEGRATIONS=1`, and the Integrations page renders only in a Vite dev build with `VITE_CLASSLOOP_INTERNAL_INTEGRATION_UI=1`. Treat both as internal tooling, not a teacher feature.
 - The local desktop app must remain useful without Supabase or Stripe credentials.
-- Free tier target: 1 generated session per day, transcript import, CSV import/export, student portal preview, and local desktop storage.
-- Pro target: `$3.99/month` for unlimited sessions, online meeting capture, multi-device cloud login/sync, delivery logs, privacy exports, and advanced reports.
-- Never commit `.env.local`; use `.env.example` as the setup checklist.
+- Free tier (`planCatalog` in `src/cloud.ts`): `$0`, 1 generated session per day, transcript import, student accounts, recap email delivery, roster tools, CSV import/export, student portal preview, and local encrypted desktop storage.
+- Pro tier: `$3.99/month` for unlimited sessions, online meeting capture, multi-device cloud sync, Filestack resource uploads, delivery proof, private analytics, and JSON/CSV/print report exports.
+- Never commit `.env.local` (git and Vercel ignore every `.env.*` except `.env.example`); use `.env.example` as the setup checklist. Operator setup that changed in the 2026 remediation is listed in README.md under "Operator Notes".
 
 ## Real Session Example
 
@@ -172,14 +179,14 @@ Transcript excerpt:
   [00:00:57] Student (Priya Mehta): Is it like... a set of steps to solve a problem?
   [00:01:02] Ms. Rivera: Yes! Exactly. A sequence of instructions.
   [00:01:14] Student (Jalen Thompson): [Chat] TikTok algorithm lol
-  [00:02:01] Ms. Rivera: Your task is to write out the steps to make a peanut butter 
+  [00:02:01] Ms. Rivera: Your task is to write out the steps to make a peanut butter
                and jelly sandwich as if you were programming a robot. Be super literal.
-  [00:10:22] Ms. Rivera: Okay welcome back! Let's hear from a few groups. 
+  [00:10:22] Ms. Rivera: Okay welcome back! Let's hear from a few groups.
                Group 2, Keisha — can you share what your group came up with?
   [00:10:31] Student (Keisha Brown): Okay so we wrote: Step 1 — Pick up the bread bag...
   [00:10:55] Ms. Rivera: This is what we call the precision problem in programming...
   [00:11:48] Student (Priya Mehta): Break it into smaller parts?
-  [00:11:51] Ms. Rivera: Yes. We decompose it. ...each can be its own function. 
+  [00:11:51] Ms. Rivera: Yes. We decompose it. ...each can be its own function.
                This maps directly to how we'll write Python functions next week.
   [00:12:13] Ms. Rivera: I want to do a quick Nearpod poll before we wrap up.
   [00:12:55] Ms. Rivera: Okay I'm seeing responses come in... 78% of you said B — directions...
@@ -194,42 +201,42 @@ Session {
   title: "CS4All Intro to Computational Thinking — Demo Session"
   type: "CS workshop"
   students: [18 students: Aaliyah Carter, Danny Reyes, ..., Lena Wu]
-  
+
   participationEvents: [
-    { studentId: "priya-mehta", type: "answered_question", 
-      text: "Is it like... a set of steps to solve a problem?", confidence: 1.0 },
-    { studentId: "jalen-thompson", type: "chat", 
-      text: "TikTok algorithm lol", confidence: 1.0 },
-    { studentId: "keisha-brown", type: "answered_question", 
-      text: "Okay so we wrote: Step 1 — Pick up the bread bag...", confidence: 1.0 },
+    { studentId: "priya-mehta", type: "answered_question",
+      text: "Is it like... a set of steps to solve a problem?", confidence: 0.86 },
+    { studentId: "jalen-thompson", type: "chat",
+      text: "TikTok algorithm lol", confidence: 0.62 },
+    { studentId: "keisha-brown", type: "answered_question",
+      text: "Okay so we wrote: Step 1 — Pick up the bread bag...", confidence: 0.86 },
     // 15 more events
   ]
-  
+
   actionItems: [
-    { title: "Algorithm Design Worksheet", 
+    { title: "Algorithm Design Worksheet",
       description: "Everyday Algorithms — pick 2 of 3 problems with flowcharts",
       dueDate: "2026-04-30", source: "transcript" },
-    { title: "Unit 2 Reflection (Overdue)", 
+    { title: "Unit 2 Reflection (Overdue)",
       description: "Now past due and affecting grade",
       dueDate: "before 2026-04-28", status: "overdue", source: "transcript" },
     { title: "Marcus Williams — Follow-up: Exit Ticket from Last Thursday",
       description: "Forgot to complete. Come see Ms. Rivera.",
       dueDate: "2026-04-28", source: "transcript" }
   ]
-  
+
   resources: [
-    { title: "Algorithm Concepts", 
-      url: "https://www.youtube.com/watch?v=6hfOvs8pY1k", 
+    { title: "Algorithm Concepts",
+      url: "https://www.youtube.com/watch?v=6hfOvs8pY1k",
       type: "video", relatedTopic: "Algorithm Basics" },
-    { title: "Problem Decomposition", 
-      url: "https://www.youtube.com/watch?v=QXjU9qTsYCc", 
+    { title: "Problem Decomposition",
+      url: "https://www.youtube.com/watch?v=QXjU9qTsYCc",
       type: "video", relatedTopic: "Decomposition" }
   ]
-  
+
   unmatchedParticipants: [] // Ms. Rivera excluded (teacher)
-  
+
   studentFollowUps: {
-    "aaliyah-carter": { 
+    "aaliyah-carter": {
       reminder: "You asked about writing in a doc during the PB&J activity...",
       catchUp: "...",
       tasks: ["Algorithm Design Worksheet"],
@@ -249,15 +256,15 @@ Session {
 **Teacher Recap** (editable before publish):
 ```
 Approved Recap:
-"We explored algorithms and precision in programming. Students worked through a 
-PB&J decomposition activity to understand how computers need explicit, literal instructions. 
+"We explored algorithms and precision in programming. Students worked through a
+PB&J decomposition activity to understand how computers need explicit, literal instructions.
 Key teachable moment: the precision problem — 'flat surface' isn't specific enough for a robot.
 
-We introduced decomposition: breaking complex problems (the sandwich) into sub-problems 
-(bread setup, spread, assembly), which maps directly to Python functions. A Nearpod poll 
+We introduced decomposition: breaking complex problems (the sandwich) into sub-problems
+(bread setup, spread, assembly), which maps directly to Python functions. A Nearpod poll
 confirmed understanding of algorithms vs. data representations.
 
-Homework: Algorithm Design Worksheet due Thursday (pick 2 of 3 flowchart problems). 
+Homework: Algorithm Design Worksheet due Thursday (pick 2 of 3 flowchart problems).
 Marcus, come see me about the missing exit ticket. Unit 2 reflections are now overdue.
 
 Resources shared: Algorithm basics video and problem decomposition video (links below)."
@@ -268,15 +275,6 @@ Essential Questions:
 2. How do you decompose a complex problem into sub-problems?
 3. Why is the order of steps important in an algorithm?
 ```
-
-## Hosted Backend / Freemium Notes
-
-- Hosted multi-device sync is scaffolded with Supabase Auth, `api/cloud-state.js`, and `supabase/schema.sql`.
-- Paid access is scaffolded with Stripe Checkout plus `api/billing/webhook.js`; the webhook updates `classloop_profiles` so entitlements are server-owned.
-- The local desktop app must remain useful without Supabase or Stripe credentials.
-- Free tier target: 1 generated session per day, transcript import, CSV import/export, student portal preview, and local desktop storage.
-- Pro target: `$3.99/month` for unlimited sessions, online meeting capture, multi-device cloud login/sync, delivery logs, privacy exports, and advanced reports.
-- Never commit `.env.local`; use `.env.example` as the setup checklist.
 
 ## Testing
 
@@ -297,14 +295,14 @@ Tests validate:
 
 ## Development Conventions
 
-1. **Component structure**: Top-level App.tsx manages auth + view routing. Sub-components for sections (ImportFlow, SessionReview, StudentDashboard).
+1. **Component structure**: Top-level App.tsx manages auth + view routing. Sections are function components in the same file (ImportSession, ReviewDraft, PublishPreview, StudentDashboard, and others). `src/main.tsx` wraps the app in a top-level error boundary that shows a reload screen.
 2. **State management**: React hooks (useState, useEffect, useMemo). No Redux—state scope is per-view.
 3. **Type-first**: All data models in types.ts. Parser returns strongly-typed Session objects.
 4. **String formatting**: Date strings are ISO 8601 (YYYY-MM-DD). Names are lowercase-slugified for IDs.
 5. **Error handling**: Parser is defensive (unmatched names flagged but don't break import). UI shows warnings clearly.
-6. **Accessibility**: Icons from lucide-react (semantic naming). Enough contrast for education-friendly green theme.
+6. **Accessibility**: Icons from lucide-react (semantic naming). Keep WCAG AA contrast in every theme preset.
 7. **Browser QA**: Keep Playwright installed. `npm install` runs `playwright install chromium`; run `npm run test:browser` for login/import/publish/student/analytics/access/responsive/class manager/CSV/report export coverage. Run `npm run test:web` for the hosted landing/demo/PWA smoke test across desktop and phone-sized viewports.
-8. **Local storage security**: Desktop state is encrypted with ClassLoop's prompt-free local AES-GCM key file (`.classloop-storage-key`) instead of Electron `safeStorage`, so saving should not trigger macOS Keychain or OS password prompts. Browser fallback uses encrypted `classloop:secure:*` localStorage keys. Hosted multi-device access uses Supabase Auth and workspace sync when credentials are configured.
+8. **Local storage security**: Desktop state is encrypted with ClassLoop's prompt-free local AES-GCM key file (`.classloop-storage-key`) instead of Electron `safeStorage`, so saving should not trigger macOS Keychain or OS password prompts. Browser fallback uses encrypted `classloop:secure:*` localStorage keys. Hosted multi-device access uses Supabase Auth and Pro workspace sync when credentials are configured.
 9. **Testing prompt upkeep**: When adding user-facing features, update the feature QA prompt in `codexsecondbrain-sync-2026-04-30.md` and Playwright coverage so future agents test the new workflow plus layout/readability issues.
 
 ## High-Value Next Work

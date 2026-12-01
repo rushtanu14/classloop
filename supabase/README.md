@@ -21,11 +21,14 @@ In Supabase Dashboard -> Authentication -> URL Configuration:
   - `http://127.0.0.1:5177/#/dashboard?cloud=confirmed` for local Playwright/dev account confirmation
   - `http://localhost:5177/#/billing?cloud=confirmed` for local browser checks
   - `http://localhost:5177/#/dashboard?cloud=confirmed` for local browser account confirmation
+  - `https://classloop-followup.vercel.app/?cloud=recovery` for password-reset links
+  - `http://127.0.0.1:5177/?cloud=recovery` and `http://localhost:5177/?cloud=recovery` for local password-reset checks
 
 Billing confirmation uses the billing route. New-account signup, confirmation
-resends, and account-email changes use the dashboard route. If a custom or
-preview origin is configured through `VITE_CLASSLOOP_PUBLIC_URL`, add both of
-those exact hash routes for that origin too.
+resends, and account-email changes use the dashboard route. Password reset
+emails return to `/?cloud=recovery` (a query string, not a hash route). If a
+custom or preview origin is configured through `VITE_CLASSLOOP_PUBLIC_URL`,
+add both of those exact hash routes for that origin too, plus its `/?cloud=recovery` URL.
 
 If confirmation links open the wrong page or fail after clicking, the redirect URL is usually missing from this allow list. Supabase also recommends disabling email-link tracking in any external email provider because rewritten links can break auth verification.
 
@@ -33,7 +36,9 @@ If confirmation links open the wrong page or fail after clicking, the redirect U
 
 Paste `supabase/email-templates/confirm-signup.html` into Supabase Dashboard -> Authentication -> Email Templates -> Confirm signup.
 
-The template tells Pro users what the email is for, how to return to ClassLoop, and what to do if the link does not open correctly.
+Supabase sends this one template for every signup (teachers, students, and individual accounts on any plan), so it stays
+plan-neutral: it says what the email is for, how to return to ClassLoop, and what to do if the link does not open
+correctly. Editing the repository file changes nothing for users until it is pasted into the dashboard again.
 
 ## Apply the schema
 

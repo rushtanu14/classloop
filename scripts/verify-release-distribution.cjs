@@ -251,8 +251,11 @@ function verifyCleanHostEvidence(packagedTargets) {
     if (!/test:desktop:first-run/.test(check.command || "")) {
       fail(`${target.label} clean-host evidence must record the npm run test:desktop:first-run command that passed.`);
     }
-    if (!check.artifact) {
-      fail(`${target.label} clean-host evidence must name the installer or unpacked artifact that was tested.`);
+    const knownArtifacts = [...target.artifacts, target.executable, target.appPath].filter(Boolean);
+    if (!knownArtifacts.includes(check.artifact)) {
+      fail(
+        `${target.label} clean-host evidence must name the installer or unpacked artifact that was tested, one of: ${knownArtifacts.join(", ")}.`,
+      );
     }
     console.log(`PASS ${target.label} clean-host first-run evidence`);
   });

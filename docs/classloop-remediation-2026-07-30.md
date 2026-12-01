@@ -23,6 +23,8 @@ Focused tests cover summary parsing and threshold validation. The checker is als
 
 The document now describes the current Vite vendor chunking, identifies route splitting as future work, explains that memoization should be measurement-driven, states that `npm run lint` is the TypeScript check, and tells contributors to run `verify:ci` because Git hooks are not installed.
 
+That pass missed several claims (a `#10b981` primary, skeleton loaders, error boundaries around async work, `ImportFlow`/`SessionReview` components, a Stripe vendor chunk). The November 2026 documentation pass corrected them: the primary is `#0f766e` with four theme presets, loaders are status text, `src/main.tsx` has one top-level error boundary, and the view components are named as they exist in `src/App.tsx`.
+
 ## Validation plan
 
 1. Run `npm run test:coverage:checker`.

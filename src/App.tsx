@@ -8436,7 +8436,7 @@ function NewPersonalMeeting({
             <label className="upload-zone wide">
               <UploadCloud size={24} />
               <strong>{uploadedRecordingName || "Upload a meeting transcript"}</strong>
-              <small>Use a .txt, .vtt, or .srt export. Recordings stay on your device.</small>
+              <small>Use a .txt, .vtt, or .srt export. Transcripts stay on your device.</small>
               <input
                 type="file"
                 accept=".txt,.vtt,.srt,text/plain,text/vtt"
@@ -8454,7 +8454,7 @@ function NewPersonalMeeting({
                 placeholder={personalMinutePlaceholder}
               />
             </label>
-            {whisperStatus && <p className="capture-message wide">{whisperStatus}</p>}
+            {whisperStatus && <p className="capture-message wide" role="status">{whisperStatus}</p>}
           </div>
         </div>
 
@@ -8572,7 +8572,7 @@ function PersonalMeetingsPage({
 
           <StructuredTranscriptPanel
             transcript={selectedMeeting.structuredTranscript}
-            emptyDetail="Paste minutes or upload a recording to keep a cleaned, speaker-labeled transcript with this meeting."
+            emptyDetail="Paste minutes or upload a transcript to keep a cleaned, speaker-labeled transcript with this meeting."
           />
 
           <PersonalFollowThroughPanel key={selectedMeeting.id} meeting={selectedMeeting} />
@@ -8871,25 +8871,18 @@ function TemplateLinkCard({
   detail: string;
   url?: string;
 }) {
-  const connected = Boolean(url?.trim());
+  // Operators configure the URL in public/classloop-template-links.json; end users never see a card without one.
+  if (!url?.trim()) return null;
   return (
     <section className="template-link-card" aria-label={title}>
       <div>
         <strong>{title}</strong>
-        <small>
-          {connected
-            ? detail
-            : "Template link is not connected yet. Add the Google Docs copy URL in public/classloop-template-links.json."}
-        </small>
+        <small>{detail}</small>
       </div>
-      {connected ? (
-        <a className="ghost-button" href={url} target="_blank" rel="noreferrer">
-          <FileText size={17} />
-          Make a copy
-        </a>
-      ) : (
-        <span className="status-pill todo">Not connected</span>
-      )}
+      <a className="ghost-button" href={url} target="_blank" rel="noreferrer">
+        <FileText size={17} />
+        Make a copy
+      </a>
     </section>
   );
 }

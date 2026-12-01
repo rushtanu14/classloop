@@ -68,11 +68,12 @@ This keeps the first impression accessible to everyone while still making the st
 - Public landing pages for features, screenshots, docs, privacy, terms, EULA, support, and downloads.
 - Hosted web demo with sample teacher and student accounts.
 - Installable PWA shell with manifest, service worker, app icons, and Add to Home Screen flow.
-- Supabase-backed hosted account, email confirmation, and sync scaffold.
+- Supabase-backed hosted account and email confirmation, plus Pro multi-device cloud sync.
 - Cloud snapshots exclude local account password hashes and server-owned billing entitlements.
 - Hosted recap email is disabled by default and requires a confirmed teacher account plus an administrator grant.
-- Stripe Checkout/Payment Link-based Pro subscription scaffold.
+- Stripe Payment Link Pro subscription, with a server-side Checkout Session fallback and webhook-owned entitlements.
 - External provider integration scaffolding is developer-only and excluded from normal product UI until each exact workflow passes authenticated end-to-end release verification.
+
 ## Demo Accounts
 
 Teacher:
@@ -111,8 +112,11 @@ Use [docs/classloop-prd.md](docs/classloop-prd.md) as the current PRD for launch
 
 Requirements:
 
-- Node.js
+- Node.js 24.x (`package.json` `engines`; CI and Vercel builds use Node 24)
 - npm
+
+`dist/` is build output and is not tracked. `./run.sh` and every `npm run package:*` command build it first; run `npm run build` yourself before `npm start`.
+
 Start the desktop app:
 
 ```bash
@@ -120,6 +124,7 @@ Start the desktop app:
 ```
 
 On macOS, this builds the local Swift app bundle and opens `release/swift-mac-arm64/ClassLoop.app` directly from this checkout.
+
 Start the browser dev server:
 
 ```bash
@@ -167,10 +172,17 @@ desktop/
 macos-swift/
   ClassLoopSwift Swift macOS app and package scripts
 api/
-  billing/       Stripe checkout, portal, and webhook routes
-  cloud-state.js Hosted workspace sync route
+  index.js       Single Vercel function: /api/* is rewritten here and dispatched by route
+  *.js           One-line re-exports of the server/backend/api handlers
+server/backend/api/
+  billing/       Stripe checkout, portal, webhook, and entitlement routes
+  cloud-state.js Hosted workspace sync route (Pro uploads, 409 on version conflicts)
   feedback.js    Product feedback route
   profile.js     Hosted profile and entitlement route
+supabase/
+  schema.sql     Tables, grants, and RLS policies (apply by hand in the SQL editor)
+services/
+  clamav-scanner Self-hosted malware gateway for Filestack uploads
 public/
   manifest.webmanifest
   sw.js
@@ -180,8 +192,8 @@ tests/
 
 ## Pricing
 
-- Free: 1 generated session per day, transcript import, read/search/draft Google/Zoom workflow surfaces, student accounts, controlled-pilot recap email delivery, CSV roster tools, and local encrypted storage. Free accounts can download an existing cloud copy but not upload to it.
-- Pro: `$3.99/month` for unlimited generated sessions, online meeting capture, multi-device cloud sync (the server rejects cloud uploads from Free accounts), delivery proof, private analytics, and JSON/CSV/print report exports.
+- Free: 1 generated session per day, transcript import, student accounts, controlled-pilot recap email delivery, CSV roster tools, and local encrypted storage. Free accounts can download an existing cloud copy but not upload to it.
+- Pro: `$3.99/month` for unlimited generated sessions, online meeting capture, multi-device cloud sync (the server rejects cloud uploads from Free accounts), Filestack resource uploads, delivery proof, private analytics, and JSON/CSV/print report exports.
 - School/team later: per-teacher seats with SSO, retention controls, audit/export, admin policy, and reviewed student-data agreements.
 
 ClassLoop should follow a Granola-style business shape without copying meeting-note pricing exactly: give teachers enough Free value to trust the workflow, charge when it becomes a weekly habit, and avoid per-minute transcript pricing so long classes do not feel punished.
@@ -194,7 +206,7 @@ ClassLoop is designed around teacher review and student privacy.
 - Students see their own follow-ups, not teacher-only analytics.
 - Analytics are private support signals, not public rankings.
 - Local desktop state is encrypted with ClassLoop local storage keys.
-- Hosted sync uses account-scoped state and server-owned billing entitlements.
+- Hosted sync uses account-scoped state and server-owned billing entitlements, and refuses to overwrite a newer cloud copy without asking.
 - Terms, Privacy Policy, EULA, Support, and Download pages are included in the hosted app.
 
 ## Testing
@@ -285,11 +297,9 @@ Common hosted variables:
 ```bash
 VITE_SUPABASE_URL=
 VITE_SUPABASE_ANON_KEY=
+SUPABASE_URL=
 SUPABASE_SERVICE_ROLE_KEY=
 
-VITE_STRIPE_PRO_PRICE_ID=
-VITE_STRIPE_PUBLISHABLE_KEY=
-VITE_STRIPE_PRICING_TABLE_ID=
 VITE_STRIPE_PAYMENT_LINK_URL=https://buy.stripe.com/7sY28qeT16Mh5wi0ZbeME00
 STRIPE_SECRET_KEY=
 STRIPE_PRO_PRICE_ID=
@@ -300,13 +310,28 @@ CLASSLOOP_FEEDBACK_NOTIFY_EMAIL=
 
 FILESTACK_API_KEY=
 FILESTACK_APP_SECRET=
-FILESTACK_SECURITY_ENABLED=true
+FILESTACK_SECURITY_ENABLED=false
 CLASSLOOP_MALWARE_SCANNER_URL=https://scanner.example.com/scan
 CLASSLOOP_MALWARE_SCANNER_TOKEN=
 VITE_CLASSLOOP_FILESTACK_UPLOAD_ENABLED=false
 ```
 
-Keep server-only secrets in Vercel or local environment files. Do not commit real credentials.
+Keep server-only secrets in Vercel or local environment files. Do not commit real credentials. Set `FILESTACK_SECURITY_ENABLED=true` only after enabling Security in the Filestack Developer Portal.
+
+## Operator Notes
+
+Changes from the 2026 remediation that affect setup and deployment:
+
+- **Node 24.** `package.json` pins `engines.node` to `24.x` and CI runs Node 24. Set the Vercel project's Node.js version to 24.x.
+- **Vercel install command.** `vercel.json` sets `installCommand` to `ELECTRON_SKIP_BINARY_DOWNLOAD=1 PLAYWRIGHT_SKIP_BROWSER_DOWNLOAD=1 npm ci`, so hosted builds skip the Electron and Playwright downloads. Do not override it in the dashboard.
+- **`dist/` is untracked.** Build before packaging or launching Electron: `npm run package:*` runs `npm run package:prepare` (build plus package-sync check), and `./run.sh` builds when needed. A fresh clone has no `dist/`.
+- **Stripe price check.** `STRIPE_PRO_PRICE_ID` must contain the price behind `VITE_STRIPE_PAYMENT_LINK_URL`. It may list several comma-separated prices (the first is used for new Checkout Sessions; keep retired prices so old subscribers still downgrade). The webhook answers 503 while it is unset, and acknowledges but ignores subscriptions on any other price, logging `Stripe webhook ignored a subscription without a STRIPE_PRO_PRICE_ID price`.
+- **Internal integrations gate.** The Composio routes under `/api/integrations/` (connect, connections, records, import-preview) answer 404 unless `CLASSLOOP_INTERNAL_INTEGRATIONS=1`. Leave it unset in production.
+- **Content-Security-Policy.** `vercel.json` sends a CSP on every non-API route. It allows `'self'`, Supabase (`https://*.supabase.co`, `wss://*.supabase.co`), and `https://www.filestackapi.com` for `connect-src`, and HTTPS images. Add any new browser-side origin (for example a `VITE_CLASSLOOP_PRODUCT_FEEDBACK_URL` on another host) to that header before deploying.
+- **Supabase schema.** `supabase/schema.sql` is applied by hand in the Supabase SQL editor; deploying the app does not run it. Re-run it to pick up the no-training check constraint, the revoked direct writes on class, publication, submission, and pilot-feedback tables, and the other changes listed in [supabase/README.md](supabase/README.md). Add the `/?cloud=recovery` password-reset redirect to the Supabase allow list.
+- **Cloud sync conflicts.** `PUT /api/cloud-state` only replaces the version the device last read (`expectedUpdatedAt`) and answers 409 when another device saved first. The app then asks before overwriting; choose Download cloud copy to keep the other device's work. Sensitive cloud writes are never queued for offline replay.
+- **Pro-only cloud sync and uploads.** Cloud workspace uploads and Filestack resource uploads require a server-verified Pro profile and answer 403 for Free accounts. Downloading an existing cloud copy stays available after a downgrade.
+- **MCP post tool.** The local MCP tool `classloop_prepare_classroom_post` is now provider-neutral ("Prepare Class Post"): it builds an announcement, assignment, or material draft for the teacher to copy and never posts anywhere. Outside `local` redaction mode, student ids are pseudonyms that change when the MCP server restarts.
 
 ## What Is Next
 

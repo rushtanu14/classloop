@@ -1,6 +1,8 @@
 # ClassLoop MCP and Composio Integrations
 
-ClassLoop has a preview-first local MCP scaffold plus authenticated hosted routes for each teacher to connect a private provider account and prepare a bounded, structured import. It does not publish to Google Classroom, send email through Composio, or import provider data without the teacher reviewing and applying it.
+ClassLoop has a preview-first local MCP scaffold plus internal, authenticated hosted routes that let a teacher connect a private provider account and prepare a bounded, structured import. It does not publish to Google Classroom or any other provider, send email through Composio, or import provider data without the teacher reviewing and applying it.
+
+**Internal tooling only.** Production builds do not include this flow. The hosted `/api/integrations/{connect,connections,records,import-preview}` routes answer 404 unless the server sets `CLASSLOOP_INTERNAL_INTEGRATIONS=1`, and the Integrations page and New Session import entry render only in a Vite dev build started with `VITE_CLASSLOOP_INTERNAL_INTEGRATION_UI=1` (see `playwright.internal-integrations.config.ts`). Leave both unset in production.
 
 ## Local MCP Server
 
@@ -23,7 +25,7 @@ CLASSLOOP_MCP_STATE_PATH=/absolute/path/to/workspace.json
 CLASSLOOP_MCP_REDACTION=strict
 ```
 
-`CLASSLOOP_MCP_REDACTION` supports `strict`, `balanced`, and `local`. Strict is the default and redacts student emails, speaker names, and raw transcripts. The server will not decrypt the desktop `.classloop-data.json` file; point `CLASSLOOP_MCP_STATE_PATH` at a safe exported workspace snapshot when you want an MCP client to inspect real local context.
+`CLASSLOOP_MCP_REDACTION` supports `strict`, `balanced`, and `local`. Strict is the default and redacts student emails, speaker names, and raw transcripts. Outside `local` mode, student ids in resources are salted pseudonyms that change each time the MCP server restarts. The server will not decrypt the desktop `.classloop-data.json` file; point `CLASSLOOP_MCP_STATE_PATH` at a safe exported workspace snapshot when you want an MCP client to inspect real local context.
 
 Resources:
 
@@ -38,7 +40,7 @@ Tools:
 
 - `classloop_create_import_draft`
 - `classloop_parse_transcript_preview`
-- `classloop_prepare_classroom_post`
+- `classloop_prepare_classroom_post` (titled "Prepare Class Post"): builds a provider-neutral announcement, assignment, or material draft for the teacher to copy. It never posts externally.
 - `classloop_export_session_report`
 - `classloop_add_teacher_note`
 
@@ -85,7 +87,7 @@ npm run mcp:setup:composio -- --generate
 
 `--connect` does not treat an auth config as a connected teacher account. It skips active connections, reports pending connections, and creates a new link only when needed. Use `--force-links --show-url` only when an earlier link was lost or expired. Do not distribute these bootstrap URLs to teachers.
 
-Hosted teachers connect from ClassLoop's Integrations page instead. The server:
+In an internal build (both flags above set), a teacher connects from the Integrations page instead. The server:
 
 - Authenticates the Supabase session and verifies the server-owned profile is a teacher.
 - Derives a stable, opaque Composio user id from the Supabase user id.
@@ -97,7 +99,9 @@ Hosted teachers connect from ClassLoop's Integrations page instead. The server:
 - Encrypts each short-lived source selection with `CLASSLOOP_INTEGRATION_SELECTION_SECRET` and binds it to the teacher, active account, connector, query, tool version, and record fingerprint.
 - Re-reads the selected source before preparing a typed ClassLoop patch.
 
-## Teacher connection and import flow
+## Internal teacher connection and import flow
+
+This flow exists only in an internal build with both integration flags set; production teachers never see it.
 
 1. Sign in to a confirmed ClassLoop teacher cloud account and open **Integrations**.
 2. Choose a connector. If administrator setup is complete, select **Connect** and finish consent on the trusted Composio page. Return to ClassLoop and select **Check connection**.
@@ -140,24 +144,26 @@ Core ClassLoop connectors are:
 High-value optional connectors:
 
 - Google Meet: Meet recordings, transcript entries, and participant details.
-- Google Drive: class material search, export folders, and reviewed resource sharing.
-- Google Docs: recap documents, support-safe reports, and meeting notes.
-- Google Sheets: roster spreadsheets, completion exports, and analytics handoff.
+- Google Drive: class material search.
+- Google Docs: recap documents and meeting notes.
+- Google Sheets: roster spreadsheets.
 
 Additional ClassLoop-relevant optional connectors:
 
-- Google Tasks: teacher follow-up task reminders.
+- Google Tasks: existing teacher follow-up tasks.
 - Google Forms: exit tickets, check-ins, and feedback forms.
-- Canvas and Blackboard: LMS courses, assignments, announcements, and school-specific context.
-- Outlook and Microsoft Teams: Microsoft-school email, calendar, meeting, and team-context workflows.
-- Slack and Notion: school-team operations, pilot feedback, and support/research notes.
+- Canvas and Blackboard: LMS courses, assignments, and announcements.
+- Outlook and Microsoft Teams: Microsoft-school calendar, meeting, and team context.
+- Slack and Notion: school-team notes and pilot feedback.
+
+Every connector is read-only: ClassLoop reads these sources and never exports, shares, or writes back to them.
 
 Keep Composio tools narrow. These connectors remain read-only reviewed-import inputs. External publish, send, edit, delete, and share tools are not in the ClassLoop allowlist. Prefer the specific Google Workspace toolkits above over broad `googlesuper` access.
 
 Email delivery is intentionally separate from Composio. Configure the server-only `CLASSLOOP_GMAIL_USER`, `CLASSLOOP_GMAIL_APP_PASSWORD`, and `CLASSLOOP_GMAIL_FROM` variables, or the generic `CLASSLOOP_SMTP_*` variables documented in `INTEGRATIONS.md`. Never expose an app password through a `VITE_*` variable.
 
-If Composio changes an action name, override that connector's exact allowed-tool list with its comma-separated `COMPOSIO_<CONNECTOR>_ALLOWED_TOOLS` environment variable. Gmail tool overrides are intentionally unsupported.
+A connector's comma-separated `COMPOSIO_<CONNECTOR>_ALLOWED_TOOLS` variable can only narrow its built-in allowlist in `server/backend/composio-integrations.js`: names that are not already on that list are dropped. If Composio renames an action, update the connector's `allowedTools` in that file; an override with only the new name disables the connector. Gmail tool overrides are intentionally unsupported.
 
-For hosted ClassLoop, set `COMPOSIO_API_KEY`, `COMPOSIO_CLASSLOOP_MCP_CONFIG_ID`, `CLASSLOOP_INTEGRATION_SELECTION_SECRET`, `CLASSLOOP_PUBLIC_URL`, and the selected auth config IDs as server-only hosting variables, then redeploy. The selection secret must be independent random key material of at least 32 characters; it encrypts short-lived, teacher-bound record selections and must never reuse the Composio key. Never use `VITE_*` for these values. `COMPOSIO_CLASSLOOP_USER_ID` and `COMPOSIO_CLASSLOOP_CALLBACK_URL` are only for the administrator/bootstrap setup command; the hosted runtime never trusts a browser-supplied or shared Composio user id.
+For an internal hosted deployment, set `CLASSLOOP_INTERNAL_INTEGRATIONS=1`, `COMPOSIO_API_KEY`, `CLASSLOOP_INTEGRATION_SELECTION_SECRET`, `CLASSLOOP_PUBLIC_URL`, and the selected auth config IDs as server-only hosting variables, then redeploy. `COMPOSIO_CLASSLOOP_MCP_CONFIG_ID` is read only by the setup script (`--apply`); the hosted runtime ignores it. The selection secret must be independent random key material of at least 32 characters; it encrypts short-lived, teacher-bound record selections and must never reuse the Composio key. Never use `VITE_*` for these values. `COMPOSIO_CLASSLOOP_USER_ID` and `COMPOSIO_CLASSLOOP_CALLBACK_URL` are only for the administrator/bootstrap setup command; the hosted runtime never trusts a browser-supplied or shared Composio user id.
 
-The authenticated per-teacher connection lifecycle, opaque source selection, connector-specific normalization, field-by-field review, and explicit New Session apply step are implemented. A real provider OAuth connection is still required before live sources can be read. Provider APIs may omit content that was never created or that the connected school account cannot read; ClassLoop reports those omissions instead of inventing transcripts, rosters, or assignments.
+The authenticated per-teacher connection lifecycle, opaque source selection, connector-specific normalization, field-by-field review, and explicit New Session apply step are implemented behind the internal flags. A real provider OAuth connection is still required before live sources can be read. Provider APIs may omit content that was never created or that the connected school account cannot read; ClassLoop reports those omissions instead of inventing transcripts, rosters, or assignments.

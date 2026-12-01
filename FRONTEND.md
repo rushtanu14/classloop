@@ -3,8 +3,9 @@
 ## Component Structure
 
 **App.tsx Organization**:
-- Top-level routing and auth state
-- View components: ImportFlow, SessionReview, StudentDashboard
+- Top-level routing and auth state in `App`
+- View components are function components in the same file: `TeacherDashboard`, `ImportSession`, `ReviewDraft`, `PublishPreview`, `SessionReport`, `StudentDashboard`, `SyncBillingPage`, `TeacherAnalytics`, and others
+- A few self-contained pieces live in `src/components/` (`FreeResourceSearch`, `FilestackResourceUpload`, `IntegrationImportWizard`)
 - State management: React hooks only (useState, useEffect, useMemo)
 - No Redux or external state libraries
 
@@ -17,10 +18,10 @@
 ## UI Patterns
 
 **Color Scheme**:
-- Primary: `#10b981` (education green)
-- Surfaces: White backgrounds
-- Text: Dark gray for readability
-- Theme: Clean, professional, accessible
+- Plain CSS in `src/styles.css` with CSS custom-property tokens; no Tailwind or PostCSS
+- Primary: `#0f766e` teal in the default classroom theme
+- Four theme presets (`classroom`, `abyssal`, `botanical`, `graphite`) set through `html[data-theme]`, plus a user-selectable accent color on the Appearance page
+- Text and surfaces come from the active theme's tokens; keep WCAG AA contrast in every preset
 
 **Layout**:
 - Responsive grid system
@@ -78,14 +79,16 @@
 
 **Bundle Optimization**:
 - Tree shaking enabled
-- Vite vendor chunking for React, Supabase, Lucide, and other dependencies
+- Vite vendor chunking (`vite.config.ts`) for React, Supabase, Lucide, and other dependencies. A `stripe` chunk rule exists, but the browser bundle does not import any Stripe package because the app opens a Payment Link
 - Route-level code splitting is future work because most application views currently live in `src/App.tsx`
 
 ## Development Workflow
 
 **Build Process**:
 - `npm run dev`: Vite dev server
-- `npm run build`: Production build
+- `npm run build`: Production build into `dist/` (not tracked; build before packaging or `npm start`)
+- Node.js 24.x is required (`package.json` engines)
+- The hosted app ships a Content-Security-Policy from `vercel.json` (`script-src 'self'`, `connect-src` limited to `'self'`, Supabase, and Filestack). Any new browser-side fetch, script, font, or frame origin must be added there
 - `npm run test:import`: Test suite
 
 **Code Quality**:
@@ -99,12 +102,12 @@
 **Data Display**:
 - Lists: `map()` with unique keys
 - Conditional rendering: `&&` operator
-- Loading states: Skeleton components
+- Loading states: status text and the `AppLoader` boot screen (no skeleton components)
 
-**Error Boundaries**:
-- Wrap async operations
-- Graceful error messages
-- Recovery options
+**Error Handling**:
+- `src/main.tsx` wraps `App` in one top-level `AppErrorBoundary`. A render error replaces the whole app with a "Reload ClassLoop" screen; there are no per-view boundaries, so one failing view still takes down the page until reload
+- Async operations catch their own errors and show a status message (`setSyncMessage`, `setBillingMessage`, and similar)
+- Open item: add per-view error boundaries so one broken panel does not blank the whole workspace
 
 **Responsive Design**:
 - Mobile-first CSS

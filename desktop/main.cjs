@@ -106,17 +106,7 @@ function currentDataKeyPath() {
 }
 
 function readableDataFilePath() {
-  const dataFile = currentDataFilePath();
-  if (fs.existsSync(dataFile)) {
-    return dataFile;
-  }
-
-  const legacyDataFile = path.join(rootDir, dataFileName);
-  if (app.isPackaged && legacyDataFile !== dataFile && fs.existsSync(legacyDataFile)) {
-    return legacyDataFile;
-  }
-
-  return dataFile;
+  return currentDataFilePath();
 }
 
 function dataReadErrorMessage(error) {
@@ -358,7 +348,7 @@ function normalizeEmail(value) {
 }
 
 function studentEmail(student) {
-  // Same rule as the hosted sender: an explicitly unlinked student is not emailed at the roster address.
+  // An explicit empty linkedAccountEmail means the teacher revoked access: no roster-email fallback (matches send-recaps.js).
   if (student && Object.prototype.hasOwnProperty.call(student, "linkedAccountEmail")) {
     return normalizeEmail(student.linkedAccountEmail);
   }
@@ -702,7 +692,8 @@ async function handleStateApi(request, response) {
       const body = await readJsonRequest(request, LOCAL_STATE_BODY_MAX_BYTES);
       const state = writeDataFile(validateStatePayload(body));
       response.writeHead(200, withSecurityHeaders({ "Content-Type": "application/json", "Cache-Control": "no-store" }));
-      response.end(JSON.stringify(state));
+      // The renderer only checks response.ok; echoing the whole workspace doubled every save.
+      response.end(JSON.stringify({ ok: true, updatedAt: state.updatedAt }));
     } catch (error) {
       response.writeHead(error.statusCode || 400, withSecurityHeaders({ "Content-Type": "application/json", "Cache-Control": "no-store" }));
       response.end(JSON.stringify({ error: error.message || "Unable to save ClassLoop data." }));

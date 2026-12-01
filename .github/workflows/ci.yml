@@ -13,9 +13,12 @@ jobs:
   verify:
     # Playwright 1.59 cannot install browser dependencies on ubuntu-latest (26.04).
     runs-on: ubuntu-24.04
-    timeout-minutes: 25
+    timeout-minutes: 45
     steps:
       - uses: actions/checkout@v4
+        with:
+          # Full history so the pull-request whitespace check can diff against the base branch.
+          fetch-depth: 0
       - uses: actions/setup-node@v4
         with:
           node-version: 24
@@ -23,8 +26,36 @@ jobs:
       - run: npm ci
         env:
           PLAYWRIGHT_SKIP_BROWSER_DOWNLOAD: "1"
+      - name: Check whitespace in the commits under review
+        if: github.event_name == 'pull_request'
+        run: git diff --check "origin/${{ github.base_ref }}...HEAD"
       - run: npm run verify:ci
-      - name: Install Chromium for critical browser smoke
+      - name: Check packaging configuration
+        run: npm run test:package:sync
+      - name: Install Chromium for browser tests
         run: npx playwright install --with-deps chromium
       - name: Run critical browser smoke
-        run: npm run test:browser:critical
+        run: npm run test:browser:critical -- --reporter=line,html
+      - name: Run full Chromium browser suite
+        run: node scripts/run-playwright.cjs --project=chromium --workers=1 --grep-invert @critical --reporter=line,html
+      - name: Run web/PWA smoke against the production bundle (vite preview)
+        # verify:ci already built dist/; this serves it, so the service worker and production env gates are exercised.
+        run: npm run test:web:preview -- --reporter=line,html
+      - name: Upload Playwright traces and report
+        if: failure()
+        uses: actions/upload-artifact@v4
+        with:
+          name: playwright-results
+          path: |
+            test-results/
+            playwright-report/
+          if-no-files-found: ignore
+          retention-days: 14
+
+  swift-compile:
+    runs-on: macos-14
+    timeout-minutes: 20
+    steps:
+      - uses: actions/checkout@v4
+      - name: Compile the native Swift macOS shell
+        run: swift build --package-path macos-swift/ClassLoopSwift

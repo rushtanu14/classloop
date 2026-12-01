@@ -83,7 +83,6 @@ async function main() {
       ...process.env,
       CLASSLOOP_PUBLIC_URL: hosted.url,
       CLASSLOOP_USER_DATA_DIR: userDataDir,
-      CLASSLOOP_SWIFT_RESET_WEB_STORAGE: "1",
     },
     stdio: "ignore",
   });

@@ -276,7 +276,8 @@ function main() {
   if (!packagedTargets.length) {
     fail("No packaged release artifacts found. Run the package scripts before distribution verification.");
   }
-  if (!packagedTargets.some((target) => target.id === "macos-arm64")) {
+  // Swift macOS artifacts can only be packaged on macOS; Windows/Linux hosts verify their own installers.
+  if (process.platform === "darwin" && !packagedTargets.some((target) => target.id === "macos-arm64")) {
     fail("Missing Swift macOS arm64 release artifacts. Run npm run package:mac before distribution verification.");
   }
 

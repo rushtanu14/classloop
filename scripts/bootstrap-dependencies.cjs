@@ -71,6 +71,8 @@ function run(command, args, label) {
     cwd: rootDir,
     encoding: "utf8",
     env: process.env,
+    // npm.cmd cannot be spawned without a shell on Windows; args here are fixed.
+    shell: process.platform === "win32" && command === npmCommand,
   });
   if (result.stdout) process.stdout.write(result.stdout);
   if (result.stderr) process.stderr.write(result.stderr);

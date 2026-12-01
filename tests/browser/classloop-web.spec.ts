@@ -165,7 +165,9 @@ test("hosted web landing and sample-only demo are usable", async ({ page }) => {
     ".landing-download-band p",
   ]);
 
-  const readyDownloads = await platformDownloads.getByText(/download ready/i).count();
+  // Branch on the manifest itself: the buttons read "Packaging pending" until its fetch resolves.
+  const downloadsManifest = await (await page.request.get("/classloop-downloads.json")).json();
+  const readyDownloads = Boolean(downloadsManifest.macos?.arm64Url);
   if (!readyDownloads) {
     await expect(platformDownloads.getByRole("button", { name: /macos.*packaging pending/i })).toBeVisible();
     await expect(platformDownloads.getByRole("button", { name: /windows.*packaging pending/i })).toBeVisible();
@@ -199,19 +201,17 @@ test("hosted web landing and sample-only demo are usable", async ({ page }) => {
   const shellAssetsBlock = serviceWorkerText.match(/const SHELL_ASSETS = \[[\s\S]*?\];/)?.[0] ?? "";
   expect(shellAssetsBlock).not.toContain("/classloop-downloads.json");
   expect(serviceWorkerText).toContain('requestUrl.pathname === "/classloop-downloads.json"');
+  expect(serviceWorkerText).toContain('requestUrl.pathname === "/classloop-template-links.json"');
+  expect(serviceWorkerText).toContain('cache.put("/", shellCopy)');
+  expect(shellAssetsBlock).not.toContain("/abyssal-");
 
   if (readyDownloads) {
     const firstReadyDownload = platformDownloads.getByRole("button").filter({ hasText: /download ready/i }).first();
     await expect(firstReadyDownload).toBeVisible();
   } else {
-    const downloadPromise = page.waitForEvent("download", { timeout: 5_000 }).catch(() => null);
+    // A "packaging pending" button must explain itself, never start a download.
     await platformDownloads.getByRole("button", { name: /macos.*packaging pending/i }).click();
-    const download = await downloadPromise;
-    if (download) {
-      await download.cancel().catch(() => undefined);
-    } else {
-      await expect(page.getByRole("status").filter({ hasText: /macos packaging pending/i })).toBeVisible();
-    }
+    await expect(page.getByRole("status").filter({ hasText: /macos packaging pending/i })).toBeVisible();
   }
 
   await gotoHostedRoute(page, "/?demoOnly=1#/features");
@@ -236,7 +236,7 @@ test("hosted web landing and sample-only demo are usable", async ({ page }) => {
   }
   await expect(page.getByText(/You are on a demo account/i)).toBeVisible();
   await page.getByRole("button", { name: /^plan options$/i }).click();
-  await expect(page.locator(".stripe-pricing-table-shell")).toHaveCount(0);
+  await expect(page.locator('iframe[src*="stripe"]')).toHaveCount(0);
   await expect(page.getByRole("status").filter({ hasText: /Demo account upgrades are disabled/i })).toBeVisible();
   await expect(page.getByRole("heading", { level: 2, name: /^plan options\.$/i })).toBeVisible();
   await expect(page.locator(".nav-list").getByRole("button", { name: /^Integrations$/i })).toHaveCount(0);
@@ -341,4 +341,31 @@ test("hosted public screenshots and privacy routes expose compliance boundaries"
   expect(supportFeedbackPayloads[0].metadata.platform).toBe("windows");
   expect(supportFeedbackPayloads[0].metadata.issueType).toBe("app_wont_open");
   expect(JSON.stringify(supportFeedbackPayloads[0])).not.toContain("maya@classloop.demo");
+});
+
+test("service worker refreshes mutable files and the offline shell", async ({ page }) => {
+  await gotoHostedRoute(page, "/?demoOnly=1");
+  // Loopback builds never register the worker on their own, so register it here to exercise the real fetch handler.
+  await page.evaluate(async () => {
+    await navigator.serviceWorker.register("/sw.js");
+    await navigator.serviceWorker.ready;
+  });
+  await expect.poll(() => page.evaluate(() => Boolean(navigator.serviceWorker.controller))).toBe(true);
+
+  const templateLinks = await page.evaluate(async () => {
+    const shellCache = (await caches.keys()).find((name) => name.startsWith("classloop-mobile-shell"));
+    const cache = await caches.open(shellCache!);
+    await cache.put("/classloop-template-links.json", new Response('{"stale":true}', { headers: { "Content-Type": "application/json" } }));
+    await cache.put("/", new Response("stale offline shell", { headers: { "Content-Type": "text/html" } }));
+    const response = await fetch("/classloop-template-links.json", { cache: "no-store" });
+    return response.json();
+  });
+  expect(templateLinks.stale, "template links must come from the network, not a stale cache entry").toBeUndefined();
+
+  await gotoHostedRoute(page, "/?demoOnly=1");
+  await expect
+    .poll(() => page.evaluate(async () => (await (await caches.match("/"))?.text()) ?? ""), {
+      message: "a successful navigation must refresh the cached offline shell",
+    })
+    .toContain('<div id="root">');
 });

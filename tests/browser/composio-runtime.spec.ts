@@ -169,7 +169,7 @@ async function mockRuntime(page: Page, options: RuntimeMockOptions = {}): Promis
       integrationId: body.integrationId,
       records: [
         {
-          selectionKey: "clsi1.test-selection-token",
+          selectionKey: "clsi1.test-selection.token-payload.signature",
           integrationId: "googledocs",
           title: "Period 4 review notes",
           subtitle: "Google Docs document",
@@ -374,7 +374,7 @@ test.describe("Per-teacher Composio runtime", () => {
       {
         integrationId: "googledocs",
         query: "https://docs.google.com/document/d/doc-123/edit",
-        selectionKey: "clsi1.test-selection-token",
+        selectionKey: "clsi1.test-selection.token-payload.signature",
       },
     ]);
 

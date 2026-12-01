@@ -97,8 +97,6 @@ function writeInfoPlist() {
   <dict>
     <key>NSAllowsLocalNetworking</key>
     <true/>
-    <key>NSAllowsArbitraryLoadsInWebContent</key>
-    <true/>
   </dict>
   <key>NSSupportsAutomaticTermination</key>
   <true/>

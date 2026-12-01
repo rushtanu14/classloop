@@ -14,7 +14,7 @@ test("the primary Swift macOS app exposes standard close, quit, edit, and reopen
   assert.match(swiftSource, /title:\s*"Quit ClassLoop"[\s\S]*keyEquivalent:\s*"q"/);
   assert.match(swiftSource, /title:\s*"Copy"[\s\S]*keyEquivalent:\s*"c"/);
   assert.match(swiftSource, /title:\s*"Paste"[\s\S]*keyEquivalent:\s*"v"/);
-  assert.match(swiftSource, /applicationShouldTerminateAfterLastWindowClosed[\s\S]*false/);
+  assert.match(swiftSource, /applicationShouldTerminateAfterLastWindowClosed[^}]*\bfalse\b[^}]*\}/);
   assert.match(swiftSource, /applicationShouldHandleReopen/);
 });
 
@@ -46,10 +46,32 @@ test("Electron marks local-SMTP recap sends so the renderer skips the cloud uplo
   assert.match(electronSource, /request\.headers\.authorization && !emailConfig\(\)\.configured[\s\S]{0,80}handleHostedApiProxy/);
 });
 
-test("the Swift local server sends the same CSP and anti-framing headers as Electron", () => {
-  const electronCsp = electronSource.match(/"Content-Security-Policy":\s*"([^"]+)"/)[1];
-  assert.ok(swiftSource.includes(`"Content-Security-Policy: ${electronCsp}"`));
-  assert.ok(swiftSource.includes('"X-Frame-Options: DENY"'));
+test("the Swift local server sends the same security headers as Electron", () => {
+  const securityHeaders = electronSource.match(/const securityHeaders = \{([\s\S]*?)\n\};/)[1];
+  const headerPairs = [...securityHeaders.matchAll(/"([A-Za-z-]+)":\s*"([^"]+)"/g)];
+  assert.ok(headerPairs.length >= 5, "The Electron securityHeaders block should be parsed.");
+  for (const [, name, value] of headerPairs) {
+    if (name === "Cache-Control" || name === "X-Content-Type-Options") continue;
+    assert.ok(swiftSource.includes(`"${name}: ${value}"`), `Swift httpResponse is missing ${name}: ${value}`);
+  }
+});
+
+test("the Swift local server serves connections concurrently with a read timeout and serialized state access", () => {
+  assert.match(swiftSource, /connectionQueue\.async[\s\S]{0,200}self\.handle\(clientFD\)/);
+  assert.match(swiftSource, /setsockopt\(clientFD, SOL_SOCKET, SO_RCVTIMEO/);
+  assert.match(swiftSource, /func stateResponse\([^)]*\) -> Data \{\s*stateLock\.lock\(\)\s*defer \{ stateLock\.unlock\(\) \}/);
+});
+
+test("Swift smoke runs use throwaway web storage instead of wiping the installed app's store", () => {
+  assert.match(swiftSource, /CLASSLOOP_USER_DATA_DIR[\s\S]{0,200}\.nonPersistent\(\)/);
+  assert.doesNotMatch(swiftSource, /removeData\(\s*ofTypes: WKWebsiteDataStore\.allWebsiteDataTypes\(\)/);
+});
+
+test("both desktop shells acknowledge state saves without echoing the workspace and read only the current data file", () => {
+  assert.match(electronSource, /response\.end\(JSON\.stringify\(\{ ok: true, updatedAt: state\.updatedAt \}\)\)/);
+  assert.match(swiftSource, /var saved: \[String: Any\] = \["ok": true\]/);
+  assert.doesNotMatch(electronSource, /legacyDataFile/);
+  assert.doesNotMatch(swiftSource, /legacyURL/);
 });
 
 test("the Electron app holds a single-instance lock and drops stale per-origin web storage", () => {
@@ -83,7 +105,7 @@ test("every /api path the web app calls is routed by both desktop shells", () =>
 });
 
 test("the Electron fallback keeps the same close and quit shortcuts", () => {
-  assert.match(electronSource, /const \{ app, BrowserWindow, Menu, shell \} = require\("electron"\)/);
+  assert.match(electronSource, /const \{[^}]*\bMenu\b[^}]*\} = require\("electron"\)/);
   assert.match(electronSource, /function installApplicationMenu\(\)/);
   assert.match(electronSource, /accelerator:\s*"CommandOrControl\+W"/);
   assert.match(electronSource, /accelerator:\s*"CommandOrControl\+Q"/);

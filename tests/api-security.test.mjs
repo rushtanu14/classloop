@@ -64,7 +64,9 @@ function loadDesktopEmailContract() {
     ({
       assertLocalRecapEmailAuthorization,
       emailConfig,
+      deliverableStudents,
       readRequestBody,
+      skippedStudents,
       studentEmail,
       textForStudentEmail,
       validateEmailRequestPayload,
@@ -406,12 +408,15 @@ assertThrowsStatus(
 );
 
 const desktopEmailContract = loadDesktopEmailContract();
-assert.equal(
-  desktopEmailContract.studentEmail({ id: "revoked", name: "Revoked", email: "revoked@classloop.test", linkedAccountEmail: "" }),
-  "",
-  "The desktop sender must also skip an explicitly unlinked student.",
-);
-assert.equal(desktopEmailContract.studentEmail({ id: "legacy", name: "Legacy", email: "Legacy@ClassLoop.test" }), "legacy@classloop.test");
+{
+  const revokedStudent = { id: "revoked-student", name: "Revoked Student", email: "revoked@classloop.test", linkedAccountEmail: "" };
+  const rosterStudent = { id: "roster-student", name: "Roster Student", email: "Roster@ClassLoop.test" };
+  const revokedSession = { students: [revokedStudent, rosterStudent] };
+  assert.equal(desktopEmailContract.studentEmail(revokedStudent), "", "Desktop delivery must not fall back to a revoked student's roster email.");
+  assert.equal(desktopEmailContract.studentEmail(rosterStudent), "roster@classloop.test");
+  assert.deepEqual(desktopEmailContract.deliverableStudents(revokedSession).map((student) => student.id), ["roster-student"]);
+  assert.deepEqual(desktopEmailContract.skippedStudents(revokedSession), ["Revoked Student"]);
+}
 function emitDesktopRequestBody(bytes, maxBytes) {
   const request = new EventEmitter();
   request.headers = {};
@@ -481,10 +486,14 @@ const preservedPublicStatusEmailEnv = Object.fromEntries(
     "CLASSLOOP_GMAIL_APP_PASSWORD",
     "CLASSLOOP_GMAIL_FROM",
     "CLASSLOOP_REPLY_TO",
+    "CLASSLOOP_NO_REPLY_EMAIL",
+    "CLASSLOOP_NO_REPLY_NAME",
   ].map((key) => [key, process.env[key]]),
 );
 try {
   delete process.env.CLASSLOOP_SMTP_HOST;
+  delete process.env.CLASSLOOP_NO_REPLY_EMAIL;
+  delete process.env.CLASSLOOP_NO_REPLY_NAME;
   process.env.CLASSLOOP_GMAIL_USER = "private-sender@classloop.test";
   process.env.CLASSLOOP_GMAIL_APP_PASSWORD = "private-app-password";
   process.env.CLASSLOOP_GMAIL_FROM = "private-from@classloop.test";

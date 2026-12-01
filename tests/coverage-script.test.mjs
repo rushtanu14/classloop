@@ -18,6 +18,7 @@ test("parseLineCoverage reads Node's all-files coverage summary", () => {
 });
 
 test("coverageThreshold accepts inclusive percentages and rejects invalid configuration", () => {
+  assert.equal(coverageThreshold(), 60);
   assert.equal(coverageThreshold("0"), 0);
   assert.equal(coverageThreshold("80.5"), 80.5);
   assert.equal(coverageThreshold("100"), 100);

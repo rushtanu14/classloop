@@ -27,6 +27,29 @@ const syntaxFiles = [
   "server/backend/api/billing/entitlements.js",
 ];
 
+// Hosted credentials are blanked for child processes and, in main(), for the in-process handler calls,
+// so a drill run from a shell with real credentials never writes feedback rows or sends email.
+const blankEnv = {
+  VITE_SUPABASE_URL: "",
+  VITE_SUPABASE_ANON_KEY: "",
+  SUPABASE_URL: "",
+  SUPABASE_SERVICE_ROLE_KEY: "",
+  SUPABASE_KEEPALIVE_EMAIL: "",
+  SUPABASE_KEEPALIVE_PASSWORD: "",
+  STRIPE_SECRET_KEY: "",
+  STRIPE_PRO_PRICE_ID: "",
+  STRIPE_WEBHOOK_SECRET: "",
+  CRON_SECRET: "",
+  CLASSLOOP_GMAIL_USER: "",
+  CLASSLOOP_GMAIL_APP_PASSWORD: "",
+  CLASSLOOP_SMTP_HOST: "",
+  CLASSLOOP_SMTP_USER: "",
+  CLASSLOOP_SMTP_PASS: "",
+  COMPOSIO_API_KEY: "",
+  FILESTACK_API_KEY: "",
+  FILESTACK_APP_SECRET: "",
+};
+
 function fail(message) {
   throw new Error(message);
 }
@@ -36,19 +59,9 @@ function runCommand(label, command, args) {
   const result = spawnSync(command, args, {
     cwd: rootDir,
     stdio: "inherit",
-    env: {
-      ...process.env,
-      VITE_SUPABASE_URL: "",
-      VITE_SUPABASE_ANON_KEY: "",
-      SUPABASE_URL: "",
-      SUPABASE_SERVICE_ROLE_KEY: "",
-      SUPABASE_KEEPALIVE_EMAIL: "",
-      SUPABASE_KEEPALIVE_PASSWORD: "",
-      STRIPE_SECRET_KEY: "",
-      STRIPE_PRO_PRICE_ID: "",
-      STRIPE_WEBHOOK_SECRET: "",
-      CRON_SECRET: "",
-    },
+    env: { ...process.env, ...blankEnv },
+    // npm is a .cmd shim on Windows, which cannot be spawned without a shell; args here are fixed.
+    shell: process.platform === "win32",
   });
   if (result.status !== 0) fail(`${label} failed with exit code ${result.status}.`);
   console.log(`PASS ${label}`);
@@ -213,6 +226,7 @@ function verifyRunbookCoverage() {
 }
 
 async function main() {
+  Object.assign(process.env, blankEnv);
   verifySyntax();
   verifySupabaseSchema();
   verifyRunbookCoverage();

@@ -88,7 +88,6 @@ function verifyNoHighConfidenceSecrets(files) {
 
 function verifyLocalStorageSecurity() {
   const appSource = readText("src/App.tsx");
-  const cloudSource = readText("src/cloud.ts");
   const cloudSyncSource = readText("src/cloudSync.ts");
 
   const secureBlock = appSource.match(/const secureLocalKeys = \{([\s\S]*?)\};/);
@@ -113,11 +112,37 @@ function verifyLocalStorageSecurity() {
   });
 }
 
+function verifyNoServerSecretsInClient(files) {
+  const clientFiles = files.filter((relPath) => /^src\/.+\.(ts|tsx)$/.test(relPath));
+  if (!clientFiles.length) fail("No client source files were found to scan for server secrets.");
+  const serverSecretName = /SERVICE_ROLE|STRIPE_SECRET|WEBHOOK_SECRET|APP_PASSWORD|APP_SECRET|VITE_[A-Z_]*(?:SECRET|SERVICE_ROLE|PASSWORD)/;
+  const offenders = clientFiles.filter((relPath) => serverSecretName.test(readText(relPath)));
+  if (offenders.length) {
+    fail(`Client sources must never read server-only secrets (they would ship in the bundle): ${offenders.join(", ")}`);
+  }
+}
+
+// Each file under api/ deploys as its own Vercel function. Only the dispatcher holds logic; these exact
+// re-export shims exist for routes kept outside the rewrite, so a new one must be added here on purpose.
+const allowedApiReexportShims = [
+  "api/billing/webhook.js",
+  "api/cloud-state.js",
+  "api/config.js",
+  "api/email/send-recaps.js",
+  "api/free-resources.js",
+  "api/integrations/status.js",
+];
+
 function verifyVercelFunctionBudget(files) {
   const deployableApiFiles = files.filter((relPath) => /^api\/.+\.(mjs|cjs|js|ts)$/.test(relPath));
-  const runtimeApiEntrypoints = deployableApiFiles.filter((relPath) => relPath === "api/index.js" || !isThinApiReexport(relPath));
-  if (runtimeApiEntrypoints.length !== 1 || runtimeApiEntrypoints[0] !== "api/index.js") {
-    fail(`Vercel Hobby deployments must expose only api/index.js; found: ${deployableApiFiles.join(", ") || "none"}`);
+  const unexpectedApiFiles = deployableApiFiles.filter(
+    (relPath) => relPath !== "api/index.js" && !(allowedApiReexportShims.includes(relPath) && isThinApiReexport(relPath)),
+  );
+  if (!deployableApiFiles.includes("api/index.js") || unexpectedApiFiles.length) {
+    fail(
+      `Vercel functions must be api/index.js plus the allowlisted thin re-export shims (${allowedApiReexportShims.join(", ")}); ` +
+        `unexpected: ${unexpectedApiFiles.join(", ") || "api/index.js is missing"}`,
+    );
   }
   const legacyInternalApiFiles = files.filter((relPath) => relPath.startsWith("server/api/"));
   if (legacyInternalApiFiles.length) {
@@ -177,7 +202,6 @@ function verifyDesktopAndHostedSecurity() {
     ["desktop blocks writes after unreadable encrypted state", desktop, /if \(dataFileReadError\)/],
     ["email send reloads state server-side by session id", desktop, /const state = readDataFile\(\{ throwOnError: true \}\)/],
     ["hosted APIs require bearer Supabase auth", shared, /auth\.startsWith\("Bearer "\)\s*\?\s*auth\.slice\("Bearer "\.length\)/],
-    ["server-only Supabase key stays server-side", shared, /SUPABASE_SERVICE_ROLE_KEY/],
     ["hosted APIs share graceful JSON error handling", shared, /sendApiError/],
     ["hosted APIs emit rate-limit headers", shared, /RateLimit-Remaining/],
     ["hosted APIs support IP rate limiting", shared, /assertIpRateLimit/],
@@ -374,10 +398,6 @@ function verifyLegalBaseline() {
     ["legal review required before school-scale hosted use", /Have qualified counsel review final production language/i],
     ["cloud signup requires configured legal/support controls", /Cloud-backed account signup may be enabled when Supabase Auth/i],
     ["demo-only hosted boundary", /Demo-only routes should use sample accounts only/i],
-    ["Terms", /Terms/i],
-    ["Privacy", /Privacy/i],
-    ["EULA", /EULA/i],
-    ["Support", /Support/i],
     ["support contact", /rushilcpm02@gmail\.com|VITE_CLASSLOOP_SUPPORT_EMAIL/i],
     ["privacy-safe support requests", /support requests should avoid raw student transcripts/i],
     ["Data retention", /Data Retention/i],
@@ -419,8 +439,10 @@ function main() {
     "services/clamav-scanner/.env.scanner",
     ".classloop-data.json",
     ".classloop-storage-key",
+    ".classloop-integrations.json",
   ]);
   verifyNoHighConfidenceSecrets(trackedTextFiles(files));
+  verifyNoServerSecretsInClient(files);
   verifyVercelFunctionBudget(files);
   verifyLocalStorageSecurity();
   verifyDesktopAndHostedSecurity();

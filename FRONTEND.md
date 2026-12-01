@@ -78,7 +78,7 @@
 
 **Bundle Optimization**:
 - Tree shaking enabled
-- Vite vendor chunking for React, Supabase, Stripe, Lucide, and other dependencies
+- Vite vendor chunking for React, Supabase, Lucide, and other dependencies
 - Route-level code splitting is future work because most application views currently live in `src/App.tsx`
 
 ## Development Workflow

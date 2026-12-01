@@ -112,21 +112,9 @@ final class ClassLoopSwiftApp: NSObject, NSApplicationDelegate, NSWindowDelegate
   }
 
   func applicationDidFinishLaunching(_ notification: Notification) {
-    let startApp = { [weak self] in
-      DispatchQueue.main.async {
-        self?.launchSource = ClassLoopLaunchSource.resolve()
-        self?.createWindow()
-      }
-    }
-
-    if ProcessInfo.processInfo.environment["CLASSLOOP_SWIFT_RESET_WEB_STORAGE"] == "1" {
-      WKWebsiteDataStore.default().removeData(
-        ofTypes: WKWebsiteDataStore.allWebsiteDataTypes(),
-        modifiedSince: .distantPast,
-        completionHandler: startApp
-      )
-    } else {
-      startApp()
+    DispatchQueue.main.async { [weak self] in
+      self?.launchSource = ClassLoopLaunchSource.resolve()
+      self?.createWindow()
     }
   }
 
@@ -148,7 +136,9 @@ final class ClassLoopSwiftApp: NSObject, NSApplicationDelegate, NSWindowDelegate
 
   private func createWindow() {
     let configuration = WKWebViewConfiguration()
-    configuration.websiteDataStore = .default()
+    // A custom data dir (smoke tests) gets throwaway web storage so it never touches the installed app's store.
+    let customDataDir = ProcessInfo.processInfo.environment["CLASSLOOP_USER_DATA_DIR"] ?? ""
+    configuration.websiteDataStore = customDataDir.isEmpty ? .default() : .nonPersistent()
     configuration.defaultWebpagePreferences.allowsContentJavaScript = true
     // WKWebView ignores window.print(), so route it to a native print operation.
     configuration.userContentController.add(self, name: "classloopPrint")
@@ -468,6 +458,9 @@ final class LocalDistServer {
 
   private let socketFD: Int32
   private let queue = DispatchQueue(label: "com.classloop.local-dist-server")
+  private let connectionQueue = DispatchQueue(label: "com.classloop.local-dist-server.connections", attributes: .concurrent)
+  // Serializes data-file reads/writes and dataFileReadError now that connections run concurrently.
+  private let stateLock = NSLock()
   private var dataFileReadError: String?
   private let localStateBodyMaxBytes = 64_000_000
   private let hostedProxyBodyMaxBytes = 8_000_000
@@ -523,7 +516,13 @@ final class LocalDistServer {
       if clientFD < 0 {
         break
       }
-      handle(clientFD)
+      connectionQueue.async { [weak self] in
+        guard let self else {
+          Darwin.close(clientFD)
+          return
+        }
+        self.handle(clientFD)
+      }
     }
   }
 
@@ -532,6 +531,8 @@ final class LocalDistServer {
 
     var noSigPipe: Int32 = 1
     setsockopt(clientFD, SOL_SOCKET, SO_NOSIGPIPE, &noSigPipe, socklen_t(MemoryLayout<Int32>.size))
+    var receiveTimeout = timeval(tv_sec: 5, tv_usec: 0)
+    setsockopt(clientFD, SOL_SOCKET, SO_RCVTIMEO, &receiveTimeout, socklen_t(MemoryLayout<timeval>.size))
 
     guard let requestData = readRequestData(from: clientFD) else { return }
     let response = self.response(for: requestData)
@@ -796,6 +797,8 @@ final class LocalDistServer {
   }
 
   private func stateResponse(for request: LocalHttpRequest, bodyOverride: Data?) -> Data {
+    stateLock.lock()
+    defer { stateLock.unlock() }
     if request.method == "GET" || request.method == "HEAD" {
       let state = readDataFile()
       let data = jsonData(state)
@@ -825,8 +828,9 @@ final class LocalDistServer {
         }
         let payload = try parseJsonObject(request.body)
         let state = try writeDataFile(payload)
-        let data = jsonData(state)
-        return httpResponse(status: "200 OK", contentType: "application/json", body: data, declaredLength: data.count)
+        var saved: [String: Any] = ["ok": true]
+        saved["updatedAt"] = state["updatedAt"]
+        return httpResponse(status: "200 OK", contentType: "application/json", body: jsonData(saved))
       } catch let error as LocalApiError {
         return httpResponse(status: error.status, contentType: "application/json", body: jsonData(["error": error.message]))
       } catch {
@@ -1043,15 +1047,7 @@ final class LocalDistServer {
   }
 
   private func readableDataFileURL() -> URL {
-    let dataURL = currentDataFileURL()
-    if FileManager.default.fileExists(atPath: dataURL.path) {
-      return dataURL
-    }
-    let legacyURL = rootURL.deletingLastPathComponent().appendingPathComponent(".classloop-data.json")
-    if FileManager.default.fileExists(atPath: legacyURL.path) {
-      return legacyURL
-    }
-    return dataURL
+    currentDataFileURL()
   }
 
   private func applicationSupportURL() -> URL {
@@ -1101,6 +1097,8 @@ final class LocalDistServer {
       "X-Content-Type-Options: nosniff",
       // Same policy as Electron's securityHeaders in desktop/main.cjs: a CSP backstop and no framing by other sites.
       "X-Frame-Options: DENY",
+      "Referrer-Policy: no-referrer",
+      "Permissions-Policy: camera=(), geolocation=(), microphone=(self), display-capture=(self)",
       "Content-Security-Policy: default-src 'self'; script-src 'self' https://js.stripe.com; style-src 'self' 'unsafe-inline'; img-src 'self' data: blob: https:; connect-src 'self' https:; frame-src 'self' https://js.stripe.com https://checkout.stripe.com https://hooks.stripe.com https://buy.stripe.com; child-src 'self' https://js.stripe.com https://checkout.stripe.com https://hooks.stripe.com https://buy.stripe.com; frame-ancestors 'none'; base-uri 'self'; form-action 'none'",
       "Connection: close",
       "",

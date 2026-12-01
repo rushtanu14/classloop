@@ -169,6 +169,11 @@ async function readSecureJson<T>(page: Page, storageKey: string): Promise<T | nu
   }, storageKey);
 }
 
+// Unpublished drafts are stored per teacher, keyed by normalized email.
+async function readStoredDraft(page: Page, ownerEmail: string): Promise<Session | null> {
+  return (await readSecureJson<Record<string, Session>>(page, "classloop:secure:drafts:v1"))?.[ownerEmail.toLowerCase()] ?? null;
+}
+
 async function generateGeometryDraft(page: Page) {
   await page.getByRole("button", { name: /new session/i }).first().click();
   await page.getByLabel(/session template/i).selectOption("CS workshop");
@@ -437,7 +442,7 @@ Minutes:
     await page.getByRole("button", { name: /complete check-in/i }).click();
     await expect(page.getByRole("button", { name: /completed/i })).toBeVisible();
     await expect
-      .poll(async () => (await readSecureJson<Session>(page, "classloop:secure:draft:v3"))?.submissions?.[0]?.note ?? null)
+      .poll(async () => (await readStoredDraft(page, teacherEmail))?.submissions?.[0]?.note ?? null)
       .toBe(note);
     await signOut(page);
 
@@ -575,14 +580,15 @@ Minutes:
     });
     await signIn(page, "teacher", email, password);
     await expect(page.getByText("Today in ClassLoop")).toBeVisible();
-    await expect.poll(async () => (await readSecureJson<Session>(page, "classloop:secure:draft:v3"))?.title ?? null).toBe(draftTitle);
+    await expect.poll(async () => (await readStoredDraft(page, email))?.title ?? null).toBe(draftTitle);
     await signOut(page);
 
     await signIn(page, "teacher", demoTeacherEmail, demoTeacherPassword);
     await generateGeometryDraft(page);
     await signOut(page);
     await page.waitForTimeout(800);
-    expect((await readSecureJson<Session>(page, "classloop:secure:draft:v3"))?.title ?? null).toBe(draftTitle);
+    expect((await readStoredDraft(page, email))?.title ?? null).toBe(draftTitle);
+    expect(await readStoredDraft(page, demoTeacherEmail)).toBeNull();
 
     await signIn(page, "teacher", email, password);
     await goToRoute(page, "review");
@@ -624,7 +630,7 @@ Minutes:
     await page.getByRole("button", { name: /preview and publish/i }).click();
     await page.getByRole("textbox", { name: "Catch-up note", exact: true }).fill("Half-finished preview edit");
     await expect
-      .poll(async () => (await readSecureJson<Session>(page, "classloop:secure:draft:v3"))?.followUps[0]?.catchUp ?? null)
+      .poll(async () => (await readStoredDraft(page, email))?.followUps[0]?.catchUp ?? null)
       .toBe("Half-finished preview edit");
     expect((await publishedSession())?.followUps[0]?.catchUp).toBe("Published catch-up note.");
 

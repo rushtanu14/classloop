@@ -2018,8 +2018,10 @@ test("deleting a session remains durable when an older workspace save finishes l
     });
   });
 
-  await page.getByRole("button", { name: /^privacy$/i }).click();
-  await page.getByLabel(/keep class session data/i).fill("364");
+  // Saves only re-encrypt the keys that changed, so start a save that carries the session: reopening it for
+  // editing writes a copy into this teacher's draft slot.
+  await page.getByRole("button", { name: /edit session/i }).click();
+  await expect(page.locator(".review-page")).toBeVisible();
   await expect.poll(() =>
     page.evaluate(
       () => Boolean((window as Window & { __CLASSLOOP_DELAYED_WRITE_STARTED__?: boolean }).__CLASSLOOP_DELAYED_WRITE_STARTED__),
@@ -2759,12 +2761,13 @@ test("accessibility and error-recovery smoke covers keyboard focus, labels, and 
   await page.getByPlaceholder("name@example.com").fill(`missing-${Date.now()}@classloop.test`);
   await page.getByPlaceholder("Enter password").fill("wrong-password");
   await page.locator("form.login-form button[type='submit']").click();
-  await expect(page.getByText(/email not associated with a classloop teacher account/i)).toBeVisible();
+  // Supabase is configured but unreachable here, so the message must not claim the account does not exist.
+  await expect(page.getByText(/could not reach cloud sync to check this account/i)).toBeVisible();
 
   await page.getByPlaceholder("name@example.com").fill(teacherEmail);
   await page.getByPlaceholder("Enter password").fill("wrong-password");
   await page.locator("form.login-form button[type='submit']").click();
-  await expect(page.getByText(/password is incorrect for this classloop account/i)).toBeVisible();
+  await expect(page.getByText(/^Email or password is incorrect\.$/i)).toBeVisible();
 
   const runId = Date.now().toString(36);
   await createAccount(page, "teacher", "Accessibility Teacher", `accessibility-${runId}@classloop.test`, `access-pass-${runId}`);

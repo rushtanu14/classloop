@@ -318,7 +318,10 @@ type SharedState = {
   accounts: Account[];
   sessions: Session[];
   personalMeetings: PersonalMeeting[];
-  draft: Session | null;
+  /** Each teacher's unpublished draft, keyed by normalized owner email, so local teachers never replace each other's. */
+  drafts: Record<string, Session>;
+  /** Local day keys of each account's draft generations, so deleting a session does not reset the free daily limit. */
+  generationLog: Record<string, string[]>;
   demoLoaded: boolean;
   classGroups: ClassGroup[];
   rosterTemplates: RosterTemplate[];
@@ -328,9 +331,12 @@ type SharedState = {
   updatedAt?: string;
 };
 
-type CloudWorkspaceState = Omit<SharedState, "accounts" | "billingProfile">;
+type PersistedState = Omit<SharedState, "updatedAt">;
 
-type SyncStatus = "connecting" | "shared" | "local";
+/** One owner's slice in the shape the cloud copy uses, which holds a single draft. */
+type OwnerWorkspaceView = Omit<PersistedState, "drafts" | "generationLog"> & { draft: Session | null };
+
+type CloudWorkspaceState = Omit<OwnerWorkspaceView, "accounts" | "billingProfile">;
 
 type NoticeSeverity = "info" | "warning" | "error";
 
@@ -338,6 +344,8 @@ type WorkspaceNotice = {
   severity: NoticeSeverity;
   title: string;
   message: string;
+  /** Cloud-copy failures share this tag so any later successful cloud write clears them. */
+  kind?: "cloud";
 };
 
 type BootPhase = "local" | "ready";
@@ -837,12 +845,19 @@ function normalizeTemplateLinkManifest(value: unknown): TemplateLinkManifest {
   };
 }
 
-function releaseUrlIsVercelBlob(value: string | undefined) {
-  if (!value) return false;
+// Installers must come from an external https host: never this deployment (relative or same-origin paths),
+// never Vercel Blob, and never a non-https scheme such as javascript:.
+function releaseUrlIsBlocked(value: string | undefined) {
+  if (!value?.trim()) return false;
   try {
-    return new URL(value).hostname.endsWith(".blob.vercel-storage.com");
+    const url = new URL(value.trim(), window.location.href);
+    return (
+      url.protocol !== "https:" ||
+      url.origin === window.location.origin ||
+      url.hostname.endsWith(".blob.vercel-storage.com")
+    );
   } catch {
-    return false;
+    return true;
   }
 }
 
@@ -868,7 +883,7 @@ function releaseManifestHasBlockedUrls(manifest: ReleaseDownloadManifest) {
     manifest.linux?.zipUrl,
     manifest.linux?.x64ZipUrl,
     manifest.linux?.arm64ZipUrl,
-  ].some(releaseUrlIsVercelBlob);
+  ].some(releaseUrlIsBlocked);
 }
 
 function detectDesktopInstallerFromBrowser(): DesktopInstallerId | null {
@@ -885,10 +900,6 @@ function detectDesktopInstallerFromBrowser(): DesktopInstallerId | null {
 
 function classLoopBuildMarker() {
   return __CLASSLOOP_VERSION__ ? `v${__CLASSLOOP_VERSION__}` : "";
-}
-
-function classLoopBuildDetails() {
-  return "";
 }
 
 async function ensureStripeCheckoutProfile(identity: StripeCheckoutIdentity) {
@@ -1092,7 +1103,8 @@ const templateDetailFields: Record<SessionType, Array<{ id: string; label: strin
 const localReadFailureNotice: WorkspaceNotice = {
   severity: "error",
   title: "Some browser data could not be read",
-  message: "ClassLoop opened the recoverable workspace pieces. If something looks missing, use a backup or exported report before saving over it.",
+  message:
+    "ClassLoop opened the recoverable workspace pieces and will not save over the unreadable ones, so changes to those parts stay unsaved. Restore from a backup or exported report, or start fresh for the unreadable parts.",
 };
 
 const localWriteFailureNotice: WorkspaceNotice = {
@@ -1123,6 +1135,13 @@ const workspaceTooLargeNotice: WorkspaceNotice = {
   severity: "error",
   title: "Workspace too large to save",
   message: `${workspaceTooLargeMessage} Recent changes stay open in memory until then.`,
+};
+
+const storageFullNotice: WorkspaceNotice = {
+  severity: "error",
+  title: "Browser storage is full",
+  message:
+    "Recent changes stay open in memory but were not saved. Export important work, then delete or purge old sessions in Privacy controls, or use the desktop app for larger workspaces.",
 };
 
 function workspaceBootSteps(phase: BootPhase, notice: WorkspaceNotice | null): BootStep[] {
@@ -1172,6 +1191,19 @@ function authBootSteps(): BootStep[] {
       status: "pending",
     },
   ];
+}
+
+const cloudSignInTimeoutMs = 4000;
+
+// Resolves null when the promise has not settled in time; the promise itself keeps running.
+function withTimeout<T>(promise: Promise<T>, ms: number): Promise<T | null> {
+  let timer: number | undefined;
+  return Promise.race([
+    promise.finally(() => window.clearTimeout(timer)),
+    new Promise<null>((resolve) => {
+      timer = window.setTimeout(() => resolve(null), ms);
+    }),
+  ]);
 }
 
 function wait(ms: number) {
@@ -1242,12 +1274,18 @@ const secureLocalKeys = {
   accounts: "classloop:secure:accounts:v1",
   sessions: "classloop:secure:sessions:v3",
   personalMeetings: "classloop:secure:personal-meetings:v1",
-  draft: "classloop:secure:draft:v3",
-  demoLoaded: "classloop:secure:demo-loaded:v1",
+  drafts: "classloop:secure:drafts:v1",
+  generationLog: "classloop:secure:generation-log:v1",
   classGroups: "classloop:secure:class-groups:v1",
   rosterTemplates: "classloop:secure:roster-templates:v1",
   privacySettings: "classloop:secure:privacy:v1",
   auditLog: "classloop:secure:audit:v1",
+};
+
+// Retired keys: the device-wide draft slot is read once to migrate it, and billing and demo flags were never read back.
+const retiredSecureLocalKeys = {
+  draft: "classloop:secure:draft:v3",
+  demoLoaded: "classloop:secure:demo-loaded:v1",
   billingProfile: "classloop:secure:billing:v1",
 };
 
@@ -1409,6 +1447,9 @@ function isDemoOnlyOverride() {
   return new URLSearchParams(window.location.search).get("demoOnly") === "1" || getParam("demoOnly") === "1";
 }
 
+// One message for an unknown email and a wrong password, so a shared computer does not reveal who has an account.
+const incorrectLoginMessage = "Email or password is incorrect.";
+
 const hostedLocalAccountMessage =
   "This demo is sample-only. Open the full ClassLoop app to create your own account.";
 
@@ -1426,8 +1467,12 @@ function getParam(name: string): string | null {
 }
 
 function navigate(route: RouteKey, params?: Record<string, string>) {
-  const query = params ? `?${new URLSearchParams(params).toString()}` : "";
-  window.location.hash = `/${route}${query}`;
+  const query = new URLSearchParams(params);
+  // Demo-only mode set in the hash (Open demo) must survive in-app navigation, or a reload leaves the sample demo.
+  const hashQuery = window.location.hash.replace(/^#\/?/, "").split("?")[1] ?? "";
+  if (new URLSearchParams(hashQuery).get("demoOnly") === "1" && !query.has("demoOnly")) query.set("demoOnly", "1");
+  const queryText = query.toString();
+  window.location.hash = `/${route}${queryText ? `?${queryText}` : ""}`;
 }
 
 const passwordHashIterations = 600_000;
@@ -2078,35 +2123,49 @@ function classParticipationRate(session: Session) {
   const activeIds = new Set(
     session.participationEvents
       .filter((event) => event.approved && !["quiet", "absent"].includes(event.type))
-      .map((event) => event.studentId),
+      .map((event) => event.studentId)
+      // A student marked absent after the parser captured their chat lines is not in the present count.
+      .filter((studentId) => session.attendance[studentId] !== "absent"),
   );
   const present = Object.entries(session.attendance).filter(([, status]) => status !== "absent").length;
   if (!present) return 0;
-  return Math.round((activeIds.size / present) * 100);
+  return Math.min(100, Math.round((activeIds.size / present) * 100));
 }
 
 function bytesToBase64(bytes: Uint8Array) {
   let binary = "";
-  bytes.forEach((byte) => {
-    binary += String.fromCharCode(byte);
-  });
+  // Chunked: a byte-at-a-time string build is the dominant cost of encrypting a multi-MB workspace.
+  for (let index = 0; index < bytes.length; index += 0x8000) {
+    binary += String.fromCharCode.apply(null, bytes.subarray(index, index + 0x8000) as unknown as number[]);
+  }
   return window.btoa(binary);
 }
 
 function base64ToBytes(value: string) {
   const binary = window.atob(value);
-  return Uint8Array.from(binary, (char) => char.charCodeAt(0));
+  const bytes = new Uint8Array(binary.length);
+  for (let index = 0; index < binary.length; index += 1) bytes[index] = binary.charCodeAt(index);
+  return bytes;
 }
 
-async function localStorageCryptoKey() {
-  const keyName = "classloop:local-storage-key:v1";
-  let raw = localStorage.getItem(keyName);
-  if (!raw) {
-    const bytes = crypto.getRandomValues(new Uint8Array(32));
-    raw = bytesToBase64(bytes);
-    localStorage.setItem(keyName, raw);
+const localStorageKeyName = "classloop:local-storage-key:v1";
+let localStorageCryptoKeyPromise: Promise<CryptoKey> | null = null;
+
+// shortcut: the raw key sits in localStorage beside the ciphertext, so browser storage is obfuscation-grade;
+// the desktop app's key file is the real at-rest protection. Move the key to IndexedDB if that changes.
+function localStorageCryptoKey() {
+  if (!localStorageCryptoKeyPromise) {
+    let raw = localStorage.getItem(localStorageKeyName);
+    if (!raw) {
+      raw = bytesToBase64(crypto.getRandomValues(new Uint8Array(32)));
+      localStorage.setItem(localStorageKeyName, raw);
+    }
+    localStorageCryptoKeyPromise = crypto.subtle.importKey("raw", base64ToBytes(raw), "AES-GCM", false, ["encrypt", "decrypt"]);
+    localStorageCryptoKeyPromise.catch(() => {
+      localStorageCryptoKeyPromise = null;
+    });
   }
-  return crypto.subtle.importKey("raw", base64ToBytes(raw), "AES-GCM", false, ["encrypt", "decrypt"]);
+  return localStorageCryptoKeyPromise;
 }
 
 async function encryptLocalJson(value: unknown) {
@@ -2122,7 +2181,8 @@ async function encryptLocalJson(value: unknown) {
   });
 }
 
-async function decryptLocalJson<T>(stored: string): Promise<T | null> {
+// undefined means unreadable: JSON.parse never yields it, while a stored null (no open draft) is a valid value.
+async function decryptLocalJson<T>(stored: string): Promise<T | undefined> {
   try {
     const parsed = JSON.parse(stored);
     if (!parsed?.encrypted) return parsed as T;
@@ -2132,23 +2192,25 @@ async function decryptLocalJson<T>(stored: string): Promise<T | null> {
     const decrypted = await crypto.subtle.decrypt({ name: "AES-GCM", iv }, key, payload);
     return JSON.parse(new TextDecoder().decode(decrypted)) as T;
   } catch {
-    return null;
+    return undefined;
   }
 }
 
-async function readSecureLocalJson<T>(secureKey: string, legacyKey: string, fallback: T): Promise<LocalReadResult<T>> {
+async function readSecureLocalJson<T>(secureKey: string, legacyKey: string | undefined, fallback: T): Promise<LocalReadResult<T>> {
   let failed = false;
   const secureValue = localStorage.getItem(secureKey);
   if (secureValue) {
     const decrypted = await decryptLocalJson<T>(secureValue);
-    if (decrypted !== null) return { value: decrypted, failed };
+    if (decrypted !== undefined) return { value: decrypted, failed };
     failed = true;
   }
 
-  const legacyValue = localStorage.getItem(legacyKey);
-  if (!legacyValue) return { value: fallback, failed };
+  const legacyValue = legacyKey ? localStorage.getItem(legacyKey) : null;
+  if (!legacyKey || !legacyValue) return { value: fallback, failed };
   try {
     const parsed = JSON.parse(legacyValue) as T;
+    // Never migrate an old copy over a secure value that exists but could not be read.
+    if (failed) return { value: parsed, failed };
     try {
       localStorage.setItem(secureKey, await encryptLocalJson(parsed));
       localStorage.removeItem(legacyKey);
@@ -2189,9 +2251,7 @@ async function readDesktopState(): Promise<LocalStateReadResult | null> {
   }
 }
 
-async function writeDesktopState(
-  state: Pick<SharedState, "accounts" | "sessions" | "personalMeetings" | "draft" | "demoLoaded" | "classGroups" | "rosterTemplates" | "privacySettings" | "auditLog" | "billingProfile">,
-) {
+async function writeDesktopState(state: PersistedState) {
   if (!canUseDesktopStateApi()) return false;
   const response = await fetch("/api/state", {
     method: "PUT",
@@ -2212,52 +2272,54 @@ async function readLocalStateFallback(): Promise<LocalStateReadResult> {
     accounts,
     sessions,
     personalMeetings,
-    draft,
-    demoLoaded,
+    drafts,
+    legacyDraft,
+    generationLog,
     classGroups,
     rosterTemplates,
     privacySettings,
     auditLog,
-    billingProfile,
   ] = await Promise.all([
     readSecureLocalJson<Account[]>(secureLocalKeys.accounts, legacyLocalKeys.accounts, []),
     readSecureLocalJson<Session[]>(secureLocalKeys.sessions, legacyLocalKeys.sessions, []),
     readSecureLocalJson<PersonalMeeting[]>(secureLocalKeys.personalMeetings, legacyLocalKeys.personalMeetings, []),
-    readSecureLocalJson<Session | null>(secureLocalKeys.draft, legacyLocalKeys.draft, null),
-    readSecureLocalJson<boolean>(secureLocalKeys.demoLoaded, legacyLocalKeys.demoLoaded, false),
+    readSecureLocalJson<Record<string, Session>>(secureLocalKeys.drafts, undefined, {}),
+    readSecureLocalJson<Session | null>(retiredSecureLocalKeys.draft, legacyLocalKeys.draft, null),
+    readSecureLocalJson<Record<string, string[]>>(secureLocalKeys.generationLog, undefined, {}),
     readSecureLocalJson<ClassGroup[]>(secureLocalKeys.classGroups, legacyLocalKeys.classGroups, []),
     readSecureLocalJson<RosterTemplate[]>(secureLocalKeys.rosterTemplates, legacyLocalKeys.rosterTemplates, []),
     readSecureLocalJson<PrivacySettings>(secureLocalKeys.privacySettings, legacyLocalKeys.privacySettings, defaultPrivacySettings),
     readSecureLocalJson<AuditLogEntry[]>(secureLocalKeys.auditLog, legacyLocalKeys.auditLog, []),
-    readSecureLocalJson<BillingProfile>(secureLocalKeys.billingProfile, legacyLocalKeys.billingProfile, defaultBillingProfile),
   ]);
-  const results = [
+  const results: [keyof typeof secureLocalKeys, LocalReadResult<unknown>][] = [
     ["accounts", accounts],
     ["sessions", sessions],
     ["personalMeetings", personalMeetings],
-    ["draft", draft],
-    ["demoLoaded", demoLoaded],
+    // The retired single draft folds into drafts, so a failure there must protect the new key too.
+    ["drafts", { value: null, failed: drafts.failed || legacyDraft.failed }],
+    ["generationLog", generationLog],
     ["classGroups", classGroups],
     ["rosterTemplates", rosterTemplates],
     ["privacySettings", privacySettings],
     ["auditLog", auditLog],
-    ["billingProfile", billingProfile],
-  ] as const;
+  ];
+  const failedKeys = results.filter(([, result]) => result.failed).map(([key]) => key);
+  unreadableLocalKeys = new Set(failedKeys);
 
   return {
     state: normalizeSharedState({
       accounts: accounts.value,
       sessions: sessions.value,
       personalMeetings: personalMeetings.value,
-      draft: draft.value,
-      demoLoaded: demoLoaded.value,
+      drafts: drafts.value,
+      draft: legacyDraft.value,
+      generationLog: generationLog.value,
       classGroups: classGroups.value,
       rosterTemplates: rosterTemplates.value,
       privacySettings: privacySettings.value,
       auditLog: auditLog.value,
-      billingProfile: billingProfile.value,
     }),
-    failedKeys: results.filter(([, result]) => result.failed).map(([key]) => key),
+    failedKeys,
     storage: "browser",
   };
 }
@@ -2266,10 +2328,28 @@ async function readLocalState(): Promise<LocalStateReadResult> {
   return (await readDesktopState()) ?? readLocalStateFallback();
 }
 
+// Keys whose stored value could not be read this session. Saves leave them alone, so a damaged value
+// is never replaced by the empty fallback the app opened with.
+let unreadableLocalKeys = new Set<string>();
+// Last JSON written per key: unchanged keys are not re-encrypted on every keystroke.
+const lastWrittenLocalJson = new Map<string, string>();
+
 function clearClassLoopLocalPersistence() {
-  [...Object.values(secureLocalKeys), ...Object.values(legacyLocalKeys), ...localPreferenceKeys].forEach((key) => {
-    localStorage.removeItem(key);
+  const keepKeys = new Set(
+    [...unreadableLocalKeys].map((key) => secureLocalKeys[key as keyof typeof secureLocalKeys]).filter(Boolean),
+  );
+  // The unreadable values still need the key that may decrypt them later.
+  if (keepKeys.size) keepKeys.add(localStorageKeyName);
+  [
+    ...Object.values(secureLocalKeys),
+    ...Object.values(retiredSecureLocalKeys),
+    ...Object.values(legacyLocalKeys),
+    ...localPreferenceKeys,
+  ].forEach((key) => {
+    if (!keepKeys.has(key)) localStorage.removeItem(key);
   });
+  lastWrittenLocalJson.clear();
+  if (!keepKeys.size) localStorageCryptoKeyPromise = null;
 }
 
 // structuredTranscript.text repeated the segments; drop it from older saves so workspaces stay under the size caps.
@@ -2279,12 +2359,13 @@ function withoutLegacyTranscriptText<T extends { structuredTranscript?: Structur
   return { ...record, structuredTranscript };
 }
 
-function persistableSharedState(
-  state: Pick<SharedState, "accounts" | "sessions" | "personalMeetings" | "draft" | "demoLoaded" | "classGroups" | "rosterTemplates" | "privacySettings" | "auditLog" | "billingProfile">,
-) {
+// Matches persistence: an ownerless session is real data, not the sample teacher's.
+function isDemoOwnedSession(session: Session | null) {
+  return Boolean(session?.isDemo) || normalizeEmail(session?.ownerEmail ?? "") === normalizeEmail(demoTeacherEmail);
+}
+
+function persistableSharedState(state: PersistedState): PersistedState {
   const demoOwner = normalizeEmail(demoTeacherEmail);
-  const isDemoOwnedSession = (session: Session | null) =>
-    Boolean(session?.isDemo) || normalizeEmail(session?.ownerEmail ?? "") === demoOwner;
 
   return {
     accounts: state.accounts.filter((account) => !account.demo && !isDemoEmail(account.email)),
@@ -2292,7 +2373,12 @@ function persistableSharedState(
     personalMeetings: state.personalMeetings
       .filter((meeting) => !isDemoEmail(meeting.ownerEmail))
       .map(withoutLegacyTranscriptText),
-    draft: !state.draft || isDemoOwnedSession(state.draft) ? null : withoutLegacyTranscriptText(state.draft),
+    drafts: Object.fromEntries(
+      Object.entries(state.drafts)
+        .filter(([, draft]) => !isDemoOwnedSession(draft))
+        .map(([owner, draft]) => [owner, withoutLegacyTranscriptText(draft)]),
+    ),
+    generationLog: Object.fromEntries(Object.entries(state.generationLog).filter(([owner]) => !isDemoEmail(owner))),
     demoLoaded: false,
     classGroups: state.classGroups.filter((group) => normalizeEmail(group.ownerEmail) !== demoOwner),
     rosterTemplates: state.rosterTemplates.filter((template) => normalizeEmail(template.ownerEmail) !== demoOwner),
@@ -2302,61 +2388,168 @@ function persistableSharedState(
   };
 }
 
-function hasPersistableUserData(state: ReturnType<typeof persistableSharedState>) {
+function hasPersistableUserData(state: PersistedState) {
   const privacyChanged = JSON.stringify(state.privacySettings) !== JSON.stringify(defaultPrivacySettings);
-  const billingChanged = JSON.stringify(state.billingProfile) !== JSON.stringify(defaultBillingProfile);
   return Boolean(
     state.accounts.length ||
       state.sessions.length ||
       state.personalMeetings.length ||
-      state.draft ||
+      Object.keys(state.drafts).length ||
+      Object.keys(state.generationLog).length ||
       state.classGroups.length ||
       state.rosterTemplates.length ||
       state.auditLog.length ||
-      privacyChanged ||
-      billingChanged,
+      privacyChanged,
   );
 }
 
-async function writeLocalStateFallback(
-  state: Pick<SharedState, "accounts" | "sessions" | "personalMeetings" | "draft" | "demoLoaded" | "classGroups" | "rosterTemplates" | "privacySettings" | "auditLog" | "billingProfile">,
-) {
+async function writeLocalStateFallback(state: PersistedState) {
   const persistable = persistableSharedState(state);
   if (!hasPersistableUserData(persistable)) {
     clearClassLoopLocalPersistence();
     return;
   }
-  await Promise.all([
-    writeSecureLocalJson(secureLocalKeys.accounts, persistable.accounts),
-    writeSecureLocalJson(secureLocalKeys.sessions, persistable.sessions),
-    writeSecureLocalJson(secureLocalKeys.personalMeetings, persistable.personalMeetings),
-    writeSecureLocalJson(secureLocalKeys.draft, persistable.draft),
-    writeSecureLocalJson(secureLocalKeys.demoLoaded, persistable.demoLoaded),
-    writeSecureLocalJson(secureLocalKeys.classGroups, persistable.classGroups),
-    writeSecureLocalJson(secureLocalKeys.rosterTemplates, persistable.rosterTemplates),
-    writeSecureLocalJson(secureLocalKeys.privacySettings, persistable.privacySettings),
-    writeSecureLocalJson(secureLocalKeys.auditLog, persistable.auditLog),
-    writeSecureLocalJson(secureLocalKeys.billingProfile, persistable.billingProfile),
-  ]);
+  // Largest first and one at a time: a quota failure stops before smaller keys get ahead of the stored sessions.
+  const entries: [keyof typeof secureLocalKeys, unknown][] = [
+    ["sessions", persistable.sessions],
+    ["drafts", persistable.drafts],
+    ["personalMeetings", persistable.personalMeetings],
+    ["accounts", persistable.accounts],
+    ["generationLog", persistable.generationLog],
+    ["classGroups", persistable.classGroups],
+    ["rosterTemplates", persistable.rosterTemplates],
+    ["privacySettings", persistable.privacySettings],
+    ["auditLog", persistable.auditLog],
+  ];
+  for (const [name, value] of entries) {
+    if (unreadableLocalKeys.has(name)) continue;
+    const key = secureLocalKeys[name];
+    const json = JSON.stringify(value);
+    if (lastWrittenLocalJson.get(key) === json && localStorage.getItem(key)) continue;
+    lastWrittenLocalJson.delete(key);
+    await writeSecureLocalJson(key, value);
+    lastWrittenLocalJson.set(key, json);
+  }
+  // The drafts key now holds the old device-wide slot, so the retired copies can go.
+  if (!unreadableLocalKeys.has("drafts")) {
+    [...Object.values(retiredSecureLocalKeys), legacyLocalKeys.demoLoaded, legacyLocalKeys.billingProfile].forEach((key) =>
+      localStorage.removeItem(key),
+    );
+  }
 }
 
-async function writeLocalState(
-  state: Pick<SharedState, "accounts" | "sessions" | "personalMeetings" | "draft" | "demoLoaded" | "classGroups" | "rosterTemplates" | "privacySettings" | "auditLog" | "billingProfile">,
-  storage: LocalStateReadResult["storage"],
-) {
+// Resolves false when skipped because a newer state is already queued behind this one.
+async function writeLocalState(state: PersistedState, storage: LocalStateReadResult["storage"], isSuperseded?: () => boolean) {
+  if (isSuperseded?.()) return false;
   if (storage === "desktop") {
     const savedToDesktop = await writeDesktopState(state);
-    if (savedToDesktop) return;
+    if (savedToDesktop) return true;
   }
   await writeLocalStateFallback(state);
+  return true;
 }
 
-function normalizeSharedState(data: Partial<SharedState>): SharedState {
+function normalizeDrafts(drafts: unknown, legacyDraft: unknown): Record<string, Session> {
+  const normalized: Record<string, Session> = {};
+  const add = (value: unknown) => {
+    if (!isRecord(value) || typeof value.id !== "string") return;
+    const draft = value as unknown as Session;
+    const owner = sessionOwnerEmail(draft);
+    if (!normalized[owner]) normalized[owner] = draft;
+  };
+  if (isRecord(drafts)) Object.values(drafts).forEach(add);
+  // Older saves kept one device-wide draft; it moves to its owner's slot.
+  add(legacyDraft);
+  return normalized;
+}
+
+function normalizeGenerationLog(value: unknown): Record<string, string[]> {
+  if (!isRecord(value)) return {};
+  return Object.fromEntries(
+    Object.entries(value)
+      .filter((entry): entry is [string, unknown[]] => Array.isArray(entry[1]))
+      .map(([owner, days]) => [
+        normalizeEmail(owner),
+        days.filter((day): day is string => typeof day === "string" && /^\d{4}-\d{2}-\d{2}$/.test(day)),
+      ]),
+  );
+}
+
+const generationLogDays = 7;
+
+function withGenerationRecorded(log: Record<string, string[]>, ownerEmail: string) {
+  const owner = normalizeEmail(ownerEmail);
+  const oldest = localDayKey(new Date(Date.now() - generationLogDays * 86_400_000));
+  return { ...log, [owner]: [...(log[owner] ?? []).filter((day) => day >= oldest), localDayKey()] };
+}
+
+const auditEntriesPerActor = 250;
+
+// The cap is per actor: on a shared device, students signing in and out must not push a teacher's history out.
+function withAuditEntry(
+  log: AuditLogEntry[],
+  actor: Pick<AuditActor, "email" | "role">,
+  action: string,
+  detail: string,
+  retentionDays: number,
+): AuditLogEntry[] {
+  const now = Date.now();
+  const actorEmail = normalizeEmail(actor.email);
+  const oldest = now - retentionDays * 86_400_000;
+  let actorEntries = 0;
+  return [
+    {
+      id: `audit-${now.toString(36)}-${Math.random().toString(36).slice(2, 10)}`,
+      actorEmail: actor.email,
+      actorRole: actor.role,
+      action,
+      detail,
+      createdAt: new Date(now).toISOString(),
+    },
+    ...log,
+  ].filter((entry) => {
+    if (new Date(entry.createdAt).getTime() < oldest) return false;
+    if (normalizeEmail(entry.actorEmail) !== actorEmail) return true;
+    actorEntries += 1;
+    return actorEntries <= auditEntriesPerActor;
+  });
+}
+
+function withOwnerDraft(drafts: Record<string, Session>, ownerEmail: string, draft: Session | null) {
+  const owner = normalizeEmail(ownerEmail);
+  const { [owner]: _previous, ...rest } = drafts;
+  return draft ? { ...rest, [owner]: draft } : rest;
+}
+
+// The cloud copy and the cloud tools see one owner's draft, never another local teacher's.
+function ownerWorkspaceView(state: PersistedState, ownerEmail: string): OwnerWorkspaceView {
+  const { drafts, generationLog: _generationLog, ...rest } = state;
+  return { ...rest, draft: drafts[normalizeEmail(ownerEmail)] ?? null };
+}
+
+function emptySharedState(): PersistedState {
+  return {
+    accounts: demoAccounts,
+    sessions: [],
+    personalMeetings: [],
+    drafts: {},
+    generationLog: {},
+    demoLoaded: false,
+    classGroups: [],
+    rosterTemplates: [],
+    privacySettings: defaultPrivacySettings,
+    auditLog: [],
+    billingProfile: defaultBillingProfile,
+  };
+}
+
+function normalizeSharedState(data: Partial<SharedState> & { draft?: unknown }): SharedState {
   const normalized = persistableSharedState({
     accounts: Array.isArray(data.accounts) ? data.accounts : [],
     sessions: Array.isArray(data.sessions) ? data.sessions : [],
     personalMeetings: Array.isArray(data.personalMeetings) ? data.personalMeetings : [],
-    draft: data.draft ?? null,
+    drafts: normalizeDrafts(data.drafts, data.draft),
+    generationLog: normalizeGenerationLog(data.generationLog),
     demoLoaded: Boolean(data.demoLoaded),
     classGroups: Array.isArray(data.classGroups) ? data.classGroups : [],
     rosterTemplates: Array.isArray(data.rosterTemplates) ? data.rosterTemplates : [],
@@ -2383,14 +2576,13 @@ function normalizeSharedState(data: Partial<SharedState>): SharedState {
   };
 }
 
-function sharedStateJson(
-  state: Pick<SharedState, "accounts" | "sessions" | "personalMeetings" | "draft" | "demoLoaded" | "classGroups" | "rosterTemplates" | "privacySettings" | "auditLog" | "billingProfile">,
-) {
+function sharedStateJson(state: PersistedState) {
   return JSON.stringify({
     accounts: state.accounts,
     sessions: state.sessions,
     personalMeetings: state.personalMeetings,
-    draft: state.draft,
+    drafts: state.drafts,
+    generationLog: state.generationLog,
     demoLoaded: state.demoLoaded,
     classGroups: state.classGroups,
     rosterTemplates: state.rosterTemplates,
@@ -2477,7 +2669,10 @@ function rosterStudentsFromCsv(text: string) {
 
   const students = dataRows
     .map((row, index) => {
-      const email = normalizeEmail(emailIndex >= 0 ? row[emailIndex] ?? "" : row.find((cell) => /@/.test(cell)) ?? "");
+      const rawEmail = normalizeEmail(emailIndex >= 0 ? row[emailIndex] ?? "" : row.find((cell) => /@/.test(cell)) ?? "");
+      // A cell like "kid@x.org, other@y.org" or "kid@x.org?bcc=..." would add hidden recipients to invites and
+      // recap emails; such rows are skipped and counted in the import message.
+      const email = isValidAccountEmail(rawEmail) ? rawEmail : "";
       const name =
         nameIndex >= 0
           ? row[nameIndex] ?? ""
@@ -2579,7 +2774,7 @@ function personalCalendarUrl(meeting: PersonalMeeting) {
 
 function personalMailtoUrl(meeting: PersonalMeeting) {
   if (!meeting.emailDraft) return "";
-  const recipients = meeting.emailDraft.recipients.join(",");
+  const recipients = meeting.emailDraft.recipients.map((recipient) => encodeURIComponent(recipient.trim())).join(",");
   const subject = encodeURIComponent(meeting.emailDraft.subject);
   const body = encodeURIComponent(meeting.emailDraft.body);
   return `mailto:${recipients}?subject=${subject}&body=${body}`;
@@ -2589,8 +2784,9 @@ function setStudentSubmission(
   session: Session,
   studentId: string,
   status: StudentSubmissionStatus,
-  note = "",
-  attachmentUrl = "",
+  // undefined keeps the stored value; an empty string clears it (a student removing a wrong link).
+  note?: string,
+  attachmentUrl?: string,
 ): Session {
   const now = new Date().toISOString();
   const currentSubmissions = session.submissions ?? [];
@@ -2599,10 +2795,12 @@ function setStudentSubmission(
     studentId,
     sessionId: session.id,
     status,
-    note: note || existing?.note || "",
-    attachmentUrl: attachmentUrl || existing?.attachmentUrl,
+    note: note ?? existing?.note ?? "",
+    // Rendered as an href for the teacher, so only http(s) links are kept.
+    attachmentUrl: attachmentUrl === undefined ? existing?.attachmentUrl : safeHttpUrl(attachmentUrl) || undefined,
     submittedAt: status === "submitted" ? now : existing?.submittedAt,
-    reviewedAt: status === "reviewed" ? now : existing?.reviewedAt,
+    // New work after a review is not reviewed yet.
+    reviewedAt: status === "reviewed" ? now : status === "submitted" ? undefined : existing?.reviewedAt,
   };
   const nextStatus: TaskStatus = status === "working" ? "in_progress" : status === "todo" ? "todo" : status;
   return {
@@ -2680,15 +2878,25 @@ function App() {
   const [accounts, setAccounts] = useState<Account[]>(demoAccounts);
   const [sessions, setSessions] = useState<Session[]>([]);
   const [personalMeetings, setPersonalMeetings] = useState<PersonalMeeting[]>([]);
-  const [draft, setDraft] = useState<Session | null>(null);
+  const [drafts, setDrafts] = useState<Record<string, Session>>({});
+  const [generationLog, setGenerationLog] = useState<Record<string, string[]>>({});
   const [integrationImportForm, setIntegrationImportForm] =
     useState<IntegrationImportFormState>(emptyIntegrationImportForm);
   const [pendingIntegrationImport, setPendingIntegrationImport] =
     useState<PreparedIntegrationImport | null>(null);
   const [integrationImportReceipts, setIntegrationImportReceipts] =
     useState<IntegrationImportReceipt[]>([]);
-  const [selectedStudentId, setSelectedStudentId] = useState<string>(() => localStorage.getItem("classloop:selected-student") ?? "maya");
+  const [selectedStudentId, setSelectedStudentId] = useState<string>(() => {
+    try {
+      return localStorage.getItem("classloop:selected-student") ?? "maya";
+    } catch {
+      // Browsers that block site storage throw here; the landing pages must still render.
+      return "maya";
+    }
+  });
   const [auth, setAuth] = useState<AuthSession | null>(null);
+  // Query-only hash changes (another meeting, back/forward between reports) must re-render pages that read getParam().
+  const [, setHashKey] = useState(() => window.location.hash);
   const [theme, setTheme] = useState<ThemeSettings>(defaultTheme);
   const [demoLoaded, setDemoLoaded] = useState(false);
   const [classGroups, setClassGroups] = useState<ClassGroup[]>([]);
@@ -2704,7 +2912,6 @@ function App() {
   const [landingMode, setLandingMode] = useState(isLandingHash);
   const [landingPage, setLandingPage] = useState<LandingPageKey>(getLandingPage);
   const [publicDemoOnly, setPublicDemoOnly] = useState(() => isDemoOnlyOverride());
-  const [syncStatus, setSyncStatus] = useState<SyncStatus>("connecting");
   const [bootPhase, setBootPhase] = useState<BootPhase>("local");
   const [workspaceNotice, setWorkspaceNotice] = useState<WorkspaceNotice | null>(null);
   const [localStorageTarget, setLocalStorageTarget] = useState<LocalStateReadResult["storage"]>("browser");
@@ -2712,26 +2919,27 @@ function App() {
   const [celebrationMoment, setCelebrationMoment] = useState<CelebrationMoment | null>(null);
   const demoSessionRef = useRef(false);
   const preDemoPrivacyRef = useRef<PrivacySettings>(defaultPrivacySettings);
-  const preDemoDraftRef = useRef<Session | null>(null);
   const staleTabRef = useRef(false);
   const localAuthSecretRef = useRef<LocalAuthSecret | null>(null);
-  const lastSharedJsonRef = useRef(
-    sharedStateJson(persistableSharedState({
-      accounts: demoAccounts,
-      sessions: [],
-      personalMeetings: [],
-      draft: null,
-      demoLoaded: false,
-      classGroups: [],
-      rosterTemplates: [],
-      privacySettings: defaultPrivacySettings,
-      auditLog: [],
-      billingProfile: defaultBillingProfile,
-    })),
-  );
+  const lastSharedJsonRef = useRef(sharedStateJson(persistableSharedState(emptySharedState())));
   const pendingSharedJsonRef = useRef(lastSharedJsonRef.current);
   const localWriteQueueRef = useRef<Promise<void>>(Promise.resolve());
   const integrationImportOwnerRef = useRef("");
+
+  // Teachers each get their own draft slot; the rest of the app reads and writes the signed-in teacher's.
+  const draftOwnerKey = auth?.role === "teacher" ? normalizeEmail(auth.email) : "";
+  const draft = draftOwnerKey ? drafts[draftOwnerKey] ?? null : null;
+  const setDraft = useCallback<React.Dispatch<React.SetStateAction<Session | null>>>(
+    (value) => {
+      if (!draftOwnerKey) return;
+      setDrafts((current) => {
+        const previous = current[draftOwnerKey] ?? null;
+        const next = typeof value === "function" ? value(previous) : value;
+        return next === previous ? current : withOwnerDraft(current, draftOwnerKey, next);
+      });
+    },
+    [draftOwnerKey],
+  );
 
   useEffect(() => {
     const ownerKey = auth?.accountId ?? "";
@@ -2743,16 +2951,37 @@ function App() {
     integrationImportOwnerRef.current = ownerKey;
   }, [auth?.accountId]);
 
-  const setPersistenceBaseline = useCallback((state: Parameters<typeof persistableSharedState>[0]) => {
+  const setPersistenceBaseline = useCallback((state: PersistedState) => {
     const baselineJson = sharedStateJson(persistableSharedState(state));
     lastSharedJsonRef.current = baselineJson;
     pendingSharedJsonRef.current = baselineJson;
   }, []);
 
+  // Boot and fallback paths load one whole workspace into memory and mark it as already saved.
+  const applySharedState = useCallback(
+    (state: PersistedState) => {
+      setAccounts(state.accounts);
+      setSessions(state.sessions);
+      setPersonalMeetings(state.personalMeetings);
+      setDrafts(state.drafts);
+      setGenerationLog(state.generationLog);
+      setDemoLoaded(state.demoLoaded);
+      setClassGroups(state.classGroups);
+      setRosterTemplates(state.rosterTemplates);
+      setPrivacySettings(state.privacySettings);
+      setAuditLog(state.auditLog);
+      setBillingProfile(defaultBillingProfile);
+      setPersistenceBaseline(state);
+    },
+    [setPersistenceBaseline],
+  );
+
   const enqueueLocalStateWrite = useCallback(
     (
-      state: Parameters<typeof persistableSharedState>[0],
+      state: PersistedState,
       storageTarget: LocalStateReadResult["storage"] = localStorageTarget,
+      // Only the background save may be skipped for a newer state; awaited saves must really write.
+      coalesce = false,
     ): Promise<void> => {
       // Demo sessions never touch the real stored workspace.
       if (publicDemoOnly || demoSessionRef.current) return Promise.resolve();
@@ -2768,13 +2997,15 @@ function App() {
       pendingSharedJsonRef.current = nextJson;
       const writeAttempt = localWriteQueueRef.current
         .catch(() => undefined)
-        .then(() => writeLocalState(persistableState, storageTarget))
-        .then(() => {
+        // Latest wins: typing queues one save per keystroke, and only the newest state needs writing.
+        .then(() => writeLocalState(persistableState, storageTarget, coalesce ? () => pendingSharedJsonRef.current !== nextJson : undefined))
+        .then((written) => {
+          if (!written) return;
           lastSharedJsonRef.current = nextJson;
-          setSyncStatus("local");
           setWorkspaceNotice((notice) =>
             notice === localWriteFailureNotice ||
             notice === workspaceTooLargeNotice ||
+            notice === storageFullNotice ||
             notice?.title === desktopWriteFailureNotice.title
               ? null
               : notice,
@@ -2787,7 +3018,9 @@ function App() {
           setWorkspaceNotice(
             error instanceof Error && error.message === workspaceTooLargeMessage
               ? workspaceTooLargeNotice
-              : storageTarget === "desktop"
+              : error instanceof DOMException && error.name === "QuotaExceededError"
+                ? storageFullNotice
+                : storageTarget === "desktop"
                 ? {
                     ...desktopWriteFailureNotice,
                     message: `${error instanceof Error ? `${error.message} ` : ""}${desktopWriteFailureNotice.message}`,
@@ -2860,31 +3093,9 @@ function App() {
     setBootPhase("local");
     setWorkspaceNotice(null);
     if (publicDemoOnly) {
-      setAccounts(demoAccounts);
-      setSessions([]);
-      setPersonalMeetings([]);
-      setDraft(null);
-      setDemoLoaded(false);
-      setClassGroups([]);
-      setRosterTemplates([]);
+      applySharedState(emptySharedState());
       setSelectedStudentId("maya");
-      setPrivacySettings(defaultPrivacySettings);
-      setAuditLog([]);
-      setBillingProfile(defaultBillingProfile);
       setLocalStorageTarget("browser");
-      setPersistenceBaseline({
-        accounts: demoAccounts,
-        sessions: [],
-        personalMeetings: [],
-        draft: null,
-        demoLoaded: false,
-        classGroups: [],
-        rosterTemplates: [],
-        privacySettings: defaultPrivacySettings,
-        auditLog: [],
-        billingProfile: defaultBillingProfile,
-      });
-      setSyncStatus("local");
       setBootPhase("ready");
       setSharedReady(true);
       return () => {
@@ -2897,20 +3108,8 @@ function App() {
     readLocalState()
       .then((localResult) => {
         if (!active) return;
-        const localState = localResult.state;
         setLocalStorageTarget(localResult.storage);
-        setAccounts(localState.accounts);
-        setSessions(localState.sessions);
-        setPersonalMeetings(localState.personalMeetings);
-        setDraft(localState.draft);
-        setDemoLoaded(localState.demoLoaded);
-        setClassGroups(localState.classGroups);
-        setRosterTemplates(localState.rosterTemplates);
-        setPrivacySettings(localState.privacySettings);
-        setAuditLog(localState.auditLog);
-        setBillingProfile(defaultBillingProfile);
-        setPersistenceBaseline(localState);
-        setSyncStatus("local");
+        applySharedState(localResult.state);
         setWorkspaceNotice(
           localResult.failedKeys.length
             ? localResult.storage === "desktop"
@@ -2922,30 +3121,10 @@ function App() {
       })
       .catch(() => {
         if (!active) return;
-        setAccounts(demoAccounts);
-        setSessions([]);
-        setPersonalMeetings([]);
-        setDraft(null);
-        setDemoLoaded(false);
-        setClassGroups([]);
-        setRosterTemplates([]);
-        setPrivacySettings(defaultPrivacySettings);
-        setAuditLog([]);
-        setBillingProfile(defaultBillingProfile);
+        // Nothing was read, so nothing stored may be saved over until the user chooses to start fresh.
+        unreadableLocalKeys = new Set(Object.keys(secureLocalKeys));
+        applySharedState(emptySharedState());
         setLocalStorageTarget("browser");
-        setPersistenceBaseline({
-          accounts: demoAccounts,
-          sessions: [],
-          personalMeetings: [],
-          draft: null,
-          demoLoaded: false,
-          classGroups: [],
-          rosterTemplates: [],
-          privacySettings: defaultPrivacySettings,
-          auditLog: [],
-          billingProfile: defaultBillingProfile,
-        });
-        setSyncStatus("local");
         setWorkspaceNotice(localReadFailureNotice);
         setBootPhase("ready");
       })
@@ -2956,29 +3135,38 @@ function App() {
     return () => {
       active = false;
     };
-  }, [publicDemoOnly, setPersistenceBaseline]);
+  }, [applySharedState, publicDemoOnly]);
 
   useEffect(() => {
     if (publicDemoOnly || auth?.demo) return;
-    localStorage.setItem("classloop:selected-student", selectedStudentId);
+    try {
+      localStorage.setItem("classloop:selected-student", selectedStudentId);
+    } catch {
+      // A remembered student is a convenience; blocked storage just skips it.
+    }
   }, [auth?.demo, publicDemoOnly, selectedStudentId]);
 
   useEffect(() => {
     if (!sharedReady) return;
     if (publicDemoOnly || auth?.demo || demoSessionRef.current) return;
-    void enqueueLocalStateWrite({
-      accounts,
-      sessions,
-      personalMeetings,
-      draft,
-      demoLoaded,
-      classGroups,
-      rosterTemplates,
-      privacySettings,
-      auditLog,
-      billingProfile,
-    }).catch(() => undefined);
-  }, [accounts, auditLog, auth?.demo, billingProfile, classGroups, demoLoaded, draft, enqueueLocalStateWrite, personalMeetings, privacySettings, publicDemoOnly, rosterTemplates, sessions, sharedReady]);
+    void enqueueLocalStateWrite(
+      {
+        accounts,
+        sessions,
+        personalMeetings,
+        drafts,
+        generationLog,
+        demoLoaded,
+        classGroups,
+        rosterTemplates,
+        privacySettings,
+        auditLog,
+        billingProfile,
+      },
+      undefined,
+      true,
+    ).catch(() => undefined);
+  }, [accounts, auditLog, auth?.demo, billingProfile, classGroups, demoLoaded, drafts, enqueueLocalStateWrite, generationLog, personalMeetings, privacySettings, publicDemoOnly, rosterTemplates, sessions, sharedReady]);
 
   // Delete a teacher's uploaded Filestack file once no session or draft of theirs references it any more.
   const uploadedFileOwner =
@@ -3016,6 +3204,7 @@ function App() {
       setLandingMode(isLandingHash());
       setLandingPage(getLandingPage());
       setRoute(getRoute());
+      setHashKey(window.location.hash);
     };
     window.addEventListener("hashchange", onHashChange);
     return () => window.removeEventListener("hashchange", onHashChange);
@@ -3041,25 +3230,39 @@ function App() {
     }
 
     let active = true;
-    getCloudSession()
-      .then((session) => {
-        if (!session || normalizeEmail(session.user.email ?? "") !== normalizeEmail(auth.email)) {
-          if (active) setBillingProfile(defaultBillingProfile);
-          return null;
-        }
-        return getCloudProfile(auth.email);
-      })
-      .then((profile) => {
-        if (active && profile) {
-          setBillingProfile(normalizeTrustedBillingProfile(profile.billingProfile));
-        }
-      })
-      .catch(() => {
-        if (active) setBillingProfile(defaultBillingProfile);
-      });
+    let retryTimer: number | undefined;
+    const loadProfile = (attempt: number) => {
+      getCloudSession()
+        .then((session) => {
+          if (!session || normalizeEmail(session.user.email ?? "") !== normalizeEmail(auth.email)) {
+            if (active) setBillingProfile(defaultBillingProfile);
+            return null;
+          }
+          return getCloudProfile(auth.email);
+        })
+        .then((profile) => {
+          if (active && profile) {
+            setBillingProfile(normalizeTrustedBillingProfile(profile.billingProfile));
+          }
+        })
+        .catch(() => {
+          if (!active) return;
+          // One flaky request must not downgrade a paying teacher for the whole session.
+          if (attempt < 3) retryTimer = window.setTimeout(() => loadProfile(attempt + 1), 1500);
+          else setBillingProfile(defaultBillingProfile);
+        });
+    };
+    const reloadWhenOnline = () => {
+      window.clearTimeout(retryTimer);
+      loadProfile(1);
+    };
+    loadProfile(1);
+    window.addEventListener("online", reloadWhenOnline);
 
     return () => {
       active = false;
+      window.clearTimeout(retryTimer);
+      window.removeEventListener("online", reloadWhenOnline);
     };
   }, [auth?.accountId, auth?.demo, auth?.email, auth?.role, sharedReady]);
 
@@ -3110,24 +3313,15 @@ function App() {
   ) => {
     if (!actor || !privacySettings.auditLogEnabled) return;
     if (actor.demo) return;
-    setAuditLog((current) => [
-      {
-        id: `audit-${Date.now().toString(36)}-${current.length}`,
-        actorEmail: actor.email,
-        actorRole: actor.role,
-        action,
-        detail,
-        createdAt: new Date().toISOString(),
-      },
-      ...current,
-    ].slice(0, 250));
+    setAuditLog((current) => withAuditEntry(current, actor, action, detail, privacySettings.retentionDays));
   };
 
   const currentState = (): SharedState => ({
     accounts,
     sessions,
     personalMeetings,
-    draft,
+    drafts,
+    generationLog,
     demoLoaded,
     classGroups,
     rosterTemplates,
@@ -3136,15 +3330,27 @@ function App() {
     billingProfile: defaultBillingProfile,
   });
 
+  // The signed-in owner's slice in the cloud copy's shape (one draft), for the cloud upload and download tools.
+  const currentOwnerView = (): OwnerWorkspaceView => ownerWorkspaceView(currentState(), auth?.email ?? "");
+
   const migrateOwnerEmail = (previousEmail: string, nextEmail: string) => {
+    const previousOwner = normalizeEmail(previousEmail);
+    const nextOwner = normalizeEmail(nextEmail);
     const migratedWorkspace = reassignOwnerEmailInWorkspace(
-      currentState(),
-      normalizeEmail(previousEmail),
-      normalizeEmail(nextEmail),
+      ownerWorkspaceView(currentState(), previousOwner),
+      previousOwner,
+      nextOwner,
     );
     setSessions(migratedWorkspace.sessions);
     setPersonalMeetings(migratedWorkspace.personalMeetings);
-    setDraft(migratedWorkspace.draft);
+    setDrafts((current) => {
+      const moved = withOwnerDraft(current, previousOwner, null);
+      return migratedWorkspace.draft ? withOwnerDraft(moved, nextOwner, migratedWorkspace.draft) : moved;
+    });
+    setGenerationLog((current) => {
+      const { [previousOwner]: days, ...rest } = current;
+      return days ? { ...rest, [nextOwner]: [...(rest[nextOwner] ?? []), ...days] } : current;
+    });
     setClassGroups(migratedWorkspace.classGroups);
     setRosterTemplates(migratedWorkspace.rosterTemplates);
     setAuditLog(migratedWorkspace.auditLog);
@@ -3164,8 +3370,12 @@ function App() {
     if (isSameCloudVersion(syncedCloudVersion(ownerEmail), snapshot?.updatedAt)) {
       rememberSyncedCloudVersion(ownerEmail, updatedAt);
     }
+    clearCloudNotice();
     return updatedAt;
   };
+
+  // Any successful cloud write proves the cloud copy is reachable again, so earlier cloud failures are stale.
+  const clearCloudNotice = () => setWorkspaceNotice((notice) => (notice?.kind === "cloud" ? null : notice));
 
   const syncOwnerStateToCloud = async (
     ownerEmail: string,
@@ -3181,6 +3391,7 @@ function App() {
       if (staleTabRef.current) return;
       setWorkspaceNotice({
         severity: "warning",
+        kind: "cloud",
         title: failureTitle,
         message:
           error instanceof Error && error.message === workspaceTooLargeMessage
@@ -3196,19 +3407,24 @@ function App() {
     return patchOwnerCloudState(ownerEmail, (remote) =>
       remote
         ? { ...remote, sessions: [session, ...(remote.sessions ?? []).filter((item) => item.id !== session.id)] }
-        : toOwnerCloudWorkspaceState(currentState(), ownerEmail),
+        : toOwnerCloudWorkspaceState(ownerWorkspaceView(currentState(), ownerEmail), ownerEmail),
     );
   };
 
   const applyCloudState = async (state: Partial<CloudWorkspaceState>) => {
     if (!auth) return;
-    const normalized = normalizeSharedState(
-      mergeOwnerCloudWorkspaceState(currentState(), state, auth.email),
-    );
+    const owner = normalizeEmail(auth.email);
+    const local = currentState();
+    const { draft: mergedDraft, ...merged } = mergeOwnerCloudWorkspaceState(ownerWorkspaceView(local, owner), state, owner);
+    const normalized = normalizeSharedState({
+      ...merged,
+      drafts: withOwnerDraft(local.drafts, owner, mergedDraft),
+      generationLog: local.generationLog,
+    });
     await enqueueLocalStateWrite(normalized);
     setSessions(normalized.sessions);
     setPersonalMeetings(normalized.personalMeetings);
-    setDraft(normalized.draft);
+    setDrafts(normalized.drafts);
     setDemoLoaded(normalized.demoLoaded);
     setClassGroups(normalized.classGroups);
     setRosterTemplates(normalized.rosterTemplates);
@@ -3218,22 +3434,14 @@ function App() {
   };
 
   const handleThemeChange: React.Dispatch<React.SetStateAction<ThemeSettings>> = (value) => {
-    setTheme((current) => {
-      const nextTheme = typeof value === "function" ? value(current) : value;
-      if (auth && !auth.demo) {
-        setAccounts((accountsCurrent) =>
-          accountsCurrent.map((account) =>
-            account.id === auth.accountId
-              ? {
-                  ...account,
-                  theme: nextTheme,
-                }
-              : account,
-          ),
-        );
-      }
-      return nextTheme;
-    });
+    // Resolved outside the updater: state updaters must stay pure (StrictMode runs them twice).
+    const nextTheme = typeof value === "function" ? value(theme) : value;
+    setTheme(nextTheme);
+    if (auth && !auth.demo) {
+      setAccounts((accountsCurrent) =>
+        accountsCurrent.map((account) => (account.id === auth.accountId ? { ...account, theme: nextTheme } : account)),
+      );
+    }
   };
 
   const studentPortalSessions = useMemo(
@@ -3254,7 +3462,7 @@ function App() {
         : [],
     [auth, personalMeetings],
   );
-  const visibleDraft = auth?.role === "teacher" && draft && sessionOwnerEmail(draft) === normalizeEmail(auth.email) ? draft : null;
+  const visibleDraft = draft && sessionOwnerEmail(draft) === draftOwnerKey ? draft : null;
   const latestPublished = teacherSessions.find((session) => session.status === "published") ?? teacherSessions[0];
   const effectiveRoute =
     auth?.role === "student" && !studentRoutes.has(route)
@@ -3264,9 +3472,17 @@ function App() {
         : route;
   const hasPaidAccess = isPaidPlan(billingProfile);
   const todayKey = localDayKey();
-  const freeSessionsToday =
-    teacherSessions.filter((session) => localDayKey(session.date) === todayKey).length +
-    (visibleDraft && localDayKey(visibleDraft.date) === todayKey ? 1 : 0);
+  // A published draft stays in the slot with the same id as its session, so count ids once.
+  const sessionsDatedToday = new Set(
+    [...teacherSessions, ...(visibleDraft ? [visibleDraft] : [])]
+      .filter((session) => localDayKey(session.date) === todayKey)
+      .map((session) => session.id),
+  ).size;
+  // The generation log survives deleting a session, so deleting today's session does not hand back a free generation.
+  const freeSessionsToday = Math.max(
+    sessionsDatedToday,
+    (generationLog[draftOwnerKey] ?? []).filter((day) => day === todayKey).length,
+  );
   const freeLimitReached = !hasPaidAccess && freeSessionsToday >= 1;
   const activeAccount = auth ? accounts.find((account) => account.id === auth.accountId) : undefined;
   const activeAuditLog = auth
@@ -3346,7 +3562,7 @@ function App() {
     });
   };
 
-  // There is one draft slot and unpublished drafts live only there, so replacing one loses its review edits.
+  // Each teacher has one draft slot and unpublished drafts live only there, so replacing one loses its review edits.
   const confirmReplaceDraft = (nextSessionId?: string) =>
     visibleDraft?.status !== "draft" ||
     visibleDraft.id === nextSessionId ||
@@ -3386,31 +3602,20 @@ function App() {
     const nextSessions = sessions.filter(
       (item) => !(item.id === session.id && sessionOwnerEmail(item) === ownerEmail),
     );
-    const nextDraft =
-      draft?.id === session.id && sessionOwnerEmail(draft) === ownerEmail ? null : draft;
+    const nextDrafts = draft?.id === session.id ? withOwnerDraft(drafts, ownerEmail, null) : drafts;
     const nextAuditLog =
       privacySettings.auditLogEnabled && !auth.demo
-        ? [
-            {
-              id: `audit-${Date.now().toString(36)}-${auditLog.length}`,
-              actorEmail: auth.email,
-              actorRole: auth.role,
-              action: "delete_session",
-              detail: `Deleted session ${session.title}.`,
-              createdAt: new Date().toISOString(),
-            },
-            ...auditLog,
-          ].slice(0, 250)
+        ? withAuditEntry(auditLog, auth, "delete_session", `Deleted session ${session.title}.`, privacySettings.retentionDays)
         : auditLog;
     const nextState: SharedState = {
       ...currentState(),
       sessions: nextSessions,
-      draft: nextDraft,
+      drafts: nextDrafts,
       auditLog: nextAuditLog,
     };
 
     setSessions(nextSessions);
-    setDraft(nextDraft);
+    setDrafts(nextDrafts);
     setAuditLog(nextAuditLog);
     // enqueueLocalStateWrite already shows the matching save-failure notice.
     const saved = await enqueueLocalStateWrite(nextState).then(
@@ -3554,9 +3759,10 @@ function App() {
   };
 
   const resetDemoWorkspaceAfterUse = () => {
-    setSessions((current) => current.filter((session) => sessionOwnerEmail(session) !== normalizeEmail(demoTeacherEmail)));
-    setDraft(preDemoDraftRef.current);
-    preDemoDraftRef.current = null;
+    const demoOwner = normalizeEmail(demoTeacherEmail);
+    setSessions((current) => current.filter((session) => !isDemoOwnedSession(session)));
+    setDrafts((current) => withOwnerDraft(current, demoOwner, null));
+    setGenerationLog(({ [demoOwner]: _demoDays, ...current }) => current);
     setClassGroups((current) => current.filter((group) => normalizeEmail(group.ownerEmail) !== normalizeEmail(demoTeacherEmail)));
     setRosterTemplates((current) => current.filter((template) => normalizeEmail(template.ownerEmail) !== normalizeEmail(demoTeacherEmail)));
     setRosterPromptSession(null);
@@ -3575,12 +3781,10 @@ function App() {
     setSessions((current) =>
       [
         demoSession,
-        ...current.filter(
-          (session) => session.id !== demoSession.id && sessionOwnerEmail(session) !== normalizeEmail(demoTeacherEmail),
-        ),
+        ...current.filter((session) => session.id !== demoSession.id && !isDemoOwnedSession(session)),
       ],
     );
-    setDraft((current) => (current && sessionOwnerEmail(current) === normalizeEmail(demoTeacherEmail) ? null : current));
+    setDrafts((current) => withOwnerDraft(current, demoTeacherEmail, null));
     setClassGroups((current) => current.filter((group) => normalizeEmail(group.ownerEmail) !== normalizeEmail(demoTeacherEmail)));
     setRosterTemplates((current) => current.filter((template) => normalizeEmail(template.ownerEmail) !== normalizeEmail(demoTeacherEmail)));
     setDemoLoaded(true);
@@ -3624,7 +3828,7 @@ function App() {
     navigate("report", { session: published.id });
   };
 
-  const markFollowUpComplete = (sessionId: string, studentId: string, note = "", attachmentUrl = "") => {
+  const markFollowUpComplete = (sessionId: string, studentId: string, note?: string, attachmentUrl?: string) => {
     if (!auth || auth.role === "individual") return;
     const ownerEmail = normalizeEmail(auth.email);
     const canMark = (session: Session) =>
@@ -3643,8 +3847,12 @@ function App() {
       ),
     });
     setSessions((current) => current.map((session) => (canMark(session) ? mark(session) : session)));
-    // The lingering draft copy must carry the check-in too, or republishing it reverts the student's work.
-    setDraft((current) => (current && canMark(current) ? mark(current) : current));
+    // The teacher's lingering draft copy must carry the check-in too, or republishing it reverts the student's work.
+    setDrafts((current) =>
+      Object.values(current).some(canMark)
+        ? Object.fromEntries(Object.entries(current).map(([owner, item]) => [owner, canMark(item) ? mark(item) : item]))
+        : current,
+    );
   };
 
   const submitProductFeedback: ProductFeedbackSubmitter = async (session, student, rating, note) => {
@@ -3709,13 +3917,20 @@ function App() {
     };
     const pendingEmailChange =
       Boolean(account.pendingCloudEmail) && normalizeEmail(account.pendingCloudEmail ?? "") !== normalizeEmail(account.email);
-    const result = await ensureCloudAccount(account.email, password, {
-      role: account.role,
-      name: account.name,
-      source,
-      // Never sign up a second cloud user for a linked account, or for an address it is moving away from.
-      createIfMissing: !account.cloudLinked && !pendingEmailChange,
-    });
+    // A stalled connection must not hang local sign-in; an answer after the timeout is dropped.
+    const result = await withTimeout(
+      ensureCloudAccount(account.email, password, {
+        role: account.role,
+        name: account.name,
+        source,
+        // Never sign up a second cloud user for a linked account, or for an address it is moving away from.
+        createIfMissing: !account.cloudLinked && !pendingEmailChange,
+      }),
+      cloudSignInTimeoutMs,
+    );
+    if (!result) {
+      return { pending: Boolean(account.cloudVerificationPending), pendingEmail: account.pendingCloudEmail };
+    }
     if (result.code === "email_confirmation_required") {
       const pendingEmail = normalizeEmail(result.email ?? account.email);
       setAccounts((current) =>
@@ -3755,10 +3970,9 @@ function App() {
       appendAudit("cloud_account_pending", result.message, actor);
       return { pending: false };
     }
-    if (result.code !== "not_configured") {
-      appendAudit("cloud_account_pending", result.message, actor);
-      return { pending: true };
-    }
+    // An unreachable cloud (offline, outage) says nothing about this account, so keep its stored state:
+    // a verified student must still see their sessions while offline.
+    if (result.code !== "not_configured") appendAudit("cloud_account_pending", result.message, actor);
     return {
       pending: Boolean(account.cloudVerificationPending),
       pendingEmail: account.pendingCloudEmail,
@@ -3767,104 +3981,97 @@ function App() {
 
   const signInAccount = async (account: Account, password?: string): Promise<AuthResult> => {
     const normalizedEmail = normalizeEmail(account.email);
-    try {
-      await wait(420);
-      if (publicDemoOnly && !account.demo) {
-        return { ok: false, message: "The web demo uses the sample accounts only. Download the app to create your own account." };
-      }
+    await wait(420);
+    if (publicDemoOnly && !account.demo) {
+      return { ok: false, message: "The web demo uses the sample accounts only. Download the app to create your own account." };
+    }
 
-      if (account.demo && !demoSessionRef.current) {
-        demoSessionRef.current = true;
-        preDemoPrivacyRef.current = privacySettings;
-        // The draft slot is device-wide, so a sample session must hand back whatever real draft it replaced.
-        preDemoDraftRef.current = draft;
-      }
-      const demoSession = account.demo ? ensureDemoSession() : undefined;
-      const cloudPreparation = password
-        ? await prepareCloudAccountForLocalLogin(account, password, "classloop_local_signin")
-        : {
-            pending: Boolean(account.cloudVerificationPending),
-            pendingEmail: account.pendingCloudEmail,
-          };
-
-      setAuthLoading(true);
-      if (account.role === "teacher") {
-        setTheme(account.theme ?? defaultTheme);
-        const nextAuth: AuthSession = {
-          accountId: account.id,
-          role: "teacher",
-          email: normalizedEmail,
-          name: account.name,
-          demo: account.demo,
-          multiDevicePending: cloudPreparation.pending,
-          pendingCloudEmail: cloudPreparation.pendingEmail,
+    if (account.demo && !demoSessionRef.current) {
+      demoSessionRef.current = true;
+      preDemoPrivacyRef.current = privacySettings;
+    }
+    const demoSession = account.demo ? ensureDemoSession() : undefined;
+    const cloudPreparation = password
+      ? await prepareCloudAccountForLocalLogin(account, password, "classloop_local_signin")
+      : {
+          pending: Boolean(account.cloudVerificationPending),
+          pendingEmail: account.pendingCloudEmail,
         };
-        setAuth(nextAuth);
-        appendAudit("login", "Teacher signed in.", {
-          accountId: account.id,
-          role: "teacher",
-          email: normalizedEmail,
-          name: account.name,
-          demo: account.demo,
-        });
-        navigate(route === "billing" || route === "checkout" ? "billing" : "dashboard");
-        if (account.demo) startWalkthrough();
-        return { ok: true };
-      }
 
-      if (account.role === "individual") {
-        setTheme(account.theme ?? defaultTheme);
-        const nextAuth: AuthSession = {
-          accountId: account.id,
-          role: "individual",
-          email: normalizedEmail,
-          name: account.name,
-          demo: account.demo,
-          multiDevicePending: cloudPreparation.pending,
-          pendingCloudEmail: cloudPreparation.pendingEmail,
-        };
-        setAuth(nextAuth);
-        appendAudit("login", "Individual signed in.", {
-          accountId: account.id,
-          role: "individual",
-          email: normalizedEmail,
-          name: account.name,
-          demo: account.demo,
-        });
-        navigate("personal-dashboard");
-        return { ok: true };
-      }
-
-      const availableSessions = demoSession ? [demoSession, ...sortedSessions] : sortedSessions;
-      const student = findStudentByEmail(studentSessionsFor(availableSessions, normalizedEmail), normalizedEmail);
-
-      if (student) setSelectedStudentId(student.id);
+    if (account.role === "teacher") {
       setTheme(account.theme ?? defaultTheme);
       const nextAuth: AuthSession = {
         accountId: account.id,
-        role: "student",
+        role: "teacher",
         email: normalizedEmail,
-        name: student?.name ?? account.name,
-        studentId: student?.id,
+        name: account.name,
         demo: account.demo,
         multiDevicePending: cloudPreparation.pending,
         pendingCloudEmail: cloudPreparation.pendingEmail,
       };
       setAuth(nextAuth);
-      appendAudit("login", "Student signed in.", {
+      appendAudit("login", "Teacher signed in.", {
         accountId: account.id,
-        role: "student",
+        role: "teacher",
         email: normalizedEmail,
-        name: student?.name ?? account.name,
-        studentId: student?.id,
+        name: account.name,
         demo: account.demo,
       });
-      navigate("student");
+      navigate(route === "billing" || route === "checkout" ? "billing" : "dashboard");
       if (account.demo) startWalkthrough();
       return { ok: true };
-    } finally {
-      setAuthLoading(false);
     }
+
+    if (account.role === "individual") {
+      setTheme(account.theme ?? defaultTheme);
+      const nextAuth: AuthSession = {
+        accountId: account.id,
+        role: "individual",
+        email: normalizedEmail,
+        name: account.name,
+        demo: account.demo,
+        multiDevicePending: cloudPreparation.pending,
+        pendingCloudEmail: cloudPreparation.pendingEmail,
+      };
+      setAuth(nextAuth);
+      appendAudit("login", "Individual signed in.", {
+        accountId: account.id,
+        role: "individual",
+        email: normalizedEmail,
+        name: account.name,
+        demo: account.demo,
+      });
+      navigate("personal-dashboard");
+      return { ok: true };
+    }
+
+    const availableSessions = demoSession ? [demoSession, ...sortedSessions] : sortedSessions;
+    const student = findStudentByEmail(studentSessionsFor(availableSessions, normalizedEmail), normalizedEmail);
+
+    if (student) setSelectedStudentId(student.id);
+    setTheme(account.theme ?? defaultTheme);
+    const nextAuth: AuthSession = {
+      accountId: account.id,
+      role: "student",
+      email: normalizedEmail,
+      name: student?.name ?? account.name,
+      studentId: student?.id,
+      demo: account.demo,
+      multiDevicePending: cloudPreparation.pending,
+      pendingCloudEmail: cloudPreparation.pendingEmail,
+    };
+    setAuth(nextAuth);
+    appendAudit("login", "Student signed in.", {
+      accountId: account.id,
+      role: "student",
+      email: normalizedEmail,
+      name: student?.name ?? account.name,
+      studentId: student?.id,
+      demo: account.demo,
+    });
+    navigate("student");
+    if (account.demo) startWalkthrough();
+    return { ok: true };
   };
 
   const roleFromCloudSession = (session: NonNullable<CloudAuthResult["session"]>, fallbackRole: AuthRole): AuthRole => {
@@ -4023,8 +4230,12 @@ function App() {
         if (cloudResult.ok && cloudResult.session) {
           return signInCloudBackedAccount(role, normalizedEmail, password, cloudResult.session);
         }
+        // An outage or typo must not read as "no account here", which pushes people to create a duplicate.
+        if (cloudResult.code === "signin_failed") {
+          return { ok: false, message: "ClassLoop could not reach cloud sync to check this account. Check your connection and try again." };
+        }
       }
-      return { ok: false, message: `Email not associated with a ClassLoop ${role} account.` };
+      return { ok: false, message: incorrectLoginMessage };
     }
 
     if (!(await verifySecret(password, account.passwordHash))) {
@@ -4044,8 +4255,14 @@ function App() {
         if (cloudResult.ok && cloudResult.session) {
           return signInCloudBackedAccount(role, normalizedEmail, password, cloudResult.session);
         }
+        if (cloudResult.code === "signin_failed") {
+          return {
+            ok: false,
+            message: `${incorrectLoginMessage} ClassLoop also could not reach cloud sync to check for a password changed on another device.`,
+          };
+        }
       }
-      return { ok: false, message: "Password is incorrect for this ClassLoop account." };
+      return { ok: false, message: incorrectLoginMessage };
     }
 
     if (!account.demo) {
@@ -4309,12 +4526,32 @@ function App() {
       setPendingIntegrationImport(null);
       setIntegrationImportForm(emptyIntegrationImportForm);
       setIntegrationImportReceipts([]);
+      clearCloudNotice();
       setAuth(null);
       setTheme(defaultTheme);
       navigate("dashboard");
       setAuthLoading(false);
     }
   };
+
+  // Offered with the read-failure notice: without it, an unreadable key could never be saved again in this browser.
+  const startFreshForUnreadableData =
+    workspaceNotice === localReadFailureNotice && unreadableLocalKeys.size
+      ? () => {
+          if (
+            !window.confirm(
+              "Save over the unreadable browser data with what is open now? The unreadable copy cannot be recovered afterwards.",
+            )
+          ) {
+            return;
+          }
+          unreadableLocalKeys = new Set();
+          lastWrittenLocalJson.clear();
+          pendingSharedJsonRef.current = "";
+          setWorkspaceNotice(null);
+          void enqueueLocalStateWrite(currentState()).catch(() => undefined);
+        }
+      : undefined;
 
   if (landingMode && !auth && getParam("cloud") !== "recovery") {
     return (
@@ -4362,6 +4599,7 @@ function App() {
         onRequestPasswordReset={handleRequestPasswordReset}
         demoOnly={publicDemoOnly}
         workspaceNotice={workspaceNotice}
+        onStartFresh={startFreshForUnreadableData}
       />
     );
   }
@@ -4380,18 +4618,20 @@ function App() {
           route={effectiveRoute}
           latestSession={latestPublished}
           auth={auth}
-          syncStatus={syncStatus}
+          savedOnDevice={localStorageTarget === "desktop"}
           onUpdateAccount={handleUpdateAccount}
           onStartWalkthrough={startWalkthrough}
         />
-        {workspaceNotice && <WorkspaceRecoveryNotice notice={workspaceNotice} />}
+        {workspaceNotice && <WorkspaceRecoveryNotice notice={workspaceNotice} onStartFresh={startFreshForUnreadableData} />}
         {auth.multiDevicePending && auth.pendingCloudEmail && (
           <p className="settings-message warning" role="status">
             Check your email inbox for the ClassLoop confirmation link sent to {auth.pendingCloudEmail ?? auth.email}. Click it to connect cloud
             sync; you can keep using this local workspace now.
           </p>
         )}
-        {effectiveRoute === "dashboard" && <TeacherDashboard sessions={teacherSessions} draft={visibleDraft} billingProfile={billingProfile} />}
+        {effectiveRoute === "dashboard" && (
+          <TeacherDashboard sessions={teacherSessions} draft={visibleDraft} freeLimitReached={freeLimitReached} />
+        )}
         {effectiveRoute === "personal-dashboard" && auth.role === "individual" && (
           <PersonalDashboard meetings={individualMeetings} />
         )}
@@ -4460,6 +4700,7 @@ function App() {
             setDraft={setDraft}
             confirmReplaceDraft={confirmReplaceDraft}
             onDraftCreated={(session) => {
+              setGenerationLog((current) => withGenerationRecorded(current, auth.email));
               setPendingIntegrationImport(null);
               setIntegrationImportForm(emptyIntegrationImportForm);
               setIntegrationImportReceipts([]);
@@ -4567,10 +4808,9 @@ function App() {
             auth={auth}
             billingProfile={billingProfile}
             setBillingProfile={setBillingProfile}
-            currentState={currentState}
+            currentState={currentOwnerView}
             applyCloudState={applyCloudState}
             appendAudit={appendAudit}
-            sessionCount={freeSessionsToday}
             localAuthSecret={localAuthSecretRef.current}
           />
         )}
@@ -4625,20 +4865,15 @@ function App() {
                     expiredIds.has(session.id)
                   ),
               );
-              const nextDraft =
-                draft &&
-                sessionOwnerEmail(draft) === ownerEmail &&
-                expiredIds.has(draft.id)
-                  ? null
-                  : draft;
+              const nextDrafts = draft && expiredIds.has(draft.id) ? withOwnerDraft(drafts, ownerEmail, null) : drafts;
               const nextState = {
                 ...currentState(),
                 sessions: nextSessions,
-                draft: nextDraft,
+                drafts: nextDrafts,
               };
               await enqueueLocalStateWrite(nextState);
               setSessions(nextSessions);
-              setDraft(nextDraft);
+              setDrafts(nextDrafts);
               void syncOwnerStateToCloud(ownerEmail, "Retention applied on this device", withoutExpiredCloudSessions);
               return result.expired.length;
             }}
@@ -4647,8 +4882,7 @@ function App() {
               const nextSessions = sessions.filter(
                 (session) => sessionOwnerEmail(session) !== ownerEmail,
               );
-              const nextDraft =
-                draft && sessionOwnerEmail(draft) === ownerEmail ? null : draft;
+              const nextDrafts = withOwnerDraft(drafts, ownerEmail, null);
               const nextClassGroups = classGroups.filter(
                 (group) => normalizeEmail(group.ownerEmail) !== ownerEmail,
               );
@@ -4661,14 +4895,14 @@ function App() {
               const nextState = {
                 ...currentState(),
                 sessions: nextSessions,
-                draft: nextDraft,
+                drafts: nextDrafts,
                 classGroups: nextClassGroups,
                 rosterTemplates: nextRosterTemplates,
                 auditLog: nextAuditLog,
               };
               await enqueueLocalStateWrite(nextState);
               setSessions(nextSessions);
-              setDraft(nextDraft);
+              setDrafts(nextDrafts);
               setClassGroups(nextClassGroups);
               setRosterTemplates(nextRosterTemplates);
               setAuditLog(nextAuditLog);
@@ -4873,10 +5107,13 @@ function CelebrationMomentToast({
   moment: CelebrationMoment;
   onDone: () => void;
 }) {
+  // onDone is a new function on every App render; keying the timer on it restarted it with each keystroke.
+  const onDoneRef = useRef(onDone);
+  onDoneRef.current = onDone;
   useEffect(() => {
-    const timer = window.setTimeout(onDone, 2600);
+    const timer = window.setTimeout(() => onDoneRef.current(), 2600);
     return () => window.clearTimeout(timer);
-  }, [moment.id, onDone]);
+  }, [moment.id]);
 
   return createPortal(
     <section className="celebration-toast" role="status" aria-live="polite">
@@ -4906,8 +5143,16 @@ function LandingPage({
   onUpgrade: () => void;
   onOpenApp: () => void;
 }) {
-  const [downloadMessage, setDownloadMessage] = useState("");
-  const [mobileMessage, setMobileMessage] = useState("");
+  // One status at a time, shown in the band whose button produced it, so it sits next to that button.
+  const [landingStatus, setLandingStatus] = useState<{ text: string; band: "mobile" | "download" } | null>(null);
+  const setDownloadMessage = (text: string) => setLandingStatus({ text, band: "download" });
+  const setMobileMessage = (text: string, band: "mobile" | "download" = "mobile") => setLandingStatus({ text, band });
+  const landingStatusFor = (band: "mobile" | "download") =>
+    landingStatus?.band === band && (
+      <p className="landing-message" role="status" aria-live="polite">
+        {landingStatus.text}
+      </p>
+    );
   const [installPrompt, setInstallPrompt] = useState<BeforeInstallPromptEvent | null>(null);
   const [isStandaloneMobile, setIsStandaloneMobile] = useState(false);
   const [showDesktopInstallerChoices, setShowDesktopInstallerChoices] = useState(false);
@@ -4934,7 +5179,7 @@ function LandingPage({
   };
   const cleanExternalReleaseUrl = (value: string | undefined) => {
     const url = cleanUrl(value);
-    return releaseUrlIsVercelBlob(url) ? undefined : url;
+    return releaseUrlIsBlocked(url) ? undefined : url;
   };
 
   const supportEmail = cleanUrl(import.meta.env.VITE_CLASSLOOP_SUPPORT_EMAIL as string | undefined) || "rushilcpm02@gmail.com";
@@ -5100,7 +5345,7 @@ function LandingPage({
       : releaseManifestStatus === "invalid"
         ? "Desktop installer manifest could not be read, so installers stay Packaging pending instead of showing uncertain links."
         : releaseManifestStatus === "blocked"
-          ? "Installer links pointing at Vercel Blob are ignored to keep project storage from filling up."
+          ? "Installer links that are not external https downloads (such as Vercel Blob or files on this site) are ignored, so those installers stay Packaging pending."
           : null;
   const detectedInstallerCopy = detectedDownload
     ? detectedDownload.id === "macos" && macArm64Url
@@ -5132,7 +5377,7 @@ function LandingPage({
     );
   };
 
-  const handleMobileInstall = async () => {
+  const handleMobileInstall = async (band: "mobile" | "download" = "mobile") => {
     if (installPrompt) {
       await installPrompt.prompt();
       const choice = await installPrompt.userChoice;
@@ -5141,13 +5386,15 @@ function LandingPage({
         choice.outcome === "accepted"
           ? "ClassLoop is ready to open from your phone home screen."
           : "You can still add ClassLoop from your browser share menu or install menu.",
+        band,
       );
       return;
     }
     setMobileMessage(
       isStandaloneMobile
         ? "ClassLoop is already running like an app on this device."
-      : "On iPhone, tap Share then Add to Home Screen. On Android, open the browser menu and choose Install app.",
+        : "On iPhone, tap Share then Add to Home Screen. On Android, open the browser menu and choose Install app.",
+      band,
     );
   };
 
@@ -5226,7 +5473,7 @@ function LandingPage({
               <span>ClassLoop</span>
             </button>
             {classLoopBuildMarker() && (
-              <span className="landing-build-marker" title={classLoopBuildDetails()}>
+              <span className="landing-build-marker">
                 {classLoopBuildMarker()}
               </span>
             )}
@@ -5677,11 +5924,12 @@ function LandingPage({
                   The hosted web shell is installable on modern mobile browsers, so teachers can check the sample
                   recap flow from a phone without downloading the desktop app first.
                 </p>
-                <button className="landing-primary" type="button" onClick={handleMobileInstall}>
+                <button className="landing-primary" type="button" onClick={() => void handleMobileInstall("mobile")}>
                   <Smartphone size={18} />
                   Add to phone
                 </button>
               </div>
+              {landingStatusFor("mobile")}
               <div className="mobile-step-grid">
                 <article className="mobile-step">
                   <strong>1</strong>
@@ -5745,7 +5993,7 @@ function LandingPage({
                     <strong>Use the web app on this device.</strong>
                     <span>Add ClassLoop to a phone or open the sample workspace now. Desktop installers stay one click away.</span>
                     <div className="landing-actions compact">
-                      <button className="landing-primary" type="button" onClick={handleMobileInstall}>
+                      <button className="landing-primary" type="button" onClick={() => void handleMobileInstall("download")}>
                         <Smartphone size={18} />
                         Add to phone
                       </button>
@@ -5775,6 +6023,7 @@ function LandingPage({
                   ))}
                 </div>
               )}
+              {landingStatusFor("download")}
             </section>
             <section className="landing-policy-panel">
               <h2>Free desktop install notes</h2>
@@ -5816,11 +6065,6 @@ function LandingPage({
                   View desktop installers
                 </button>
               </div>
-              {(downloadMessage || mobileMessage) && (
-                <p className="landing-message" role="status" aria-live="polite">
-                  {downloadMessage || mobileMessage}
-                </p>
-              )}
             </section>
             <InstallerFeedbackForm supportEmail={supportEmail} defaultPlatform={detectedInstallerId ?? "web/mobile"} />
           </>
@@ -5986,6 +6230,7 @@ function LoginPage({
   onRequestPasswordReset,
   demoOnly,
   workspaceNotice,
+  onStartFresh,
 }: {
   onLogin: (role: AuthRole, email: string, password: string) => Promise<AuthResult>;
   onCreateAccount: (
@@ -6006,39 +6251,33 @@ function LoginPage({
   ) => Promise<{ ok: boolean; message?: string }>;
   demoOnly: boolean;
   workspaceNotice?: WorkspaceNotice | null;
+  onStartFresh?: () => void;
 }) {
-  const [authScreen, setAuthScreen] = useState<"entry" | "form">(demoOnly ? "form" : "entry");
+  // The cloud confirmation link lands here; a lenient match, as the auth provider may append its own fragment.
+  const [emailConfirmed] = useState(() => (getParam("cloud") ?? "").startsWith("confirmed"));
+  const [authScreen, setAuthScreen] = useState<"entry" | "form">(emailConfirmed ? "form" : "entry");
   const [mode, setMode] = useState<"signin" | "create">("signin");
-  const [role, setRole] = useState<AuthRole | null>("teacher");
-  const [accountPath, setAccountPath] = useState<"individual" | "class" | null>("class");
+  const [role, setRole] = useState<AuthRole>("teacher");
+  const [accountPath, setAccountPath] = useState<"individual" | "class">("class");
   const [name, setName] = useState("");
-  const [email, setEmail] = useState(demoOnly ? demoTeacherEmail : "");
-  const [password, setPassword] = useState(demoOnly ? "classloop-teacher" : "");
+  const [email, setEmail] = useState("");
+  const [password, setPassword] = useState("");
   const [confirmPassword, setConfirmPassword] = useState("");
   const [showPassword, setShowPassword] = useState(false);
   const [resetOpen, setResetOpen] = useState(false);
-  const [resetMessage, setResetMessage] = useState("");
+  const [resetMessage, setResetMessage] = useState<{ ok: boolean; text: string } | null>(null);
   const [resetSubmitting, setResetSubmitting] = useState(false);
   const [error, setError] = useState("");
-  const [notice, setNotice] = useState("");
+  const [notice, setNotice] = useState(emailConfirmed ? "Email confirmed. Sign in with the same email and password." : "");
   const [cloudConfirmation, setCloudConfirmation] = useState<CloudConfirmationPrompt | null>(null);
   const [pendingLocalAccount, setPendingLocalAccount] = useState<PendingLocalAccount | null>(null);
   const [isSubmitting, setIsSubmitting] = useState(false);
   const classRole = role === "student" ? "student" : "teacher";
-  const demoEmail = classRole === "teacher" ? demoTeacherEmail : demoStudentEmail;
-  const demoPassword = classRole === "teacher" ? "classloop-teacher" : "classloop-student";
-  const hasChosenAccount = role !== null;
-  const selectedAccountLabel =
-    role === "individual" ? "Individual" : role === "teacher" ? "Teacher" : role === "student" ? "Student" : "Account";
+  const cloudRecoveryAvailable = getBackendStatus().supabaseConfigured;
+  const selectedAccountLabel = role === "individual" ? "Individual" : role === "teacher" ? "Teacher" : "Student";
   const alternateMode = mode === "signin" ? "create" : "signin";
   const alternateModeLabel = mode === "signin" ? "Create account" : "Sign in";
   const alternateModePrompt = mode === "signin" ? "New to ClassLoop?" : "Already have an account?";
-
-  useEffect(() => {
-    if (!demoOnly || mode !== "signin") return;
-    setEmail(demoEmail);
-    setPassword(demoPassword);
-  }, [demoEmail, demoOnly, demoPassword, mode]);
 
   const chooseRole = (nextRole: AuthRole) => {
     setRole(nextRole);
@@ -6047,7 +6286,7 @@ function LoginPage({
     setNotice("");
     setCloudConfirmation(null);
     setPendingLocalAccount(null);
-    setResetMessage("");
+    setResetMessage(null);
   };
 
   const chooseAccountPath = (nextPath: "individual" | "class") => {
@@ -6057,27 +6296,21 @@ function LoginPage({
     setNotice("");
     setCloudConfirmation(null);
     setPendingLocalAccount(null);
-    setResetMessage("");
+    setResetMessage(null);
   };
 
+  // Switching between sign in and create keeps the chosen account type and email, so nobody lands on the wrong role.
   const chooseMode = (nextMode: "signin" | "create") => {
-    if (demoOnly && nextMode === "create") {
-      setError("Download the app to create your own account and save data. The web demo uses sample accounts only.");
-      return;
-    }
     setAuthScreen("form");
     setMode(nextMode);
-    setRole("teacher");
-    setAccountPath("class");
     setError("");
     setNotice("");
     setCloudConfirmation(null);
     setPendingLocalAccount(null);
-    setPassword(demoOnly ? "classloop-teacher" : "");
+    setPassword("");
     setConfirmPassword("");
     setShowPassword(false);
     setResetOpen(false);
-    setEmail(demoOnly ? demoTeacherEmail : "");
     setName("");
   };
 
@@ -6111,21 +6344,19 @@ function LoginPage({
 
   const closeResetModal = () => {
     setResetOpen(false);
-    setResetMessage("");
+    setResetMessage(null);
     setShowPassword(false);
   };
   const resetDialogRef = useModalFocus(closeResetModal);
 
   const requestReset = async () => {
-    setResetMessage("");
-    if (!role) {
-      setResetMessage("Choose an account type before requesting a reset link.");
-      return;
-    }
+    setResetMessage(null);
     setResetSubmitting(true);
     try {
       const result = await onRequestPasswordReset(role, email);
-      setResetMessage(result.message ?? "Reset request received.");
+      setResetMessage({ ok: result.ok, text: result.message ?? (result.ok ? "Reset request received." : "Unable to send a reset email.") });
+    } catch {
+      setResetMessage({ ok: false, text: "Unable to send a reset email. Try again." });
     } finally {
       setResetSubmitting(false);
     }
@@ -6137,11 +6368,6 @@ function LoginPage({
     setError("");
     setNotice("");
     setPendingLocalAccount(null);
-    if (!role) {
-      setError("Choose Individual, Teacher, or Student before continuing.");
-      setIsSubmitting(false);
-      return;
-    }
     if (mode === "create" && password !== confirmPassword) {
       setError("Passwords do not match.");
       setIsSubmitting(false);
@@ -6318,9 +6544,7 @@ function LoginPage({
             <span className="eyebrow">Personal and classroom continuity</span>
             <h1 id="auth-entry-title">ClassLoop</h1>
             {classLoopBuildMarker() && (
-              <small className="login-build-marker" title={classLoopBuildDetails()}>
-                {classLoopBuildMarker()}
-              </small>
+              <small className="login-build-marker">{classLoopBuildMarker()}</small>
             )}
           </div>
           <div className="auth-entry-actions" aria-label="Choose how to enter ClassLoop">
@@ -6333,22 +6557,8 @@ function LoginPage({
               Log in
             </button>
           </div>
-          {workspaceNotice && <WorkspaceRecoveryNotice notice={workspaceNotice} />}
+          {workspaceNotice && <WorkspaceRecoveryNotice notice={workspaceNotice} onStartFresh={onStartFresh} />}
         </section>
-        {cloudConfirmation && (
-          <CloudEmailConfirmationOverlay
-            prompt={cloudConfirmation}
-            actionLabel="Back to sign in"
-            onClose={closeCloudConfirmation}
-            onAction={backToSignInFromCloudConfirmation}
-            secondaryActionLabel={
-              pendingLocalAccount && isLocalWorkspaceHost() ? (isSubmitting ? "Continuing..." : "Continue on this device") : undefined
-            }
-            secondaryActionHelper="You can use ClassLoop locally now. Multi-device sync stays unavailable until this email is confirmed."
-            onSecondaryAction={continueOnThisDevice}
-            onResend={() => resendCloudConfirmation(cloudConfirmation.email, cloudConfirmation.redirectUrl)}
-          />
-        )}
       </main>
     );
   }
@@ -6365,9 +6575,7 @@ function LoginPage({
               <strong>ClassLoop</strong>
               <small>Personal and classroom continuity</small>
               {classLoopBuildMarker() && (
-                <small className="login-build-marker" title={classLoopBuildDetails()}>
-                  {classLoopBuildMarker()}
-                </small>
+                <small className="login-build-marker">{classLoopBuildMarker()}</small>
               )}
             </div>
           </div>
@@ -6381,7 +6589,7 @@ function LoginPage({
             {alternateModeLabel}
           </button>
         </div>
-        {workspaceNotice && <WorkspaceRecoveryNotice notice={workspaceNotice} />}
+        {workspaceNotice && <WorkspaceRecoveryNotice notice={workspaceNotice} onStartFresh={onStartFresh} />}
         <div className="login-copy">
           <span className="eyebrow">{mode === "signin" ? "Welcome back" : "Welcome to ClassLoop"}</span>
           <h1>{mode === "signin" ? "Sign in to ClassLoop." : "Create your ClassLoop account."}</h1>
@@ -6392,35 +6600,28 @@ function LoginPage({
           </p>
         </div>
         <form className="login-form" onSubmit={submit} noValidate>
-          {demoOnly && (
-            <p className="demo-login-note">
-              Web demo mode uses sample credentials only. Your changes will reset and will not be saved.
-            </p>
-          )}
-          {!demoOnly && (
-            <div className="role-tabs account-path-tabs" role="tablist" aria-label="Choose workspace type" onKeyDown={moveTabFocusWithArrows}>
-              <button
-                type="button"
-                role="tab"
-                aria-selected={accountPath === "individual"}
-                className={accountPath === "individual" ? "active" : ""}
-                onClick={() => chooseAccountPath("individual")}
-              >
-                <UserRound size={17} />
-                Individual
-              </button>
-              <button
-                type="button"
-                role="tab"
-                aria-selected={accountPath === "class"}
-                className={accountPath === "class" ? "active" : ""}
-                onClick={() => chooseAccountPath("class")}
-              >
-                <BookOpen size={17} />
-                Class
-              </button>
-            </div>
-          )}
+          <div className="role-tabs account-path-tabs" role="tablist" aria-label="Choose workspace type" onKeyDown={moveTabFocusWithArrows}>
+            <button
+              type="button"
+              role="tab"
+              aria-selected={accountPath === "individual"}
+              className={accountPath === "individual" ? "active" : ""}
+              onClick={() => chooseAccountPath("individual")}
+            >
+              <UserRound size={17} />
+              Individual
+            </button>
+            <button
+              type="button"
+              role="tab"
+              aria-selected={accountPath === "class"}
+              className={accountPath === "class" ? "active" : ""}
+              onClick={() => chooseAccountPath("class")}
+            >
+              <BookOpen size={17} />
+              Class
+            </button>
+          </div>
           {accountPath === "class" && (
             <div className="role-tabs" role="tablist" aria-label="Choose class role" onKeyDown={moveTabFocusWithArrows}>
               <button
@@ -6450,7 +6651,6 @@ function LoginPage({
               Individual accounts are free and focused on your own pasted meeting minutes, recap, and tasks.
             </p>
           )}
-          {hasChosenAccount && (
             <>
               {mode === "create" && (
                 <label className="field compact">
@@ -6493,13 +6693,13 @@ function LoginPage({
                   </button>
                 </div>
               </label>
-              {mode === "signin" && !demoOnly && (
+              {mode === "signin" && (
                 <button
                   type="button"
                   className="text-button forgot-password-link"
                   onClick={() => {
                     setResetOpen(true);
-                    setResetMessage("");
+                    setResetMessage(null);
                   }}
                 >
                   Forgot password?
@@ -6528,15 +6728,12 @@ function LoginPage({
                 </label>
               )}
             </>
-          )}
           {error && <p className="login-error" role="alert">{error}</p>}
           {notice && <p className="login-success" role="status">{notice}</p>}
-          {hasChosenAccount && (
-            <button className="primary-button full" type="submit" disabled={isSubmitting}>
-              <KeyRound size={17} />
-              {isSubmitting ? "Working..." : mode === "signin" ? "Sign in" : "Create account"}
-            </button>
-          )}
+          <button className="primary-button full" type="submit" disabled={isSubmitting}>
+            <KeyRound size={17} />
+            {isSubmitting ? "Working..." : mode === "signin" ? "Sign in" : "Create account"}
+          </button>
         </form>
         {cloudConfirmation && (
           <CloudEmailConfirmationOverlay
@@ -6586,18 +6783,25 @@ function LoginPage({
               <span>{selectedAccountLabel} account</span>
               <strong>{email || "Enter email on the sign-in form"}</strong>
             </div>
-            <button
-              type="button"
-              className="primary-button full"
-              onClick={() => void requestReset()}
-              disabled={resetSubmitting}
-            >
-              <Mail size={17} />
-              {resetSubmitting ? "Sending..." : "Send reset email"}
-            </button>
+            {cloudRecoveryAvailable ? (
+              <button
+                type="button"
+                className="primary-button full"
+                onClick={() => void requestReset()}
+                disabled={resetSubmitting}
+              >
+                <Mail size={17} />
+                {resetSubmitting ? "Sending..." : "Send reset email"}
+              </button>
+            ) : (
+              <p className="settings-message" role="status">
+                This build cannot email reset links, and passwords saved only on this device cannot be recovered. Create a
+                new account if you no longer know the password.
+              </p>
+            )}
             {resetMessage && (
-              <p className={/incorrect|expired|match|enter|failed/i.test(resetMessage) ? "settings-message" : "settings-message success"}>
-                {resetMessage}
+              <p className={resetMessage.ok ? "settings-message success" : "settings-message error"} role="status">
+                {resetMessage.text}
               </p>
             )}
           </section>
@@ -6613,7 +6817,7 @@ function LoginPage({
         </div>
         <div className="security-card">
           <span>
-            <LockIcon />
+            <KeyRound size={22} />
           </span>
           <strong>Student-specific sharing</strong>
           <p>Students only receive the recap, resources, and tasks connected to their own roster account.</p>
@@ -6623,11 +6827,7 @@ function LoginPage({
   );
 }
 
-function LockIcon() {
-  return <KeyRound size={22} />;
-}
-
-function WorkspaceRecoveryNotice({ notice }: { notice: WorkspaceNotice }) {
+function WorkspaceRecoveryNotice({ notice, onStartFresh }: { notice: WorkspaceNotice; onStartFresh?: () => void }) {
   const Icon = notice.severity === "error" ? CircleAlert : notice.severity === "warning" ? AlertTriangle : CheckCircle2;
   return (
     <section
@@ -6639,6 +6839,11 @@ function WorkspaceRecoveryNotice({ notice }: { notice: WorkspaceNotice }) {
       <div>
         <strong>{notice.title}</strong>
         <span>{notice.message}</span>
+        {onStartFresh && (
+          <button type="button" className="ghost-button" onClick={onStartFresh}>
+            Start fresh for unreadable data
+          </button>
+        )}
       </div>
     </section>
   );
@@ -7192,14 +7397,14 @@ function Topbar({
   route,
   latestSession,
   auth,
-  syncStatus,
+  savedOnDevice,
   onUpdateAccount,
   onStartWalkthrough,
 }: {
   route: RouteKey;
   latestSession?: Session;
   auth: AuthSession;
-  syncStatus: SyncStatus;
+  savedOnDevice: boolean;
   onUpdateAccount: (settings: AccountSettingsInput) => Promise<{ ok: boolean; message?: string }>;
   onStartWalkthrough: () => void;
 }) {
@@ -7230,7 +7435,12 @@ function Topbar({
             {auth.name}
           </button>
           {profileOpen && (
-            <ProfileMenu auth={auth} syncStatus={syncStatus} onUpdateAccount={onUpdateAccount} onClose={() => setProfileOpen(false)} />
+            <ProfileMenu
+              auth={auth}
+              savedOnDevice={savedOnDevice}
+              onUpdateAccount={onUpdateAccount}
+              onClose={() => setProfileOpen(false)}
+            />
           )}
         </div>
         {auth.role === "teacher" && (
@@ -7264,12 +7474,12 @@ function Topbar({
 
 function ProfileMenu({
   auth,
-  syncStatus,
+  savedOnDevice,
   onUpdateAccount,
   onClose,
 }: {
   auth: AuthSession;
-  syncStatus: SyncStatus;
+  savedOnDevice: boolean;
   onUpdateAccount: (settings: AccountSettingsInput) => Promise<{ ok: boolean; message?: string }>;
   onClose: () => void;
 }) {
@@ -7279,24 +7489,29 @@ function ProfileMenu({
   const [newPassword, setNewPassword] = useState("");
   const [confirmPassword, setConfirmPassword] = useState("");
   const [showPassword, setShowPassword] = useState(false);
-  const [message, setMessage] = useState("");
+  const [message, setMessage] = useState<{ ok: boolean; text: string } | null>(null);
   const [saving, setSaving] = useState(false);
 
   const saveSettings = async (event: React.FormEvent) => {
     event.preventDefault();
-    setMessage("");
+    setMessage(null);
     if (newPassword && newPassword !== confirmPassword) {
-      setMessage("New passwords do not match.");
+      setMessage({ ok: false, text: "New passwords do not match." });
       return;
     }
     setSaving(true);
-    const result = await onUpdateAccount({ name, email, currentPassword, newPassword });
-    setSaving(false);
-    setMessage(result.message ?? (result.ok ? "Settings saved." : "Unable to save settings."));
-    if (result.ok) {
-      setCurrentPassword("");
-      setNewPassword("");
-      setConfirmPassword("");
+    try {
+      const result = await onUpdateAccount({ name, email, currentPassword, newPassword });
+      setMessage({ ok: result.ok, text: result.message ?? (result.ok ? "Settings saved." : "Unable to save settings.") });
+      if (result.ok) {
+        setCurrentPassword("");
+        setNewPassword("");
+        setConfirmPassword("");
+      }
+    } catch {
+      setMessage({ ok: false, text: "Unable to save settings. Try again." });
+    } finally {
+      setSaving(false);
     }
   };
 
@@ -7305,7 +7520,7 @@ function ProfileMenu({
       <div className="profile-menu-header">
         <div>
           <strong>Profile settings</strong>
-          <small>{syncStatus === "shared" ? "Saved on this device" : "Saved in this browser"}</small>
+          <small>{savedOnDevice && !auth.demo ? "Saved on this device" : "Saved in this browser"}</small>
         </div>
         <button type="button" className="text-button" onClick={onClose}>
           Done
@@ -7355,9 +7570,20 @@ function ProfileMenu({
           placeholder="Confirm new password"
         />
       </label>
-      {message && <p className={message.includes("saved") ? "settings-message success" : "settings-message"}>{message}</p>}
+      {message && (
+        <p className={message.ok ? "settings-message success" : "settings-message error"} role="status">
+          {message.text}
+        </p>
+      )}
       <div className="profile-actions">
-        <button type="button" className="ghost-button" onClick={() => navigate("appearance")}>
+        <button
+          type="button"
+          className="ghost-button"
+          onClick={() => {
+            navigate("appearance");
+            onClose();
+          }}
+        >
           <Palette size={17} />
           Appearance
         </button>
@@ -7373,11 +7599,11 @@ function ProfileMenu({
 function TeacherDashboard({
   sessions,
   draft,
-  billingProfile,
+  freeLimitReached,
 }: {
   sessions: Session[];
   draft: Session | null;
-  billingProfile: BillingProfile;
+  freeLimitReached: boolean;
 }) {
   const latest = sessions[0];
   const published = sessions.filter((session) => session.status === "published");
@@ -7386,15 +7612,10 @@ function TeacherDashboard({
   const overdue = latest?.followUps.filter((followUp) => followUp.status === "overdue") ?? [];
   const absentStudents = latest ? Object.entries(latest.attendance).filter(([, status]) => status === "absent") : [];
   const quietStudents = latest?.participationEvents.filter((event) => event.approved && event.type === "quiet") ?? [];
-  const currentPlanTier: PlanTier = isPaidPlan(billingProfile) ? "pro" : "free";
   const reviewDraft = draft?.status === "draft" ? draft : null;
   const draftNeedsReview = Boolean(reviewDraft);
   const draftBlockingWarnings = reviewDraft ? unresolvedBlockingImportWarnings(reviewDraft).length : 0;
   const submittedCheckIns = latest?.submissions?.filter((submission) => submission.status === "submitted").length ?? 0;
-  const sessionsToday =
-    sessions.filter((session) => localDayKey(session.date) === localDayKey()).length +
-    (reviewDraft && localDayKey(reviewDraft.date) === localDayKey() ? 1 : 0);
-  const freeLimitReached = currentPlanTier === "free" && sessionsToday >= 1;
   const supportSignalCount = absentStudents.length + quietStudents.length;
   const publishedCompletionRate = completionRate(published);
   const assistantBrief = buildTeacherAssistantBrief({
@@ -9559,16 +9780,14 @@ function SyncBillingPage({
   currentState,
   applyCloudState,
   appendAudit,
-  sessionCount,
   localAuthSecret,
 }: {
   auth: AuthSession;
   billingProfile: BillingProfile;
   setBillingProfile: (profile: BillingProfile) => void;
-  currentState: () => SharedState;
+  currentState: () => OwnerWorkspaceView;
   applyCloudState: (state: Partial<CloudWorkspaceState>) => Promise<void>;
   appendAudit: (action: string, detail: string, actor?: AuthSession | null) => void;
-  sessionCount: number;
   localAuthSecret: LocalAuthSecret | null;
 }) {
   const backendStatus = getBackendStatus();

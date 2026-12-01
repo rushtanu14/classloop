@@ -45,6 +45,18 @@ test("Electron forwards cloud recap sends to hosted delivery only when it has no
   assert.match(electronSource, /request\.headers\.authorization && !emailConfig\(\)\.configured[\s\S]{0,80}handleHostedApiProxy/);
 });
 
+test("the Swift proxy waits out hosted recap delivery instead of cutting it off before the result returns", () => {
+  const cloudSource = fs.readFileSync(new URL("../src/cloud.ts", import.meta.url), "utf8");
+  const vercelConfig = JSON.parse(fs.readFileSync(new URL("../vercel.json", import.meta.url), "utf8"));
+  const maxDuration = Math.max(...Object.values(vercelConfig.functions ?? {}).map((config) => config.maxDuration ?? 0));
+  const clientSeconds = Number(cloudSource.match(/const recapEmailTimeoutMs = ([\d_]+);/)[1].replace(/_/g, "")) / 1000;
+  const swiftSeconds = Number(swiftSource.match(/private let hostedRecapProxyTimeoutSeconds: TimeInterval = (\d+)/)?.[1]);
+  assert.ok(swiftSeconds > maxDuration, "The Swift recap proxy must outlast the hosted function's maxDuration.");
+  assert.equal(swiftSeconds, clientSeconds, "Keep the Swift recap proxy timeout equal to recapEmailTimeoutMs.");
+  assert.match(swiftSource, /path == "\/api\/email\/send-recaps"[\s\S]{0,600}timeoutSeconds: hostedRecapProxyTimeoutSeconds/);
+  assert.match(swiftSource, /upstreamRequest\.timeoutInterval = proxyTimeout/, "URLRequest's 60 s default would fire first.");
+});
+
 test("the Swift local server sends the same security headers as Electron", () => {
   const securityHeaders = electronSource.match(/const securityHeaders = \{([\s\S]*?)\n\};/)[1];
   const headerPairs = [...securityHeaders.matchAll(/"([A-Za-z-]+)":\s*"([^"]+)"/g)];

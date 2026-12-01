@@ -465,6 +465,8 @@ final class LocalDistServer {
   private let localStateBodyMaxBytes = 64_000_000
   private let hostedProxyBodyMaxBytes = 8_000_000
   private let hostedProxyTimeoutSeconds: TimeInterval = 30
+  // Recap delivery runs inside a 60 s function; match recapEmailTimeoutMs so the send result is never cut off.
+  private let hostedRecapProxyTimeoutSeconds: TimeInterval = 75
   private let hostedApiBaseURL = URL(
     string: ProcessInfo.processInfo.environment["CLASSLOOP_PUBLIC_URL"]
       ?? ProcessInfo.processInfo.environment["VITE_CLASSLOOP_PUBLIC_URL"]
@@ -651,7 +653,7 @@ final class LocalDistServer {
       }
       // A cloud-signed-in send carries a bearer token and is delivered by the hosted API.
       if request.headers["authorization"] != nil {
-        return hostedApiProxyResponse(for: request, bodyOverride: body)
+        return hostedApiProxyResponse(for: request, bodyOverride: body, timeoutSeconds: hostedRecapProxyTimeoutSeconds)
       }
       let data = jsonData(["error": "Desktop email delivery needs cloud sign-in. Sign in to cloud sync, then send again."])
       return httpResponse(status: "503 Service Unavailable", contentType: "application/json", body: data)
@@ -727,7 +729,9 @@ final class LocalDistServer {
       )
     }
 
+    let proxyTimeout = timeoutSeconds ?? hostedProxyTimeoutSeconds
     var upstreamRequest = URLRequest(url: url)
+    upstreamRequest.timeoutInterval = proxyTimeout
     upstreamRequest.httpMethod = request.method
     if request.method != "GET", request.method != "HEAD" {
       upstreamRequest.httpBody = request.body
@@ -759,7 +763,7 @@ final class LocalDistServer {
     }
     task.resume()
 
-    if semaphore.wait(timeout: .now() + (timeoutSeconds ?? hostedProxyTimeoutSeconds)) == .timedOut {
+    if semaphore.wait(timeout: .now() + proxyTimeout) == .timedOut {
       task.cancel()
       return httpResponse(
         status: "504 Gateway Timeout",

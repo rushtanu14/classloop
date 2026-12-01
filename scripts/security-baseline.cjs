@@ -103,13 +103,18 @@ function verifyLocalStorageSecurity() {
     ["AES-GCM browser fallback encryption", /crypto\.subtle\.encrypt\(\{ name: "AES-GCM"/],
     ["legacy plaintext migration removal", /localStorage\.removeItem\(legacyKey\)/],
     ["demo sessions filtered from persistence", /sessions: state\.sessions\.filter\(\(session\) => !isDemoOwnedSession\(session\)\)/],
-    ["sensitive cloud writes are never queued", /export function shouldQueueCloudRequest[\s\S]*?return false/],
   ];
   requiredStorageControls.forEach(([label, pattern]) => {
-    if (!pattern.test(label === "sensitive cloud writes are never queued" ? cloudSyncSource : appSource)) {
+    if (!pattern.test(appSource)) {
       fail(`Missing storage control: ${label}`);
     }
   });
+  // Sensitive cloud writes are never queued: the legacy plaintext offline queue may only ever be removed.
+  if (!/storage\.removeItem\(offlineQueueKey\)/.test(cloudSource)) fail("Missing storage control: legacy cloud queue cleanup");
+  const offlineQueueKeyUses = cloudSource.match(/offlineQueueKey/g) ?? [];
+  if (offlineQueueKeyUses.length !== 2 || /cloud-offline-queue/.test(cloudSyncSource + appSource)) {
+    fail("The legacy cloud offline queue must only be cleared, never written or read.");
+  }
 }
 
 function verifyNoServerSecretsInClient(files) {
@@ -246,7 +251,12 @@ function verifyDesktopAndHostedSecurity() {
     ["profile patch validates payload before updating", profile, /validateProfilePatchPayload/],
     ["profile patch ignores paid entitlement fields", profile, /profilePatchColumns/],
     ["cloud state has IP rate limiting", cloudState, /assertIpRateLimit\(request, response/],
-    ["cloud state has user rate limiting", cloudState, /requireUser\(request, response, \{ rateLimit: CLOUD_STATE_RATE_LIMIT \}/],
+    [
+      "cloud state has user rate limiting",
+      cloudState,
+      /authenticate = requireUser[\s\S]*authenticate\(request, response, \{ rateLimit: CLOUD_STATE_RATE_LIMIT \}/,
+    ],
+    ["cloud state uploads are Pro-only", cloudState, /hasPaidCloudSync\(await ensureProfile\(supabase, user\)\)/],
     ["cloud state validates payload before storage", cloudState, /validateCloudWorkspaceStatePayload/],
     ["hosted recap email has IP rate limiting", emailRecaps, /assertIpRateLimit\(request, response/],
     ["hosted recap email has user rate limiting", emailRecaps, /requireUser\(request, response, \{ rateLimit: EMAIL_USER_RATE_LIMIT \}/],

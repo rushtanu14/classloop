@@ -1434,6 +1434,28 @@ Minutes:
   await taskRow.locator("select").selectOption("complete");
   await taskRow.getByLabel(/due date/i).fill("Friday 5/29");
   await expect(taskRow.locator(".status-pill")).toHaveText(/complete/i);
+
+  // History rows only change the ?meeting= query, which must still switch the meeting on screen.
+  await page.getByRole("main").getByRole("button", { name: /^new meeting$/i }).click();
+  await page.getByLabel(/meeting title/i).fill(`Second Sync ${runId}`);
+  await page.getByLabel(/paste meeting minutes/i).fill("Minutes:\n- Draft the second sync agenda by Monday.");
+  await page.getByRole("button", { name: /generate draft/i }).click();
+  await expect(page.getByRole("heading", { level: 2, name: `Second Sync ${runId}` })).toBeVisible();
+  const meetingHistory = page.locator(".session-list");
+  await meetingHistory.getByRole("button", { name: new RegExp(`Personal Launch Sync ${runId}`) }).click();
+  await expect(page.getByRole("heading", { level: 2, name: `Personal Launch Sync ${runId}` })).toBeVisible();
+  await meetingHistory.getByRole("button", { name: new RegExp(`Second Sync ${runId}`) }).click();
+  await expect(page.getByRole("heading", { level: 2, name: `Second Sync ${runId}` })).toBeVisible();
+  // Each meeting's email draft needs its own approval, including after a delete falls back to another meeting.
+  const emailApproval = page.getByLabel(/I reviewed and approve opening this email draft/i);
+  await expect(emailApproval).not.toBeChecked();
+  await emailApproval.check();
+  page.once("dialog", (dialog) => void dialog.accept());
+  await page.getByRole("button", { name: /^delete$/i }).click();
+  await expect(page.getByRole("heading", { level: 2, name: `Personal Launch Sync ${runId}` })).toBeVisible();
+  await expect(emailApproval).not.toBeChecked();
+  await expect(page.getByRole("button", { name: /open email draft/i })).toBeDisabled();
+
   await waitForPersistedPersonalMeetings(page);
   await page.waitForTimeout(600);
 
@@ -2554,6 +2576,142 @@ test("scheduled Stripe cancellation keeps paid-through Pro and shows the end dat
   await expect(page.getByRole("button", { name: /cancellation scheduled/i })).toBeDisabled();
   await expect(page.getByRole("button", { name: /^unsubscribe$/i })).toHaveCount(0);
   await expect(page.getByRole("status")).toContainText(new RegExp(`Pro stays active through ${paidThroughLabel}.*returns to Free`, "i"));
+});
+
+test("Stripe success return survives sign-in and offers a payment check instead of a second Upgrade", async ({ page }, testInfo) => {
+  test.skip(testInfo.project.name !== "chromium", "The Stripe return state only needs one browser project.");
+  const runId = Date.now().toString(36);
+  const email = `stripe-return-${runId}@classloop.test`;
+  const password = `teacher-pass-${runId}`;
+  let profileRequests = 0;
+
+  await page.addInitScript(() => {
+    (window as Window & { __CLASSLOOP_TEST_AUTO_CLOUD__?: boolean }).__CLASSLOOP_TEST_AUTO_CLOUD__ = true;
+  });
+  await mockCloudAuthForStripeCheckout(page, email, { role: "teacher", name: `Stripe Return Teacher ${runId}` });
+  // The webhook has not landed yet, so the server profile is still Free.
+  await page.route("**/api/profile", async (route) => {
+    profileRequests += 1;
+    await route.fulfill({
+      status: 200,
+      contentType: "application/json",
+      body: JSON.stringify({
+        email,
+        role: "teacher",
+        billingProfile: { tier: "free", status: "not_configured" },
+        noTrainingOnStudentData: true,
+      }),
+    });
+  });
+
+  await resetBrowser(page);
+  await seedLocalAccount(page, "teacher", `Stripe Return Teacher ${runId}`, email, password);
+  // Stripe returns by full page load, before the teacher has signed in on this load.
+  await page.goto("/#/billing?billing=success");
+  await page.reload();
+  await signInAccount(page, "teacher", email, password);
+
+  await expect(page).toHaveURL(/#\/billing\?billing=success$/);
+  await expect(page.getByRole("status")).toContainText(/Payment (complete|was submitted)/i);
+  await expect(page.getByRole("button", { name: /^check payment status$/i })).toBeVisible();
+  await expect(page.getByRole("button", { name: /^upgrade to pro$/i })).toHaveCount(0);
+  const requestsBeforeCheck = profileRequests;
+  await page.getByRole("button", { name: /^check payment status$/i }).click();
+  await expect.poll(() => profileRequests).toBeGreaterThan(requestsBeforeCheck);
+  await expect(page.getByRole("button", { name: /^upgrade to pro$/i })).toHaveCount(0);
+});
+
+test("a failed plan refresh on Plan options keeps a verified Pro account", async ({ page }, testInfo) => {
+  test.skip(testInfo.project.name !== "chromium", "The plan refresh state only needs one browser project.");
+  const runId = Date.now().toString(36);
+  const email = `stripe-blip-${runId}@classloop.test`;
+  const password = `teacher-pass-${runId}`;
+  let profileRequests = 0;
+  let profileOffline = false;
+
+  await page.addInitScript(() => {
+    (window as Window & { __CLASSLOOP_TEST_AUTO_CLOUD__?: boolean }).__CLASSLOOP_TEST_AUTO_CLOUD__ = true;
+  });
+  await mockCloudAuthForStripeCheckout(page, email, { role: "teacher", name: `Network Blip Teacher ${runId}` });
+  await page.route("**/api/profile", async (route) => {
+    profileRequests += 1;
+    if (profileOffline) {
+      await route.abort("internetdisconnected");
+      return;
+    }
+    await route.fulfill({
+      status: 200,
+      contentType: "application/json",
+      body: JSON.stringify({
+        email,
+        role: "teacher",
+        billingProfile: { tier: "pro", status: "active", customerId: "cus_playwright_blip" },
+        noTrainingOnStudentData: true,
+      }),
+    });
+  });
+
+  await resetBrowser(page);
+  await seedLocalAccount(page, "teacher", `Network Blip Teacher ${runId}`, email, password);
+  await page.reload();
+  await page.goto("/#/dashboard");
+  await signInAccount(page, "teacher", email, password);
+  await expect.poll(() => profileRequests).toBeGreaterThan(0);
+  await expect(page.getByText("Today in ClassLoop")).toBeVisible();
+  profileOffline = true;
+  await page.getByRole("button", { name: /^plan options$/i }).click();
+
+  await expect(page.getByText(/could not refresh your plan status/i)).toBeVisible();
+  await expect(page.getByRole("button", { name: /^unsubscribe$/i })).toBeVisible();
+  await expect(page.getByRole("button", { name: /^upgrade to pro$/i })).toHaveCount(0);
+});
+
+test("a past-due subscription is sent to Stripe to fix payment instead of buying Pro again", async ({ page }, testInfo) => {
+  test.skip(testInfo.project.name !== "chromium", "The past-due billing state only needs one browser project.");
+  const runId = Date.now().toString(36);
+  const email = `stripe-past-due-${runId}@classloop.test`;
+  const password = `teacher-pass-${runId}`;
+  let portalRequests = 0;
+
+  await page.addInitScript(() => {
+    (window as Window & { __CLASSLOOP_TEST_AUTO_CLOUD__?: boolean }).__CLASSLOOP_TEST_AUTO_CLOUD__ = true;
+  });
+  await mockCloudAuthForStripeCheckout(page, email, { role: "teacher", name: `Past Due Teacher ${runId}` });
+  await page.route("**/api/profile", async (route) => {
+    await route.fulfill({
+      status: 200,
+      contentType: "application/json",
+      body: JSON.stringify({
+        email,
+        role: "teacher",
+        billingProfile: { tier: "free", status: "past_due", customerId: "cus_playwright_past_due" },
+        noTrainingOnStudentData: true,
+      }),
+    });
+  });
+  await page.route("**/api/billing/portal", async (route) => {
+    portalRequests += 1;
+    await route.fulfill({
+      status: 200,
+      contentType: "application/json",
+      body: JSON.stringify({ url: "https://billing.stripe.com/p/session/playwright-update-payment" }),
+    });
+  });
+  await page.route("https://billing.stripe.com/**", async (route) => {
+    await route.fulfill({ status: 200, contentType: "text/html", body: "<main><h1>Stripe payment update</h1></main>" });
+  });
+
+  await resetBrowser(page);
+  await seedLocalAccount(page, "teacher", `Past Due Teacher ${runId}`, email, password);
+  await page.reload();
+  await page.goto("/#/dashboard");
+  await signInAccount(page, "teacher", email, password);
+  await page.getByRole("button", { name: /^plan options$/i }).click();
+
+  await expect(page.getByRole("button", { name: /^upgrade to pro$/i })).toHaveCount(0);
+  await page.getByRole("button", { name: /^update payment in stripe$/i }).click();
+  await expect.poll(() => portalRequests).toBe(1);
+  await expect(page.getByRole("heading", { name: /Stripe payment update/i })).toBeVisible();
 });
 
 test("included manual Pro access does not pretend there is a Stripe subscription to cancel", { tag: "@critical" }, async ({ page }, testInfo) => {

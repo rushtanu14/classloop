@@ -22,7 +22,7 @@ import {
   manualProProfileColumns,
 } from "../server/backend/api/billing/manual-pro.js";
 import { billingProfileFromRow, profilePatchColumns, profileSelectColumns } from "../server/backend/api/profile.js";
-import { isPaidPlan, manualProBillingProfileForEmail } from "../.test-build/src/cloud.js";
+import { isPaidPlan } from "../.test-build/src/cloud.js";
 
 // The owner grant list is a server env var read per call; nothing is granted while it is unset.
 assert.equal(manualProCustomerId("owner@classloop.test"), "", "An unset CLASSLOOP_MANUAL_PRO_EMAILS grants nobody");
@@ -74,13 +74,6 @@ assert.equal(
   true,
   "Active Pro subscriptions with a Stripe customer should unlock paid features",
 );
-assert.deepEqual(
-  manualProBillingProfileForEmail(" OWNER@classloop.test "),
-  null,
-  "The browser must never mint a paid entitlement from an email address",
-);
-assert.equal(isPaidPlan(manualProBillingProfileForEmail("owner@classloop.test")), false, "Only the authenticated server profile may unlock a manual grant");
-assert.equal(manualProBillingProfileForEmail("teacher@classloop.test"), null, "Other emails should not receive manual Pro");
 assert.equal(
   isPaidPlan({ tier: "pro", status: "trialing", customerId: "cus_trial" }),
   false,

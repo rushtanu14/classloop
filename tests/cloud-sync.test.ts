@@ -1,11 +1,4 @@
-import {
-  cloudAuthStateFromSession,
-  enqueueCloudOperation,
-  flushCloudOperationQueue,
-  shouldQueueCloudRequest,
-  transitionCloudAuthState,
-  type QueuedCloudOperation,
-} from "../src/cloudSync.js";
+import { cloudAuthStateFromSession } from "../src/cloudSync.js";
 import {
   __setSupabaseClientForTests,
   buildStripePaymentLinkUrl,
@@ -15,6 +8,7 @@ import {
   getBackendStatus,
   getCloudAuthState,
   getCloudPasswordRecoveryRedirectUrl,
+  getCloudPasswordRecoverySession,
   getCloudSession,
   getCloudWorkspaceState,
   isCloudConflictError,
@@ -30,7 +24,7 @@ import {
   syncedCloudVersion,
   updateCloudPassword,
 } from "../src/cloud.js";
-import { createGeneratedSession } from "../src/data.js";
+import { createGeneratedSession, isFollowUpOverdue, readTranscriptFileText } from "../src/data.js";
 import { partitionSessionsAndDraftByRetention, partitionSessionsByRetention } from "../src/retention.js";
 import { createStructuredTranscriptFromText } from "../src/transcript.js";
 import {
@@ -86,16 +80,6 @@ const expired = cloudAuthStateFromSession(
 );
 assertEqual(expired.status, "expired", "expired Supabase session should be detected before sync calls");
 
-const loggedIn = transitionCloudAuthState({ status: "signed_out" }, {
-  type: "login",
-  session: {
-    access_token: "token-live",
-    expires_at: futureExpiry,
-    user: { email: "teacher@classloop.test" },
-  },
-});
-assertEqual(loggedIn.status, "signed_in", "login transition should enter signed-in state");
-assertEqual(transitionCloudAuthState(loggedIn, { type: "logout" }).status, "signed_out", "logout transition should clear cloud auth state");
 assertEqual(
   isStripeBillingPortalUrl("https://billing.stripe.com/p/session/cancel"),
   true,
@@ -110,11 +94,6 @@ assertEqual(
   isStripeBillingPortalUrl("http://billing.stripe.com/p/session/cancel"),
   false,
   "Stripe billing portal URLs must use HTTPS",
-);
-assertEqual(
-  transitionCloudAuthState(loggedIn, { type: "token_expired", nowMs: futureExpiry * 1000 + 1_000 }).status,
-  "expired",
-  "token-expired transition should move signed-in sessions to expired",
 );
 
 const retentionResult = partitionSessionsByRetention(
@@ -271,6 +250,36 @@ assertEqual(
   "re-owning cloud records must not touch another local account's records",
 );
 
+// Overdue follow-ups come from due dates too, not only from the teacher's manual "overdue" status.
+assert(isFollowUpOverdue({ status: "todo", dueDate: "2026-11-20" }, "2026-11-30"), "a past-due todo follow-up is overdue");
+assert(isFollowUpOverdue({ status: "in_progress", dueDate: "2026-11-29" }, "2026-11-30"), "a past-due in-progress follow-up is overdue");
+assert(!isFollowUpOverdue({ status: "todo", dueDate: "2026-11-30" }, "2026-11-30"), "a follow-up due today is not overdue yet");
+assert(!isFollowUpOverdue({ status: "complete", dueDate: "2026-11-01" }, "2026-11-30"), "finished follow-ups are never overdue");
+assert(!isFollowUpOverdue({ status: "submitted", dueDate: "2026-11-01" }, "2026-11-30"), "submitted work waits on the teacher, not the student");
+assert(!isFollowUpOverdue({ status: "todo", dueDate: "Friday" }, "2026-11-30"), "free-text due dates are not compared");
+assert(isFollowUpOverdue({ status: "overdue", dueDate: "" }, "2026-11-30"), "a manual overdue mark still counts");
+
+// Oversized transcript files are refused before they are read into memory.
+let oversizedRead = false;
+await assertRejects(
+  readTranscriptFileText({
+    name: "server.log",
+    size: 40_000_000,
+    text: async () => {
+      oversizedRead = true;
+      return "";
+    },
+  }),
+  /server\.log is larger than 2 MB/,
+  "a 40 MB file should be rejected with a size message",
+);
+assert(!oversizedRead, "an oversized transcript must not be read");
+assertEqual(
+  await readTranscriptFileText({ name: "class.vtt", size: 1_000, text: async () => "WEBVTT" }),
+  "WEBVTT",
+  "normal transcripts still load",
+);
+
 const rawCloudResponse = parseCloudWorkspaceResponse<typeof cloudWorkspace>(cloudWorkspace);
 assertEqual(rawCloudResponse?.state.sessions?.length, 1, "raw legacy cloud snapshots should remain readable");
 const wrappedCloudResponse = parseCloudWorkspaceResponse<typeof cloudWorkspace>({
@@ -359,41 +368,6 @@ validateCloudWorkspaceStatePayload(
   },
   { ownerEmail: "teacher@classloop.test" },
 );
-
-assert(!shouldQueueCloudRequest("PUT"), "Sensitive cloud snapshots must not be persisted for silent replay");
-assert(!shouldQueueCloudRequest("PATCH"), "Sensitive cloud writes must require an explicit retry");
-assert(!shouldQueueCloudRequest("GET"), "GET cloud sync requests should not be queued as writes");
-
-const queuedAt = new Date("2026-05-12T12:00:00.000Z");
-const queued = enqueueCloudOperation(
-  [],
-  { path: "/api/cloud-state", method: "put", body: JSON.stringify({ sessions: [] }) },
-  queuedAt,
-);
-assertEqual(queued.length, 0, "offline cloud PUT should not be persisted");
-assertEqual(
-  enqueueCloudOperation(queued, { path: "/api/cloud-state", method: "PUT", body: JSON.stringify({ sessions: [] }) }, queuedAt)
-    .length,
-  0,
-  "offline cloud operations should remain unqueued",
-);
-
-const mixedQueue: QueuedCloudOperation[] = [
-  {
-    id: "cloud-op-failing",
-    path: "/api/cloud-state",
-    method: "PUT",
-    body: JSON.stringify({ sessions: [{ id: "retry-me" }] }),
-    createdAt: queuedAt.toISOString(),
-    attempts: 2,
-  },
-];
-const flushed = await flushCloudOperationQueue(mixedQueue, async (operation) => {
-  if (operation.id === "cloud-op-failing") throw new Error("still offline");
-});
-assertEqual(flushed.flushed, 0, "legacy queue flush should not report a failed replay as successful");
-assertEqual(flushed.remaining.length, 1, "failed cloud queue operations should remain queued");
-assertEqual(flushed.remaining[0].attempts, 3, "failed cloud queue operations should increment attempts");
 
 const backendStatus = getBackendStatus();
 assertEqual(backendStatus.supabaseConfigured, false, "test environment should model absent Supabase browser credentials");
@@ -501,22 +475,30 @@ let signOutCalledWith: unknown = null;
 let failSignOut = false;
 let failUpdateUser = false;
 let signupIdentityMode: "confirmed_existing" | "new_unconfirmed" = "confirmed_existing";
+let signInOffline = false;
+let getSessionFails = false;
 let signUpCalls = 0;
 __setSupabaseClientForTests({
   auth: {
     signInWithPassword: async () => ({
       data: { session: null },
-      error: { code: "invalid_credentials", message: "Invalid login credentials" },
+      // Shape of supabase-js AuthRetryableFetchError, which auth-js throws with status 0 when fetch fails.
+      error: signInOffline
+        ? { __isAuthError: true, name: "AuthRetryableFetchError", status: 0, message: "Failed to fetch" }
+        : { code: "invalid_credentials", message: "Invalid login credentials" },
     }),
-    getSession: async () => ({
-      data: {
-        session: {
-          access_token: "mock-access-token",
-          expires_at: futureExpiry,
-          user: { email: getSessionEmail },
-        },
-      },
-    }),
+    getSession: async () =>
+      getSessionFails
+        ? { data: { session: null }, error: { name: "AuthRetryableFetchError", message: "Failed to fetch" } }
+        : {
+            data: {
+              session: {
+                access_token: "mock-access-token",
+                expires_at: futureExpiry,
+                user: { email: getSessionEmail },
+              },
+            },
+          },
     resetPasswordForEmail: async (email: string, options: { redirectTo?: string }) => {
       resetPasswordRequests.push({ email, redirectTo: options.redirectTo });
       return { data: {}, error: null };
@@ -642,11 +624,51 @@ assertEqual(signUpCalls, signUpsBeforeLinkedLogin, "a linked account must never 
 await ensureCloudAccount("unlinked@classloop.test", "local-password");
 assertEqual(signUpCalls, signUpsBeforeLinkedLogin + 1, "unlinked local accounts still get a cloud account on first login");
 
+// Offline sign-in is a connection problem, not an unverified account or a wrong password.
+signInOffline = true;
+const offlineSignIn = await signIntoCloud("teacher@classloop.test", "password");
+assertEqual(offlineSignIn.code, "network_error", "a fetch failure during cloud sign-in should report network_error");
+assert(/could not reach cloud sync/i.test(offlineSignIn.message), "offline sign-in should say the server could not be reached");
+const signUpsBeforeOfflineEnsure = signUpCalls;
+assertEqual(
+  (await ensureCloudAccount("teacher@classloop.test", "password")).code,
+  "network_error",
+  "offline provisioning should not fall through to signup",
+);
+assertEqual(signUpCalls, signUpsBeforeOfflineEnsure, "offline provisioning must not try to create a cloud account");
+signInOffline = false;
+
+// Offline cloud calls report the connection instead of a raw browser error or a misleading sign-in prompt.
+globalThis.fetch = async () => {
+  throw new TypeError("Failed to fetch");
+};
+await assertRejects(
+  cloudRequest("/api/cloud-state", { method: "GET" }, "teacher@classloop.test"),
+  /^ClassLoop could not reach cloud sync\. Check your connection and try again\.$/,
+  "a rejected fetch should become the connection message",
+);
+globalThis.fetch = async () => {
+  throw new DOMException("The operation timed out.", "TimeoutError");
+};
+await assertRejects(
+  cloudRequest("/api/cloud-state", { method: "GET" }, "teacher@classloop.test"),
+  /request timed out/i,
+  "a stalled request should time out with a retry message",
+);
+getSessionFails = true;
+await assertRejects(
+  cloudRequest("/api/cloud-state", { method: "GET" }, "teacher@classloop.test"),
+  /could not reach cloud sync/i,
+  "a failed token refresh offline should not tell a signed-in teacher to sign in",
+);
+getSessionFails = false;
+
 // Versioned cloud-state reads and writes travel in the JSON body and query string, which the desktop proxies forward.
 const cloudStateRequests: Array<{ url: string; method: string }> = [];
 let cloudStateStatus = 200;
 globalThis.fetch = async (input: RequestInfo | URL, init?: RequestInit) => {
   const method = init?.method ?? "GET";
+  assert(init?.signal instanceof AbortSignal, "cloud requests must carry a timeout signal");
   cloudStateRequests.push({ url: String(input), method });
   if (cloudStateStatus === 413) return new Response("Request Entity Too Large", { status: 413 });
   if (cloudStateStatus === 409) {
@@ -706,6 +728,24 @@ assertEqual(
   JSON.stringify({ scope: "local" }),
   "signOutCloud should clear the local Supabase session only",
 );
+
+// Password recovery waits for a slow exchange instead of giving up after 2 seconds.
+const recoveryWindow = (globalThis as unknown as { window: Record<string, unknown> }).window;
+recoveryWindow.location = { href: "https://classloop.test/?cloud=recovery&code=pkce-code#/" };
+const recoverySession = { access_token: "recovery-token", user: { email: "teacher@classloop.test" } };
+__setSupabaseClientForTests({
+  auth: {
+    onAuthStateChange: () => ({ data: { subscription: { unsubscribe: () => undefined } } }),
+    exchangeCodeForSession: () =>
+      new Promise((resolve) => setTimeout(() => resolve({ data: { session: recoverySession }, error: null }), 2_500)),
+  },
+} as never);
+assertEqual(
+  (await getCloudPasswordRecoverySession())?.access_token,
+  "recovery-token",
+  "a recovery exchange that settles after 2.5 s should still open the reset form",
+);
+delete recoveryWindow.location;
 
 globalThis.fetch = originalFetch;
 __setSupabaseClientForTests(null);

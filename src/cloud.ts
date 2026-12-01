@@ -1,8 +1,6 @@
-import { createClient, type Session as SupabaseSession, type SupabaseClient } from "@supabase/supabase-js";
-import {
-  cloudAuthStateFromSession,
-  shouldQueueCloudRequest,
-} from "./cloudSync.js";
+// Type-only: the Supabase client loads on first use, so the landing page and demo never download it.
+import type { Session as SupabaseSession, SupabaseClient } from "@supabase/supabase-js";
+import { cloudAuthStateFromSession } from "./cloudSync.js";
 import { parseCloudWorkspaceResponse } from "./cloudWorkspace.js";
 
 export type PlanTier = "free" | "pro";
@@ -27,7 +25,6 @@ export type BillingProfile = {
 export type BackendStatus = {
   supabaseConfigured: boolean;
   stripeConfigured: boolean;
-  stripeEmbeddedConfigured: boolean;
   stripePaymentLinkConfigured: boolean;
   webReady: boolean;
 };
@@ -49,7 +46,8 @@ export type CloudAuthResult = {
     | "email_confirmation_required"
     | "password_reset_requested"
     | "signup_failed"
-    | "signin_failed";
+    | "signin_failed"
+    | "network_error";
   email?: string;
   redirectUrl?: string;
   session?: SupabaseSession | null;
@@ -66,20 +64,27 @@ export type CloudAccountOptions = {
 
 export const workspaceTooLargeMessage =
   "This workspace is too large to save. Export or delete old sessions, then try again.";
+export const cloudSyncProMessage =
+  "Cloud sync is a Pro feature. Upgrade to Pro in Plan options to upload and sync this workspace across devices. Free accounts can still download an existing cloud copy.";
+const cloudConnectionMessage = "ClassLoop could not reach cloud sync. Check your connection and try again.";
+const cloudTimeoutMessage = "The request timed out. Try again.";
+const cloudRequestTimeoutMs = 30_000;
+// A 3.5 MB workspace upload on a slow school uplink needs longer than a read.
+const cloudUploadTimeoutMs = 60_000;
 
 export const planCatalog = [
   {
     tier: "free" as const,
     name: "Free",
     price: "$0",
-    detail: "1 generated session per day, transcript import, student accounts, recap email delivery, roster tools, and multi-device cloud sync.",
+    detail: "1 generated session per day, transcript import, student accounts, roster tools, and local encrypted storage.",
     sessionLimit: 1,
   },
   {
     tier: "pro" as const,
     name: "Pro",
     price: "$3.99/mo",
-    detail: "Unlimited sessions, online meeting capture, delivery proof, private analytics, and JSON/CSV/print report exports.",
+    detail: "Unlimited sessions, online meeting capture, multi-device cloud sync, delivery proof, private analytics, and JSON/CSV/print report exports.",
     sessionLimit: Number.POSITIVE_INFINITY,
   },
 ];
@@ -94,24 +99,19 @@ const passwordResetRequestMessage =
   "If a ClassLoop cloud account exists for that email, a password reset email will be sent.";
 
 let supabaseClient: SupabaseClient | null = null;
+let supabaseClientPromise: Promise<SupabaseClient> | null = null;
 let passwordRecoverySessionPromise: Promise<SupabaseSession | null> | null = null;
 
 export function getBackendStatus(): BackendStatus {
   const supabaseConfigured = Boolean(supabaseUrl && supabaseAnonKey);
   const stripeConfigured = Boolean(stripePaymentLinkUrl);
-  const stripeEmbeddedConfigured = false;
   const stripePaymentLinkConfigured = Boolean(stripePaymentLinkUrl);
   return {
     supabaseConfigured,
     stripeConfigured,
-    stripeEmbeddedConfigured,
     stripePaymentLinkConfigured,
     webReady: supabaseConfigured && stripeConfigured,
   };
-}
-
-export function getStripePaymentLinkUrl() {
-  return stripePaymentLinkUrl;
 }
 
 export function buildStripePaymentLinkUrl({
@@ -130,15 +130,24 @@ export function buildStripePaymentLinkUrl({
   return url.toString();
 }
 
-export function getSupabaseClient() {
+// Auth calls (sign-in, refresh) get the same stall guard as API calls.
+function timedFetch(input: RequestInfo | URL, init?: RequestInit) {
+  return fetch(input, { ...init, signal: init?.signal ?? AbortSignal.timeout(cloudRequestTimeoutMs) });
+}
+
+export async function getSupabaseClient() {
   if (supabaseClient) return supabaseClient;
   if (!supabaseUrl || !supabaseAnonKey) return null;
-  supabaseClient = createClient(supabaseUrl, supabaseAnonKey);
-  return supabaseClient;
+  supabaseClientPromise ??= import("@supabase/supabase-js").then(({ createClient }) => {
+    supabaseClient ??= createClient(supabaseUrl, supabaseAnonKey, { global: { fetch: timedFetch } });
+    return supabaseClient;
+  });
+  return supabaseClientPromise;
 }
 
 export function __setSupabaseClientForTests(client: SupabaseClient | null) {
   supabaseClient = client;
+  supabaseClientPromise = null;
   passwordRecoverySessionPromise = null;
 }
 
@@ -227,16 +236,6 @@ export function isPaidPlan(profile?: BillingProfile | null) {
   );
 }
 
-export function isManualProEmail(email = "") {
-  void email;
-  return false;
-}
-
-export function manualProBillingProfileForEmail(email = ""): BillingProfile | null {
-  void email;
-  return null;
-}
-
 export function isManualProBillingProfile(profile?: BillingProfile | null) {
   return Boolean(profile?.customerId?.startsWith("manual_pro_"));
 }
@@ -252,7 +251,7 @@ export function isStripeBillingPortalUrl(value: unknown): value is string {
 }
 
 export async function getCloudSession() {
-  const client = getSupabaseClient();
+  const client = await getSupabaseClient();
   if (!client) return null;
   const { data } = await client.auth.getSession();
   return data.session ?? null;
@@ -305,6 +304,12 @@ function isAccountExistsError(error: unknown) {
   );
 }
 
+// Same test as supabase-js isAuthRetryableFetchError, kept off the static import so the client loads lazily.
+// auth-js throws it with status 0 when fetch fails (offline, timeout) and for 5xx answers.
+function isRetryableFetchError(error: unknown) {
+  return typeof error === "object" && error !== null && "__isAuthError" in error && (error as { name?: unknown }).name === "AuthRetryableFetchError";
+}
+
 function isEmailConfirmationError(error: unknown) {
   const text = supabaseErrorText(error);
   const code = typeof error === "object" && error && "code" in error ? String((error as { code?: unknown }).code ?? "") : "";
@@ -337,14 +342,11 @@ function clearSupabaseLocalSessionStorage() {
 // Clear it as soon as this module loads, including while the user is signed out.
 clearLegacyCloudQueue();
 
-export function getQueuedCloudOperationCount() {
-  clearLegacyCloudQueue();
-  return 0;
-}
-
 async function authorizedCloudFetch(path: string, operation: RequestInit, accessToken: string) {
+  const timeoutMs = (operation.method ?? "GET").toUpperCase() === "PUT" ? cloudUploadTimeoutMs : cloudRequestTimeoutMs;
   return fetch(path, {
     ...operation,
+    signal: operation.signal ?? AbortSignal.timeout(timeoutMs),
     headers: {
       "Content-Type": "application/json",
       ...(operation.headers ?? {}),
@@ -353,20 +355,18 @@ async function authorizedCloudFetch(path: string, operation: RequestInit, access
   });
 }
 
-export async function flushQueuedCloudRequests() {
-  clearLegacyCloudQueue();
-  return { flushed: 0, remaining: [] };
-}
-
 export async function signIntoCloud(email: string, password: string): Promise<CloudAuthResult> {
   const normalizedEmail = normalizeCloudEmail(email);
   if (!isValidAccountEmail(normalizedEmail)) {
     return { ok: false, code: "invalid_email", message: "Enter a valid email address." };
   }
-  const client = getSupabaseClient();
+  const client = await getSupabaseClient();
   if (!client) return { ok: false, code: "not_configured", message: "Cloud sync is not available in this build." };
   const { data, error } = await client.auth.signInWithPassword({ email: normalizedEmail, password });
   if (error) {
+    if (isRetryableFetchError(error)) {
+      return { ok: false, code: "network_error", message: cloudConnectionMessage };
+    }
     if (isEmailConfirmationError(error)) return emailConfirmationRequiredResult(email);
     if (isInvalidCredentialsError(error)) {
       return {
@@ -377,7 +377,7 @@ export async function signIntoCloud(email: string, password: string): Promise<Cl
     }
     return { ok: false, code: "signin_failed", message: "Unable to sign in to cloud sync right now." };
   }
-  await flushQueuedCloudRequests();
+  clearLegacyCloudQueue();
   return { ok: true, message: "Cloud sync connected.", session: data.session };
 }
 
@@ -386,7 +386,7 @@ export async function createCloudAccount(email: string, password: string, option
   if (!isValidAccountEmail(normalizedEmail)) {
     return { ok: false, code: "invalid_email", message: "Enter a valid email address." };
   }
-  const client = getSupabaseClient();
+  const client = await getSupabaseClient();
   if (!client) return { ok: false, code: "not_configured", message: "Account creation is not available in this build." };
   const redirectUrl = getCloudEmailRedirectUrl(options.redirectRoute ?? "dashboard");
   const { data, error } = await client.auth.signUp({
@@ -414,7 +414,7 @@ export async function createCloudAccount(email: string, password: string, option
     if (isEmailConfirmationError(error)) return emailConfirmationRequiredResult(normalizedEmail, undefined, options.redirectRoute ?? "dashboard");
     return { ok: false, code: "signup_failed", message: "Unable to create a cloud account right now." };
   }
-  await flushQueuedCloudRequests();
+  clearLegacyCloudQueue();
   if (!data.session) {
     return {
       ok: false,
@@ -434,7 +434,7 @@ export async function resendCloudConfirmation(email: string, redirectUrl = getCl
   if (!isValidAccountEmail(normalizedEmail)) {
     return { ok: false, code: "invalid_email", message: "Enter a valid email address." };
   }
-  const client = getSupabaseClient();
+  const client = await getSupabaseClient();
   if (!client) return { ok: false, message: "Cloud email is not available in this build." };
   const { error } = await client.auth.resend({
     type: "signup",
@@ -464,7 +464,7 @@ export async function requestCloudPasswordReset(email: string): Promise<CloudAut
   if (!isValidAccountEmail(normalizedEmail)) {
     return { ok: false, code: "invalid_email", message: "Enter a valid email address." };
   }
-  const client = getSupabaseClient();
+  const client = await getSupabaseClient();
   if (!client) return { ok: false, code: "not_configured", message: "Cloud password reset is not available in this build." };
   await client.auth
     .resetPasswordForEmail(normalizedEmail, {
@@ -484,7 +484,7 @@ export async function updateCloudPassword(newPassword: string): Promise<CloudAut
   if (newPassword.length < 8) {
     return { ok: false, message: "Use at least 8 characters for the new password." };
   }
-  const client = getSupabaseClient();
+  const client = await getSupabaseClient();
   if (!client) return { ok: false, code: "not_configured", message: "Cloud password update is not available in this build." };
   const { error } = await client.auth.updateUser({ password: newPassword });
   if (error) {
@@ -507,10 +507,19 @@ export function getCloudPasswordRecoverySession(): Promise<SupabaseSession | nul
     url.searchParams.get("cloud") === "recovery" ? url.searchParams.get("code") : null;
   if (!implicitAccessToken && !pkceRecoveryCode) return Promise.resolve(null);
 
-  const client = getSupabaseClient();
-  if (!client) return Promise.resolve(null);
+  if (!supabaseClient && (!supabaseUrl || !supabaseAnonKey)) return Promise.resolve(null);
 
-  passwordRecoverySessionPromise = new Promise((resolve) => {
+  passwordRecoverySessionPromise = getSupabaseClient().then((client) => client ? waitForRecoverySession(client, implicitAccessToken, implicitRefreshToken, pkceRecoveryCode) : null);
+  return passwordRecoverySessionPromise;
+}
+
+function waitForRecoverySession(
+  client: SupabaseClient,
+  implicitAccessToken: string | null,
+  implicitRefreshToken: string | null,
+  pkceRecoveryCode: string | null,
+) {
+  return new Promise<SupabaseSession | null>((resolve) => {
     let settled = false;
     let timeoutId: ReturnType<typeof setTimeout> | undefined;
     let subscription: { unsubscribe: () => void } | null = null;
@@ -561,9 +570,9 @@ export function getCloudPasswordRecoverySession(): Promise<SupabaseSession | nul
         })
         .catch(() => finish(null));
     }
-    timeoutId = setTimeout(() => finish(null), 2_000);
+    // Slow school and mobile networks can take several seconds, and the one-time code is spent either way.
+    timeoutId = setTimeout(() => finish(null), 15_000);
   });
-  return passwordRecoverySessionPromise;
 }
 
 export async function requestCloudEmailChange(
@@ -577,7 +586,7 @@ export async function requestCloudEmailChange(
   if (!isValidAccountEmail(normalizedCurrentEmail) || !isValidAccountEmail(normalizedNextEmail)) {
     return { ok: false, code: "invalid_email", message: "Enter a valid email address." };
   }
-  const client = getSupabaseClient();
+  const client = await getSupabaseClient();
   if (!client) return { ok: false, message: "Cloud email changes are not available in this build." };
   const redirectUrl = getCloudEmailRedirectUrl(redirectRoute);
 
@@ -638,7 +647,7 @@ export async function ensureCloudAccount(email: string, password: string, option
 }
 
 export async function signOutCloud() {
-  const client = getSupabaseClient();
+  const client = await getSupabaseClient();
   try {
     if (client) {
       const result = await client.auth.signOut({ scope: "local" });
@@ -651,8 +660,11 @@ export async function signOutCloud() {
 }
 
 export async function cloudRequest<T>(path: string, options: RequestInit = {}, expectedEmail?: string) {
-  const session = await getCloudSession();
-  const authState = cloudAuthStateFromSession(session);
+  const client = await getSupabaseClient();
+  const sessionResult = client ? await client.auth.getSession() : null;
+  // Offline, an expired token fails to refresh and leaves no session: report the connection, not a sign-out.
+  if (sessionResult?.error && !sessionResult.data.session) throw new Error(cloudConnectionMessage);
+  const authState = cloudAuthStateFromSession(sessionResult?.data.session ?? null);
   if (authState.status === "signed_out") {
     throw new Error("Sign in to cloud sync before continuing.");
   }
@@ -667,8 +679,8 @@ export async function cloudRequest<T>(path: string, options: RequestInit = {}, e
   try {
     response = await authorizedCloudFetch(path, options, authState.accessToken);
   } catch (error) {
-    if (shouldQueueCloudRequest(options.method ?? "GET")) throw new Error("Cloud request failed.");
-    throw error;
+    const name = (error as { name?: unknown } | null)?.name;
+    throw new Error(name === "TimeoutError" || name === "AbortError" ? cloudTimeoutMessage : cloudConnectionMessage);
   }
   const data = await response.json().catch(() => ({}));
   if (!response.ok) {

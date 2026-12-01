@@ -236,8 +236,9 @@ function redactFreeText(session: Session, value: unknown, mode: RedactionMode, m
       ...(mode === "strict" ? strictNameVariants(student.name) : []),
     ])
       .map((name) => name.normalize("NFC").replace(/\s+/g, " ").trim().toLowerCase())
-      .filter((name) => name.length >= 2 && !labels.has(name))
-      .forEach((name) => labels.set(name, label));
+      .filter((name) => name.length >= 2)
+      // A variant two students share ("Maya", "Reyes") names neither of them.
+      .forEach((name) => labels.set(name, labels.has(name) && labels.get(name) !== label ? "Student" : label));
   });
   if (!labels.size) return text;
 

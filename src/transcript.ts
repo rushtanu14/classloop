@@ -18,13 +18,27 @@ const speakerLinePattern = new RegExp(
 );
 const cueTimingPattern = new RegExp(String.raw`^(${timestampPattern})(?:\s*-->\s*${timestampPattern}.*)?$`);
 
-function shortId(value: string, index: number) {
+// Shared with data.ts and App.tsx: accents fold first so "José García" and "Jose Garcia" get the same id.
+export function slugify(value: string, fallback: string) {
   const slug = value
+    .normalize("NFKD")
+    .replace(/[\u0300-\u036f]/g, "")
     .toLowerCase()
     .replace(/[^a-z0-9]+/g, "-")
-    .replace(/^-|-$/g, "")
-    .slice(0, 32);
-  return slug || `segment-${index + 1}`;
+    .replace(/^-|-$/g, "");
+  return slug || fallback;
+}
+
+export function stripGenericSpeakerLabel(value: string) {
+  return value
+    .replace(/^\s*(student|learner|participant|attendee|speaker|user|guest)\s*\(([^)]+)\)\s*$/i, "$2")
+    .replace(/^\s*(student|learner|participant|attendee|speaker|user|guest)\s*[-:#]?\s*/i, "")
+    .replace(/^\(([^)]+)\)$/i, "$1")
+    .trim();
+}
+
+function shortId(value: string, index: number) {
+  return slugify(value, `segment-${index + 1}`).slice(0, 32);
 }
 
 function parseTimestampSeconds(value = "") {
@@ -36,10 +50,7 @@ function parseTimestampSeconds(value = "") {
 }
 
 function normalizeSpeaker(value?: string, fallback = "Unknown speaker") {
-  const cleaned = (value ?? "")
-    .replace(/^\s*(student|learner|participant|attendee|speaker|user|guest)\s*\(([^)]+)\)\s*$/i, "$2")
-    .replace(/^\s*(student|learner|participant|attendee|speaker|user|guest)\s*[-:#]?\s*/i, "")
-    .trim();
+  const cleaned = stripGenericSpeakerLabel(value ?? "");
   if (!cleaned || /(?:^|\s)https?$/i.test(cleaned) || cleaned.includes("-->")) return fallback;
   return cleaned;
 }

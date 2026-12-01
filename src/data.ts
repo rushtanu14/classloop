@@ -18,7 +18,7 @@ import type {
   TranscriptSource,
   UnmatchedParticipant,
 } from "./types";
-import { createStructuredTranscriptFromText } from "./transcript.js";
+import { createStructuredTranscriptFromText, slugify, stripGenericSpeakerLabel } from "./transcript.js";
 
 export const sampleTranscript = `Teacher: Today we are reviewing similar triangles and how AA similarity lets us prove triangles are similar when two angle pairs match.
 Teacher: We will use proportions to find missing side lengths. Remember, corresponding sides need to be matched in the same order.
@@ -105,14 +105,6 @@ function escapeRegExp(value: string) {
   return value.replace(/[.*+?^${}()|[\]\\]/g, "\\$&");
 }
 
-function slugify(value: string, fallback: string) {
-  const slug = value
-    .toLowerCase()
-    .replace(/[^a-z0-9]+/g, "-")
-    .replace(/^-|-$/g, "");
-  return slug || fallback;
-}
-
 function unique<T>(items: T[]) {
   return Array.from(new Set(items));
 }
@@ -142,14 +134,6 @@ const zoomChatHeaderPattern =
   /^\s*\|?\s*(\d{1,2}:\d{2}:\d{2})\s+From\s+(.+?)\s+To\s+(.+?):\s*(.*)$/i;
 const pronounSuffixPattern =
   /\s*\(((?:she|her|hers|he|him|his|they|them|theirs|ze|zir|zie|hir|xe|xem)(?:\s*[/,]\s*(?:she|her|hers|he|him|his|they|them|theirs|ze|zir|zie|hir|xe|xem))+?)\)\s*$/i;
-
-function stripGenericSpeakerLabel(value: string) {
-  return value
-    .replace(/^\s*(student|learner|participant|attendee|speaker|user|guest)\s*\(([^)]+)\)\s*$/i, "$2")
-    .replace(/^\s*(student|learner|participant|attendee|speaker|user|guest)\s*[-:#]?\s*/i, "")
-    .replace(/^\(([^)]+)\)$/i, "$1")
-    .trim();
-}
 
 function cleanSpeakerLabel(value: string) {
   return value
@@ -186,8 +170,10 @@ function stripPrivateMessages(text: string) {
   for (const line of text.split(/\r?\n/)) {
     const trimmed = line.trim();
     if (zoomChatHeaderPattern.test(trimmed)) inPrivateZoomMessage = isPrivateMessageLine(trimmed);
-    else if (!trimmed || isTimestampLine(trimmed)) inPrivateZoomMessage = false;
-    // A Zoom DM header owns the message lines under it until the next header or a blank line.
+    // A bare "10:30 works for me" stays inside the DM; "[00:02:05] Priya: ..." or "00:02:05 Priya: ..." starts a new turn.
+    else if (!trimmed || isTimestampLine(trimmed) || /^\[\d{1,2}:\d{2}(?::\d{2})?\]|^\d{1,2}:\d{2}:\d{2}\s+\S/.test(trimmed))
+      inPrivateZoomMessage = false;
+    // A Zoom DM header owns the message lines under it until the next header, timestamped turn or blank line.
     if (inPrivateZoomMessage || isPrivateMessageLine(trimmed)) continue;
     kept.push(line);
   }
@@ -743,7 +729,7 @@ function importQualityWarnings(
 }
 
 // The teacher's calendar day (local), not the UTC day: App's localDayKey compares these strings as-is.
-function toDateInput(date: Date) {
+export function toDateInput(date: Date) {
   const month = `${date.getMonth() + 1}`.padStart(2, "0");
   const day = `${date.getDate()}`.padStart(2, "0");
   return `${date.getFullYear()}-${month}-${day}`;
@@ -863,9 +849,18 @@ const rosterHeaderCellPattern = {
   last: /^\s*(?:last|family|sur)(?:\s*name)?\s*$|^\s*surname\s*$/,
 };
 
+// A "First Name, Last Name" style header: true when the last name column comes first, undefined for any other line.
+function rosterHeaderLastNameFirst(line: string) {
+  const headerCells = line.toLowerCase().replace(/["']/g, "").split(/[,\t|;]+/);
+  const firstIndex = headerCells.findIndex((cell) => rosterHeaderCellPattern.first.test(cell));
+  const lastIndex = headerCells.findIndex((cell) => rosterHeaderCellPattern.last.test(cell));
+  return firstIndex >= 0 && lastIndex >= 0 ? lastIndex < firstIndex : undefined;
+}
+
 function parseDelimitedRosterRows(roster: string) {
   const entries: RosterEntry[] = [];
   let lastNameFirst = false;
+  let sawEmailRow = false;
   roster
     .split(/\n+/)
     .map((line) => line.trim())
@@ -873,15 +868,15 @@ function parseDelimitedRosterRows(roster: string) {
     .forEach((line) => {
       const emails = line.match(/[A-Z0-9._%+-]+@[A-Z0-9.-]+\.[A-Z]{2,24}/gi) ?? [];
       if (!emails.length) {
-        const headerCells = line.toLowerCase().replace(/["']/g, "").split(/[,\t|;]+/);
-        const firstIndex = headerCells.findIndex((cell) => rosterHeaderCellPattern.first.test(cell));
-        const lastIndex = headerCells.findIndex((cell) => rosterHeaderCellPattern.last.test(cell));
-        if (firstIndex >= 0 && lastIndex >= 0) {
-          lastNameFirst = lastIndex < firstIndex;
+        const headerOrder = rosterHeaderLastNameFirst(line);
+        if (headerOrder !== undefined) {
+          lastNameFirst = headerOrder;
           return;
         }
         // A name-only row ("Jordan Lee", added before an email is known) is kept when it reads like a name:
         // 2-4 capitalised words and no label colon or digits, so lines like "Malformed row with no email" stay out.
+        // Only after the first email row: lines above it are titles ("AP Biology"), not students.
+        if (!sawEmailRow) return;
         const [firstCell = "", ...otherCells] = line.split(/[,\t|;]+/);
         const name = cleanRosterNameChunk(firstCell);
         if (
@@ -895,6 +890,7 @@ function parseDelimitedRosterRows(roster: string) {
         }
         return;
       }
+      sawEmailRow = true;
       // Several emails are fine when each sits in its own cell (a guardian column): the first is the student's.
       // Emails run together in one cell are a glued roster for parseEmailRosterEntries.
       if (line.split(/[,\t|;]+/).filter((cell) => cell.includes("@")).length !== emails.length) return;
@@ -916,8 +912,15 @@ function parseDelimitedRosterRows(roster: string) {
       if (isPlausibleRosterName(name)) entries.push({ name, email, aliases: aliasCells });
     });
 
+  // A name-only row repeating an email row's name is that student, not a second one that makes the name ambiguous.
+  const emailEntryByName = new Map(entries.filter((entry) => entry.email).map((entry) => [normalizeSpeakerName(entry.name), entry]));
+  const distinctEntries = entries.filter((entry) => {
+    const match = entry.email ? undefined : emailEntryByName.get(normalizeSpeakerName(entry.name));
+    if (match) match.aliases = [...(match.aliases ?? []), ...(entry.aliases ?? [])];
+    return !match;
+  });
   // Name-only rows count only alongside email rows; a roster with no emails uses the line-by-line fallback.
-  return entries.some((entry) => entry.email) ? mergeDuplicateEmailEntries(entries) : [];
+  return distinctEntries.some((entry) => entry.email) ? mergeDuplicateEmailEntries(distinctEntries) : [];
 }
 
 // Header and title rows ("First Name,Last Name,Email", "Scratch Club roster export", "Algebra Section A") are expected to produce no student.
@@ -960,8 +963,20 @@ function isPlausibleRosterName(name: string) {
   );
 }
 
-function uniqueStudentId(name: string, index: number, seenIds: Set<string>) {
-  const baseId = slugify(name, `student-${index + 1}`);
+// FNV-1a, base 36: a short id that depends only on the name.
+function nameHash(value: string) {
+  let hash = 0x811c9dc5;
+  for (let index = 0; index < value.length; index += 1) {
+    hash = Math.imul(hash ^ value.charCodeAt(index), 0x01000193);
+  }
+  return (hash >>> 0).toString(36);
+}
+
+// Ids stay ASCII and never depend on row order: a name with no Latin letters ("李明") falls back to the email's
+// local part, then to a hash of the name, so the same student keeps one id across sessions.
+function uniqueStudentId(name: string, email: string, seenIds: Set<string>) {
+  const baseId =
+    slugify(name, "") || slugify(email.split("@")[0], "") || `student-${nameHash(normalizeSpeakerName(name))}`;
   let candidate = baseId;
   let suffix = 2;
   while (seenIds.has(candidate)) {
@@ -977,7 +992,7 @@ function studentFromRosterEntry(entry: RosterEntry, index: number, seenIds: Set<
   const cleanName = name.trim() || `Student ${index + 1}`;
   const cleanEmail = email.trim().toLowerCase();
   return {
-    id: uniqueStudentId(cleanName, index, seenIds),
+    id: uniqueStudentId(cleanName, cleanEmail, seenIds),
     name: cleanName,
     email: cleanEmail,
     avatarColor: avatarColors[index % avatarColors.length],
@@ -1066,15 +1081,26 @@ function parseExplicitRoster(roster: string): { students: Student[]; ambiguousEm
     return { students: studentsFromRosterEntries(emailEntries.entries), ambiguousEmails: emailEntries.ambiguousEmails };
   }
 
+  let lastNameFirst = false;
   const rosterEntries = roster
     .split(/\n+/)
     .map((line) => line.trim())
     .filter(Boolean)
     .filter((line) => !isRosterMetadataText(line))
-    .map((line, index) => {
+    .map((line) => {
+      const headerOrder = rosterHeaderLastNameFirst(line);
+      if (headerOrder !== undefined) {
+        lastNameFirst = headerOrder;
+        return null;
+      }
       const emailMatch = line.match(/[A-Z0-9._%+-]+@[A-Z0-9.-]+\.[A-Z]{2,}/i);
       const email = emailMatch?.[0] ?? "";
-      const name = cleanRosterNameChunk(line.replace(email, ""));
+      const text = line.replace(email, "");
+      // The first cell without digits is the name, so a "Grade 10" or "A12" column is dropped; two one-word cells
+      // are first and last name, swapped under a "Last Name, First Name" header (as for email rows).
+      const cells = rosterCells(text, true);
+      const splitName = cells.length === 2 && !cells.some((cell) => cell.includes(" "));
+      const name = (splitName ? (lastNameFirst ? [cells[1], cells[0]] : cells).join(" ") : cells[0]) ?? cleanRosterNameChunk(text);
       return isPlausibleRosterName(name) ? { name, email } : null;
     })
     .filter((entry): entry is RosterEntry => Boolean(entry));
@@ -1818,16 +1844,15 @@ function findUnmatchedParticipants(
 export function createGeneratedSession(input: ImportDraftInput): Session {
   const suffix = `${Date.now().toString(36)}-${Math.random().toString(36).slice(2, 8)}`;
   const now = input.now ?? new Date();
-  const rawSessionText = `${input.transcript}\n${input.notes}`.trim();
-  const sessionTextWithPrivateMessages = stripCaptureMetadata(rawSessionText);
-  // Direct messages never feed the recap, assignment, topics, resources or participation; warnings still count them.
-  const sessionText = stripPrivateMessages(sessionTextWithPrivateMessages);
-  const hasSubstantiveSessionText = Boolean(sessionText.trim());
-  const sessionTitle = input.title || `${input.template} session`;
   // Speakers come from the transcript only: teacher notes like "Absent: Ethan" or "Jordan: struggled with
   // fractions" are not speaker turns. Notes still feed topics, assignment, attendance and resources.
   const transcriptTextWithPrivateMessages = stripCaptureMetadata(input.transcript);
+  // Direct messages never feed the recap, assignment, topics, resources or participation; warnings still count them.
+  // Only the transcript is stripped, so a trailing DM cannot swallow the teacher's notes.
   const transcriptText = stripPrivateMessages(transcriptTextWithPrivateMessages);
+  const sessionText = stripCaptureMetadata(`${transcriptText}\n${input.notes}`.trim());
+  const hasSubstantiveSessionText = Boolean(sessionText.trim());
+  const sessionTitle = input.title || `${input.template} session`;
   // A saved class roster keeps revoked access, guardians and email-less rows that the text form would drop.
   const explicitRoster = input.rosterStudents?.length
     ? { students: input.rosterStudents, ambiguousEmails: [] }

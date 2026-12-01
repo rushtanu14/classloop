@@ -66,8 +66,9 @@ import {
   sampleNotes,
   sampleRoster,
   sampleTranscript,
+  toDateInput,
 } from "./data";
-import { createStructuredTranscriptFromText, formatTranscriptTime } from "./transcript";
+import { createStructuredTranscriptFromText, formatTranscriptTime, slugify } from "./transcript";
 import { partitionSessionsAndDraftByRetention } from "./retention";
 import {
   IntegrationImportWizard,
@@ -1593,10 +1594,7 @@ function localDayKey(dateInput?: string | Date) {
   // Session dates are already the teacher's local calendar day; new Date("YYYY-MM-DD") would read them as UTC midnight.
   if (typeof dateInput === "string" && /^\d{4}-\d{2}-\d{2}$/.test(dateInput)) return dateInput;
   const date = dateInput ? new Date(dateInput) : new Date();
-  if (Number.isNaN(date.getTime())) return "";
-  const month = `${date.getMonth() + 1}`.padStart(2, "0");
-  const day = `${date.getDate()}`.padStart(2, "0");
-  return `${date.getFullYear()}-${month}-${day}`;
+  return Number.isNaN(date.getTime()) ? "" : toDateInput(date);
 }
 
 function studentEmailRecipients(session: Session) {
@@ -1906,14 +1904,6 @@ function studentById(id: string, roster: Student[] = []) {
 }
 
 const rosterAvatarColors = ["#f59e0b", "#0ea5e9", "#8b5cf6", "#10b981", "#ef4444", "#14b8a6", "#6366f1", "#d946ef"];
-
-function slugify(value: string, fallback: string) {
-  const slug = value
-    .toLowerCase()
-    .replace(/[^a-z0-9]+/g, "-")
-    .replace(/^-|-$/g, "");
-  return slug || fallback;
-}
 
 function uniqueText(items: string[]) {
   return Array.from(new Set(items.map((item) => item.trim()).filter(Boolean)));

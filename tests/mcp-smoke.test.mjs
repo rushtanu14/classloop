@@ -135,6 +135,25 @@ assert.match(unicodeOutputs, /Student 3 paired with Student 4/, "Longest names m
     assert.ok(!surnameNote.includes(name), `Strict MCP notes must not leak the surname form ${name}`);
   }
 }
+{
+  // deploy-jobs-2: a first name or surname two students share must not be relabelled as the other student.
+  const sharedStudents = [
+    student("maya-lopez", "Maya Lopez", "lopez@school.example"),
+    student("maya-chen", "Maya Chen", "chen@school.example"),
+    student("ana-reyes", "Ana Reyes", "ana@school.example"),
+    student("danny-reyes", "Danny Reyes", "danny@school.example"),
+  ];
+  const sharedSession = {
+    ...unicodeSession,
+    id: "shared-name-session",
+    students: sharedStudents,
+    resources: [],
+    followUps: [followUp("maya-chen", "", "Maya, finish the lab. Reyes family emailed.")],
+  };
+  const sharedWorkspace = { ...unicodeWorkspace, sessions: [sharedSession] };
+  const reminder = sessionReport(sharedWorkspace, sharedSession.id, { mode: "strict" }).studentFollowUps[0].reminder;
+  assert.equal(reminder, "Student, finish the lab. Student family emailed.", "Shared name parts must not point at another student");
+}
 const unknownFollowUp = sessionReport(unicodeWorkspace, unicodeSession.id, { mode: "strict" }).studentFollowUps.at(-1);
 assert.equal(unknownFollowUp.studentId, "student-unknown");
 assert.equal(unknownFollowUp.student, "Unknown student");

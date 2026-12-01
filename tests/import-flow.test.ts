@@ -1908,4 +1908,105 @@ Step 2: open the jar`,
   assert(perfElapsed < 15_000, `a 5,000-line, 40-student import should finish quickly (${perfElapsed}ms)`);
 }
 
+{
+  // parser-lean-1: a Zoom DM ends at the transcript's end or the next timestamped line; notes and later speech survive.
+  const base = {
+    title: "Osmosis lab",
+    template: "General classroom" as const,
+    roster: "Maya Chen, maya@classloop.test\nJordan Lee, jordan@classloop.test\nPriya Mehta, priya@classloop.test",
+    resources: "",
+  };
+  const trailingDm = createGeneratedSession({
+    ...base,
+    transcript: "16:10:00 From Maya Chen To Everyone:\nosmosis moves water\n16:12:00 From Jordan Lee To Ms. Rivera:\nthanks, bye",
+    notes: "Homework: finish the osmosis lab worksheet by Friday.",
+  });
+  assert(
+    trailingDm.actionItems.some((item) => /osmosis lab worksheet/i.test(item.title)),
+    `notes after a trailing DM should still give the homework (got ${trailingDm.actionItems.map((item) => item.title).join(" | ")})`,
+  );
+  const dmAboveSpeech = createGeneratedSession({
+    ...base,
+    transcript: `00:01:22 From Maya Chen To Ms. Rivera: can I go to the bathroom
+[00:02:05] Priya Mehta: Is it a set of steps to solve a problem?
+[00:02:30] Jordan Lee: Decomposition breaks it into smaller parts.`,
+    notes: "",
+  });
+  const spokenBy = new Set(dmAboveSpeech.participationEvents.map((event) => event.studentId));
+  assert(spokenBy.has("priya-mehta") && spokenBy.has("jordan-lee"), "spoken lines after a DM header should still count");
+  assert(
+    !JSON.stringify([dmAboveSpeech.participationEvents, dmAboveSpeech.recap, dmAboveSpeech.followUps]).includes("bathroom"),
+    "the DM itself should stay out of participation, recap and follow-ups",
+  );
+}
+
+{
+  // parser-lean-2: rosters without emails keep the name column, not a grade/section column or a lone first name.
+  const transcript = "Maya Chen: I think osmosis moves water.\nJordan Lee: It goes toward more salt.";
+  for (const roster of [
+    "Maya Chen, Grade 10\nJordan Lee, Grade 10",
+    "Last Name, First Name\nChen, Maya\nLee, Jordan",
+    "Maya Chen\tA12\nJordan Lee\tA13",
+  ]) {
+    const rosterSession = createGeneratedSession({ title: "No-email roster", template: "General classroom", transcript, notes: "", roster, resources: "" });
+    assertEqual(
+      rosterSession.students.map((student) => student.name).join(" | "),
+      "Maya Chen | Jordan Lee",
+      `roster ${JSON.stringify(roster)} should keep the student names`,
+    );
+    for (const student of rosterSession.students) {
+      assert(
+        rosterSession.participationEvents.some((event) => event.studentId === student.id),
+        `${student.name} should be credited with roster ${JSON.stringify(roster)}`,
+      );
+    }
+  }
+}
+
+{
+  // parser-lean-3: title lines are not students, and a name-only repeat of an email row is the same student.
+  const titleSession = createGeneratedSession({
+    title: "Title row",
+    template: "General classroom",
+    transcript: "Maya Chen: hi",
+    notes: "",
+    roster: "AP Biology\nMaya Chen, maya@x.edu\nJordan Lee, jordan@x.edu",
+    resources: "",
+  });
+  assertEqual(titleSession.students.map((student) => student.name).join(" | "), "Maya Chen | Jordan Lee", "a title line should not become a student");
+  const repeatSession = createGeneratedSession({
+    title: "Repeat row",
+    template: "General classroom",
+    transcript: "Maya Chen: I think osmosis moves water.",
+    notes: "",
+    roster: "Maya Chen, maya@x.edu\nMaya Chen",
+    resources: "",
+  });
+  assertEqual(repeatSession.students.length, 1, "a name-only repeat of an email row should not add a second student");
+  assert(
+    repeatSession.participationEvents.some((event) => event.studentId === repeatSession.students[0].id),
+    "the repeated name should still be credited",
+  );
+}
+
+{
+  // parser-lean-4: ids do not depend on row order for non-Latin names, and accents fold.
+  const idsFor = (roster: string) =>
+    Object.fromEntries(
+      createGeneratedSession({ title: "Ids", template: "General classroom", transcript: "", notes: "", roster, resources: "" }).students.map(
+        (student) => [student.name, student.id],
+      ),
+    );
+  for (const [forward, swapped] of [
+    ["李明, li@x.edu\n王芳, wang@x.edu", "王芳, wang@x.edu\n李明, li@x.edu"],
+    ["李明\n王芳", "王芳\n李明"],
+  ]) {
+    const forwardIds = idsFor(forward);
+    assertEqual(Object.keys(forwardIds).length, 2, `both students should parse from ${JSON.stringify(forward)}`);
+    assertEqual(JSON.stringify(idsFor(swapped), Object.keys(forwardIds)), JSON.stringify(forwardIds), `swapping rows should keep each student's id (${JSON.stringify(forward)})`);
+    assert(Object.values(forwardIds).every((id) => /^[a-z0-9-]+$/.test(id)), "ids should stay ASCII");
+  }
+  assertEqual(idsFor("José García, jose@x.edu")["José García"], "jose-garcia", "accented names should fold to the plain id");
+}
+
 console.log("import flow tests passed");

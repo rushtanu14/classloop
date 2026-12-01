@@ -1061,10 +1061,7 @@ export function Processing({ draft }: { draft: Session | null }) {
   useEffect(() => {
     if (step < steps.length - 1) return undefined;
     // Replace, not push, so browser Back from Review skips this transient page.
-    const finish = window.setTimeout(
-      () => window.location.replace(`${window.location.pathname}${window.location.search}#/review`),
-      650,
-    );
+    const finish = window.setTimeout(() => navigate("review", undefined, { replace: true }), 650);
     return () => window.clearTimeout(finish);
   }, [step, steps.length]);
 

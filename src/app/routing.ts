@@ -167,13 +167,15 @@ export function getParam(name: string): string | null {
   return new URLSearchParams(query).get(name);
 }
 
-export function navigate(route: RouteKey, params?: Record<string, string>) {
+export function navigate(route: RouteKey, params?: Record<string, string>, options?: { replace?: boolean }) {
   const query = new URLSearchParams(params);
   // Demo-only mode set in the hash (Open demo) must survive in-app navigation, or a reload leaves the sample demo.
   const hashQuery = window.location.hash.replace(/^#\/?/, "").split("?")[1] ?? "";
   if (new URLSearchParams(hashQuery).get("demoOnly") === "1" && !query.has("demoOnly")) query.set("demoOnly", "1");
   const queryText = query.toString();
-  window.location.hash = `/${route}${queryText ? `?${queryText}` : ""}`;
+  const hash = `/${route}${queryText ? `?${queryText}` : ""}`;
+  if (options?.replace) window.location.replace(`${window.location.pathname}${window.location.search}#${hash}`);
+  else window.location.hash = hash;
 }
 
 const billingReturnStatuses = new Set(["success", "canceled", "subscription-updated"]);

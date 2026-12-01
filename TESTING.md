@@ -3,8 +3,10 @@
 ## Test Structure
 
 **File**: `tests/import-flow.test.ts`
-**Frameworks**: TypeScript import regression runner + Playwright browser tests
+**Frameworks**: TypeScript/Node assertion scripts + Playwright browser tests (no Vitest or Jest)
 **Run Commands**:
+- `npm run test:unit` (import, integration-import, cloud, entitlements, MCP, security, malware-scanner, file-uploads, free-resources, launcher, desktop shortcut, and UI-control suites)
+- `npm run verify:ci` (type check, build, unit suites, coverage, production dependency audit, whitespace)
 - `npm run test:import`
 - `npm run test:cloud`
 - `npm run test:entitlements`
@@ -48,8 +50,9 @@
 ### Hosted Auth / Cloud Sync Tests
 - **Supabase Auth State**: `npm run test:cloud` covers signed-out, signed-in, logout, token-expired, and credential-absent states without requiring live Supabase credentials.
 - **Credential-Absent Desktop Mode**: The cloud test verifies missing `VITE_SUPABASE_URL`/`VITE_SUPABASE_ANON_KEY` produces graceful hosted-sync messages while local/desktop state remains usable.
-- **Conflict Resolution**: The cloud test verifies newer remote snapshots win, newer local snapshots win, and same/missing timestamps preserve local edits instead of silently overwriting.
-- **Network Loss / Offline Queue**: The cloud test verifies mutating cloud sync requests are queueable, duplicate queued writes are deduped, successful queue flushes are removed, and failed flushes remain queued with incremented attempts.
+- **Version Conflicts**: The cloud test verifies GET exposes the cloud copy's `updatedAt`, PUT sends it back as `expectedUpdatedAt`, and a 409 surfaces as a conflict the UI can resolve. `tests/api-security.test.mjs` verifies the server's compare-and-swap answers 409 to a stale device instead of overwriting newer cloud work.
+- **No Offline Queue**: Sensitive cloud writes are never queued for later replay, and legacy queue entries left by older builds are discarded; the cloud test asserts nothing is persisted for replay.
+- **Pro-Only Cloud Uploads**: Cloud workspace uploads are a Pro feature enforced by `/api/cloud-state` (403 for Free); downloads stay available to every signed-in owner.
 
 ### Entitlement Gate Tests
 - **Free / Paid Boundaries**: `npm run test:entitlements` verifies Free, paid active Pro, trialing, past-due, canceled, unpaid, paused, and incomplete subscription states map to the right feature access. Trialing/no-payment states stay locked until Stripe reports an accepted payment.
@@ -66,7 +69,7 @@
 ### Security / Secrets / Legal Baseline
 - **Local Data Tracking**: `npm run test:security` verifies `.env.local`, `.classloop-data.json`, `.classloop-storage-key`, and legacy local data files are ignored and not tracked.
 - **Secret Scanning**: The same script scans tracked text files for high-confidence Stripe, OpenAI, GitHub, private-key, and non-empty server-secret env assignments.
-- **Storage Hardening**: The script verifies browser data uses `classloop:secure:*` AES-GCM storage keys, demo data is filtered before persistence, and the cloud offline queue is ClassLoop-namespaced.
+- **Storage Hardening**: The script verifies browser data uses `classloop:secure:*` AES-GCM storage keys, demo data is filtered before persistence, and sensitive cloud writes are never queued for replay.
 - **Desktop / Hosted Boundaries**: The script verifies prompt-free desktop AES-GCM state encryption, restrictive desktop data permissions, trusted-origin local APIs, local API rate limiting, server-side email session lookup, Supabase auth requirements, Stripe webhook signature verification, and workspace RLS markers.
 - **Public API Hardening**: `tests/api-security.test.mjs`, run through `npm run test:security`, verifies IP rate limiting, `Retry-After`/`RateLimit-*` headers, strict schema rejection for feedback/profile/cloud-state/checkout payloads, JSON content-type enforcement, safe 500 error copy, and rejection of client-submitted entitlement fields.
 - **Logging / Legal Baseline**: The script blocks runtime debug/info logs and requires [LEGAL.md](LEGAL.md) plus public privacy, Terms, EULA, and Support copy to cover Terms, Privacy, EULA, support, retention, local encryption, no-training posture, demo-only signup boundaries, school-safety expectations, and child-appropriate safety. It also asserts broad school/district hosted use still needs final legal review and hosted retention/deletion SLAs.
@@ -76,8 +79,8 @@
 - **Import Flow**: Teacher can load the geometry sample and generate a draft.
 - **Import Error Recovery**: Bad transcript format and malformed resource URLs show visible, non-blocking warnings; teachers can still generate a reviewable draft and corrected URLs are preserved while malformed lines are ignored.
 - **Startup / Storage Recovery**: Browser tests verify shared-state outages, non-JSON API responses, corrupt encrypted browser state, and browser storage write failures all produce visible recovery copy while keeping the app usable where possible.
-- **Publish Preview**: Teacher can open the preview, toggle recap email recipients, edit the class-wide Google Classroom post composer, and publish student follow-ups.
-- **Google Classroom / Zoom Scaffold**: Teacher can import one scaffolded Classroom course roster/resources, import a transcript-ready Zoom cloud transcript file, and verify raw Zoom transcript text is removed from the saved session while structured outputs remain.
+- **Publish Preview**: Teacher can open the preview, toggle recap email recipients, and publish student follow-ups. The suite asserts no Google Classroom post composer is shown.
+- **Internal Integrations Stay Hidden**: In normal builds the Integrations route redirects to the dashboard and New Session shows no Google Classroom or Zoom cloud import controls. The connector import wizard is covered separately by `playwright.internal-integrations.config.ts`, which starts a dev build with `VITE_CLASSLOOP_INTERNAL_INTEGRATION_UI=1`.
 - **Per-Student Preview Diffs**: Publish preview explains why each student receives different follow-up content.
 - **Roster Manager**: Publishing prompts the teacher to save the roster; saved rosters appear in the Rosters tab and auto-load for matching session templates.
 - **CSV Roster Import/Export**: Saved rosters and class groups accept CSV files and expose CSV export controls.
@@ -88,7 +91,7 @@
 - **Multi-Session E2E**: Fresh teacher/student accounts run Math review, CS workshop, and Club meeting imports through review, publish, student dashboard, completion, and teacher report export.
 - **Workspace Isolation**: Browser tests verify another teacher cannot see the first teacher's sessions, saved roster, or class group, and each student account sees only sessions rostered to that student's email.
 - **Teacher Review Loop**: Teacher preview can mark submitted student check-ins as reviewed.
-- **Capture Modes**: New session flow exposes transcript and Zoom cloud transcript import in Free, omits the removed in-person class mode, shows the Pro lock for online meeting capture, and verifies paid online capture uses unknown speaker segments without biometric voice identification claims.
+- **Capture Modes**: New session flow exposes text transcript paste/upload in Free, omits the removed in-person class mode, shows the Pro lock for online meeting capture, and verifies paid online capture uses unknown speaker segments without biometric voice identification claims.
 - **Analytics Hiding And Direct Route Blocking**: Student navigation does not expose teacher analytics, and direct hashes for analytics, classes, rosters, report, billing, privacy, new-session, and review routes return to the student dashboard.
 - **Publish Audit**: Preview/report pages show publish audit evidence for class-wide and per-student follow-ups.
 - **Report Exports**: Session report exposes JSON, CSV, and print actions.
@@ -109,7 +112,7 @@
 - **Hosted WCAG/PWA Checks**: Hosted smoke tests verify landing controls have accessible names, key text/buttons meet contrast targets, add-to-home-screen feedback is announced with a live status region, and mobile PWA content avoids horizontal overflow or clipped primary controls.
 
 ### Release And Incident Drills
-- **Bad Release Rollback**: `npm run drill:rollback` checks packaged release artifacts, `latest*.yml` metadata, and unpacked `app.asar` contents for macOS arm64 plus Windows/Linux x64 and arm64 where packaged. It writes a non-destructive quarantine simulation for restoring known-good download URLs or falling back to `Packaging pending`.
+- **Bad Release Rollback**: `npm run drill:rollback` checks packaged release artifacts for the Swift macOS arm64 app (executable plus bundled `dist/index.html`) and the Windows/Linux x64 and arm64 Electron apps (unpacked `app.asar` contents) where packaged. `latest*.yml` metadata is optional and checked only when present. It writes a non-destructive quarantine simulation for restoring known-good download URLs or falling back to `Packaging pending`.
 - **Billing / Auth / Sync Outages**: `npm run drill:incidents` verifies hosted API syntax, protected API fail-closed behavior when credentials are unavailable, public config outage reporting, Stripe webhook missing-credential copy, and Supabase RLS/policies.
 - **Parser Regression Rehearsal**: The incident drill runs `npm run test:import` after cloud and entitlement checks so parser regressions are part of the same incident-response gate.
 
@@ -150,7 +153,7 @@
 
 ## Test Execution
 
-**Build First**: `tsc -p tsconfig.test.json`
+**Build First**: `tsc -p tsconfig.test.json` (and `npm run build` before anything that needs `dist/`, which is not tracked)
 **Run Tests**: `node --experimental-specifier-resolution=node .test-build/tests/import-flow.test.js`
 **Run Cloud Sync Tests**: `node --experimental-specifier-resolution=node .test-build/tests/cloud-sync.test.js`
 **Run Entitlement Tests**: `node tests/entitlement-gates.test.mjs`
@@ -202,12 +205,12 @@ When the user says "use the testing script," run the saved ClassLoop QA sequence
 - pass/fail by command
 - browser workflow result
 - anything not verifiable without the configured Gmail/SMTP sender
-- whether paid/API-key/external-platform features remain honest scaffolds or absent, with no fake live Classroom/Zoom/LMS/OpenAI posting/transcription and Gmail/SMTP email through the configured ClassLoop sender only
-- whether class manager, CSV roster import/export, Classroom roster/resource scaffold import, Zoom cloud transcript scaffold import, publish audit, recipient toggles, student submitted/reviewed states, note/file links, and report exports are reachable
+- whether paid/API-key/external-platform features stay absent from normal builds (no Classroom/LMS posting, no `/api/transcribe` or OpenAI transcription, Integrations UI only with the dev-only `VITE_CLASSLOOP_INTERNAL_INTEGRATION_UI=1` flag, `/api/integrations/*` 404 without `CLASSLOOP_INTERNAL_INTEGRATIONS=1`) and Gmail/SMTP email goes through the configured ClassLoop sender only
+- whether class manager, CSV roster import/export, publish audit, recipient toggles, student submitted/reviewed states, note/file links, and report exports are reachable
 - whether student feedback popups stay hidden until completion, capture high and low usefulness ratings as transcript-attached creator product feedback, request improvement notes for low ratings, disclose creator/transcript routing, avoid separate roster/email/grade payloads, and stay out of teacher analytics/action queues
 - whether every supported noisy Zoom/CSV import variation still parses, including malformed rows, duplicate emails/names, mixed aliases, and transcript-only roster estimation
-- whether Supabase auth transitions, token expiry handling, conflict resolution, network-loss queueing, and missing-credential desktop fallback pass
-- whether Free/Pro entitlement boundaries, webhook-driven entitlement updates, upgrade/downgrade flows, Pro-only live capture access, and unpaid paid-feature locks pass
+- whether Supabase auth transitions, token expiry handling, 409 version conflicts with the overwrite prompt, the no-queue rule for sensitive cloud writes, and missing-credential desktop fallback pass
+- whether Free/Pro entitlement boundaries, webhook-driven entitlement updates (only for prices listed in `STRIPE_PRO_PRICE_ID`), upgrade/downgrade flows, Pro-only live capture, Pro-only cloud upload and Filestack upload, and unpaid paid-feature locks pass
 - whether cloud credentials appear only on the main ClassLoop sign-in/create-account page, while Plan options exposes only connected-state upload/download/disconnect controls
 - whether clicking Upgrade to Pro opens the Stripe Payment Link without unlocking Pro early, a verified Stripe-backed Pro account changes that action to Unsubscribe and opens Stripe's authenticated cancellation flow, and included/manual Pro access never pretends a cancellable Stripe subscription exists
 - whether local data files and `.env.local` are ignored/untracked, no high-confidence tracked secrets are present, runtime debug/info logs are absent, startup/error logging is actionable without sensitive payloads, and the legal baseline is present

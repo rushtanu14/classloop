@@ -224,7 +224,7 @@ async function main() {
 
   console.log("\nIncident drill passed:");
   console.log("- Auth outage: protected APIs fail closed with clear sign-in guidance.");
-  console.log("- Sync outage: cloud auth states, conflict handling, and offline queue behavior passed.");
+  console.log("- Sync outage: cloud auth states, 409 version conflicts, and the no-queue rule for sensitive writes passed.");
   console.log("- Billing outage: checkout/portal require auth, webhook rejects bad/missing configuration, entitlement mapping passed.");
   console.log("- Parser regression: realistic import regression suite passed.");
 }

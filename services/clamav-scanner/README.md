@@ -14,7 +14,7 @@ This service scans a file with a private ClamAV daemon before ClassLoop returns 
 
 ## Local start
 
-Create an untracked environment file next to this README:
+Create `.env.scanner` next to this README (`.gitignore` and `.vercelignore` exclude `.env.*`, so the token stays untracked):
 
 ```dotenv
 SCANNER_AUTH_TOKEN=replace-with-a-random-value-at-least-32-characters

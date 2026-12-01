@@ -280,9 +280,10 @@ Use this prompt when testing the ClassLoop feature set after appearance, storage
 ```text
 You are testing ClassLoop. Verify functionality; do not redesign the app.
 
-Run:
+Run (Node.js 24.x; dist/ is not tracked, so build first):
+- npm run lint
 - npm run build
-- npm run test:import
+- npm run test:unit
 - npm run test:browser
 - node -c desktop/main.cjs
 
@@ -308,9 +309,9 @@ Feature checks:
    - Sign back in and confirm the student's saved theme returns.
 10. Teacher appearance settings remain teacher-account scoped.
 11. Image backdrop URL updates the live preview and app background when a safe HTTPS image URL is used.
-12. The removed in-person class capture control stays absent. Online meeting capture requires verified Pro plus consent confirmation when privacy settings require it; Free users should see one locked online capture card and keep transcript/Zoom transcript import available.
-13. Paid/API-key/external-platform features do not pretend to be live: Whisper upload transcription only works through the hosted `/api/transcribe` endpoint when `OPENAI_API_KEY` is configured; Google Classroom posting, fully automatic Google Calendar/Docs actions, and any live Zoom bot remain OAuth/API setup work. Google Classroom and Zoom cloud surfaces are allowed only as honest scaffolds until OAuth/API credentials are connected. Recap email is separate: it may be live only when the server reports a configured Gmail app-password or SMTP sender.
-14. Publish preview shows delivery logs after email send actions, supports teacher toggles for email recipients, and includes an editable class-wide Google Classroom post composer.
+12. The removed in-person class capture control stays absent. Online meeting capture requires verified Pro plus consent confirmation when privacy settings require it; Free users should see one locked online capture card and keep text transcript paste/upload available.
+13. Paid/API-key/external-platform features stay absent: there is no `/api/transcribe` endpoint and no OpenAI or other paid transcription; uploads accept only .txt, .vtt, or .srt transcripts and audio files are refused with a clear message. No Google Classroom/LMS posting, fully automatic Google Calendar/Docs action, or live Zoom bot exists. Normal builds show no Google Classroom or Zoom cloud import controls and no Integrations page; that internal tooling needs the dev-only `VITE_CLASSLOOP_INTERNAL_INTEGRATION_UI=1` flag, and `/api/integrations/*` answers 404 unless `CLASSLOOP_INTERNAL_INTEGRATIONS=1`. Recap email is separate: it may be live only when the server reports a configured Gmail app-password or SMTP sender.
+14. Publish preview shows delivery logs after email send actions and supports teacher toggles for email recipients. No Google Classroom post composer appears.
 15. Privacy page is accessible to teachers and exposes retention settings, export, delete class data, consent settings, and audit log.
 16. After students mark a follow-up complete, student follow-up pages can include a student note/file link and then show a bottom-right ClassLoop usefulness feedback popup; low ratings ask what would make ClassLoop better, post product feedback to the creator feedback endpoint without student names/emails, and do not appear in teacher Analytics or action queues.
 17. Account/session/browser roster fallback storage uses secure classloop:secure:* localStorage keys; legacy plain classloop:accounts/session keys should migrate away.
@@ -319,6 +320,9 @@ Feature checks:
 17c. Pending cloud confirmation survives logout/relogin. A pending student account cannot claim previously published sessions by reusing an email, and changing an email updates the inbox reminder to the new address.
 17d. Password recovery accepts only Supabase recovery proof: implicit recovery tokens and PKCE codes work, while an ordinary signed-in session or a manually added recovery query cannot unlock password replacement.
 17e. Cloud profile, billing, workspace upload/download, and recap-delivery actions require a Supabase session whose email matches the current local account. Disconnect clears local Supabase credentials even if the remote logout request fails.
+17k. Cloud workspace upload is Pro-only: a Free account sees a Pro upgrade message instead of a failed upload, the server answers 403 to a Free PUT, and Download cloud copy still works after a downgrade. Filestack resource uploads are Pro-only too.
+17l. Cloud sync conflicts: upload from one device, then upload from a second device without downloading. The second upload must get a 409 and a prompt explaining the cloud copy may have newer changes; Cancel leaves the cloud copy unchanged. Nothing is queued for offline replay.
+17m. The New personal meeting page shows no "Google Docs personal template" card while `personalTemplateCopyUrl` in `public/classloop-template-links.json` is empty, and no user-facing text tells people to edit repository files.
 17f. Delete session is owner-scoped, persists before reporting success, survives reload, cannot be resurrected by an older delayed save, and only queues cloud sync after the local durable write succeeds.
 17g. Exercise every class, roster, retention, and privacy deletion confirmation, including cancel, accept, teacher scoping, reload durability, and forced encrypted-write failure. Never show deletion success when persistence fails.
 17h. Exercise transcript file upload, unmatched-speaker add/link controls, publish, recipient selection, authenticated recap delivery, cloud upload/download, and visible post-action state.
@@ -328,11 +332,12 @@ Feature checks:
 19. WCAG-targeted checks pass for keyboard navigation, focus order, visible focus indicators, accessible control names, live status announcements, contrast on key text/buttons, and mobile PWA/add-to-home-screen readability.
 20. Error-state recovery checks pass for boot loading/data-outline delay, bad transcript format, malformed URLs, sync API outage/local fallback, non-JSON sync responses, browser storage read/write failures, download-manifest outages/malformed/Vercel Blob URLs, package init failures, desktop storage corruption, and privacy-safe actionable logging.
 21. Public signup legal gate remains set: durable hosted signups stay sample-only until reviewed public Terms of Use, Privacy Policy, desktop EULA, hosted retention/deletion SLAs, support contact, and child-safety expectations are published.
-22. Individual meetings can paste minutes or upload text/audio/video, then show a cleaned Transcript panel with speaker labels or unknown-speaker segments.
+22. Individual meetings can paste minutes or upload a .txt, .vtt, or .srt transcript (audio and video are refused with a clear message), then show a cleaned Transcript panel with speaker labels or unknown-speaker segments.
 23. Individual follow-through automations generate a next Google Calendar draft, a Docs-ready summary for Drive, and an email draft that remains disabled until the user checks the explicit approval box.
-24. Class transcription mode preserves a cleaned Transcript review tab for pasted/uploaded/Zoom/Whisper transcripts without claiming biometric speaker identification.
+24. Class sessions preserve a cleaned Transcript review tab for pasted or uploaded text transcripts and Pro online-capture segments without claiming biometric speaker identification.
 25. Frontend formatting pass: no unreadable low-contrast text, overlapping form labels, clipped buttons, blank teacher-only panels, or unnecessary implementation details exposed to users. Teacher home uses one visual workflow hero, one compact pulse strip, one Next up queue, and collapsed copy-ready messages. Empty teacher, student, and individual dashboards teach one clear first action without zero-value card walls.
 26. Native desktop commands work in both the primary Swift macOS app and Electron fallback: Command-W closes the active window without conflating close with quit, Command-Q quits, Command-H hides, Command-M minimizes, Control-Command-F toggles full screen, and standard undo/redo/cut/copy/paste/select-all shortcuts remain available. Reopening from the Dock restores a closed Swift window.
+27a. Hosted pages load with the `vercel.json` Content-Security-Policy and no CSP violations in the browser console (Supabase, Filestack, and same-origin `/api/*` requests still work).
 27. Run the permanent control-surface audits: `npm run test:ui-controls` must prove every native button has an action contract and every link has a real destination; `tests/browser/control-surface.spec.ts` must open every public, teacher, student, and individual navigation state and reject unnamed, undersized, keyboard-inaccessible, pointer-disabled, or invalid-link controls.
 
 Import regression checks:
@@ -437,7 +442,7 @@ When using the ClassLoop testing script, also verify:
 ## 2026-05-09 Backend / Freemium / Privacy Update
 
 - Added a real hosted backend scaffold without making the local desktop app depend on paid services.
-- Backend pieces:
+- Backend pieces (as of 2026-11 the handlers live in `server/backend/api/`, dispatched by `api/index.js`; the `api/*.js` files named below are one-line re-exports or were folded into the dispatcher):
   - Supabase Auth and `api/cloud-state.js` for multi-device workspace sync.
   - `api/profile.js` for server-owned account/billing profile reads.
   - Stripe Checkout in `api/billing/checkout.js`.

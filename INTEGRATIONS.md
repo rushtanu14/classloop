@@ -4,7 +4,7 @@ ClassLoop now keeps the working prototype free-first. It does not include paid A
 
 The only external delivery path kept in the app is email through an account the user owns. The current free path is Gmail SMTP with a Gmail app password. ClassLoop does not use Composio Gmail, Gmail OAuth, or browser-side credentials to send these messages.
 
-ClassLoop also supports private, per-teacher Composio connections for bounded read-only imports from supported classroom and productivity providers. Teachers choose a source, review a normalized field patch, continue to New Session, and explicitly apply the selected fields. This path is separate from email delivery and never silently posts, sends, edits, deletes, or shares provider records. See `docs/mcp-composio-integrations.md` for the complete connection and import steps.
+The repository also contains internal tooling for private, per-teacher Composio connections that prepare bounded read-only imports from classroom and productivity providers. It is not part of production builds: its API routes answer 404 unless `CLASSLOOP_INTERNAL_INTEGRATIONS=1`, and its UI renders only in a dev build with `VITE_CLASSLOOP_INTERNAL_INTEGRATION_UI=1`. It never posts, sends, edits, deletes, or shares provider records, so it does not reintroduce the removed posting features below. See `docs/mcp-composio-integrations.md` for details.
 
 ## Local Setup
 

@@ -88,6 +88,7 @@ function verifyNoHighConfidenceSecrets(files) {
 
 function verifyLocalStorageSecurity() {
   const appSource = readText("src/App.tsx");
+  const cloudSource = readText("src/cloud.ts");
   const cloudSyncSource = readText("src/cloudSync.ts");
 
   const secureBlock = appSource.match(/const secureLocalKeys = \{([\s\S]*?)\};/);

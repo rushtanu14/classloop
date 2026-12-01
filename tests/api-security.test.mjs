@@ -940,9 +940,9 @@ const proUpload = await callCloudState(proProfileRow, "PUT");
 assert.equal(proUpload.response.statusCode, 200, "Pro accounts can upload to cloud sync");
 assert.equal(proUpload.writes.length, 1);
 const manualProUpload = await callCloudState(
-  { ...freeProfileRow, email: "rushilcpm02@gmail.com" },
+  { ...freeProfileRow, email: "owner@classloop.test" },
   "PUT",
-  "rushilcpm02@gmail.com",
+  "owner@classloop.test",
 );
 assert.equal(manualProUpload.response.statusCode, 200, "The server-owned manual-Pro grant unlocks cloud uploads");
 const freeDownload = await callCloudState(freeProfileRow, "GET");

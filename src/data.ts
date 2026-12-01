@@ -18,7 +18,15 @@ import type {
   TranscriptSource,
   UnmatchedParticipant,
 } from "./types";
-import { createStructuredTranscriptFromText, slugify, stripGenericSpeakerLabel } from "./transcript.js";
+import {
+  createStructuredTranscriptFromText,
+  genericSpeakerLabelPattern,
+  isCaptionHeadingLabel,
+  liveCaptureSpeakerLabelPattern,
+  looksLikeSpeakerName,
+  slugify,
+  stripGenericSpeakerLabel,
+} from "./transcript.js";
 
 export const sampleTranscript = `Teacher: Today we are reviewing similar triangles and how AA similarity lets us prove triangles are similar when two angle pairs match.
 Teacher: We will use proportions to find missing side lengths. Remember, corresponding sides need to be matched in the same order.
@@ -122,7 +130,6 @@ function compactSpeakerName(value: string) {
   return normalizeSpeakerName(value).replace(/\s+/g, "");
 }
 
-const genericSpeakerLabelPattern = /^(student|learner|participant|attendee|speaker|user|guest)\b/i;
 const complianceMetadataLabelPattern =
   /^(privacy|support|data retention|terms|eula|child appropriate safety|recording consent|consent|legal|security)\b.*\b(note|reminder|contact|notice|policy|guidance)\b/i;
 const staffOrBotSpeakerPattern =
@@ -144,7 +151,7 @@ function cleanSpeakerLabel(value: string) {
 }
 
 function isClassLoopLiveCaptureSpeakerLabel(value: string) {
-  return /^unknown (?:in-person|meeting) voice \d+$/i.test(cleanSpeakerLabel(value));
+  return liveCaptureSpeakerLabelPattern.test(cleanSpeakerLabel(value));
 }
 
 function isPrivateMessageLine(line: string) {
@@ -354,34 +361,11 @@ function parseSpeakerLine(line: string): SpeakerLine | null {
   return speakerLineResult(speaker, match[2].trim(), trimmed);
 }
 
-const captionHeadingWordPattern = /^(?:the|a|an|my|our|your|their|his|her|this|that|these|those|final)$/i;
-// Classroom heading nouns anywhere in the label ("Exit Ticket", "Warm Up", "Key Idea", "Do Now").
-const captionHeadingNounPattern =
-  /^(?:answer|example|note|question|step|hint|tip|summary|idea|ticket|up|now|reminder|point|objective|goal|fact|recap|target)s?$/i;
-// Lowercase name particles ("Maria de la Cruz", "Anh van Dijk") do not make a name read as a sentence-case heading.
-const nameParticlePattern = /^(?:de|del|della|der|di|da|das|do|dos|du|la|le|van|von|bin|binti|ibn|al|el|y|e)$/;
-
-// "Danny Reyes", "danny reyes" and "张伟" read as names; caption headings like "The answer" or "Final Answer" do not.
-function looksLikeSpeakerName(label: string) {
-  const words = label.replace(/\([^)]*\)/g, " ").split(/\s+/).filter(Boolean);
-  if (words.length === 0 || captionHeadingWordPattern.test(words[0]) || words.some((word) => captionHeadingNounPattern.test(word))) return false;
-  // Sentence case ("Key idea") is a heading; Title Case, all-lowercase and caseless names are not.
-  const isUpper = (word: string) => /^[\p{Lu}\p{Lt}]/u.test(word);
-  return !(isUpper(words[0]) && words.slice(1).some((word) => /^\p{Ll}/u.test(word) && !nameParticlePattern.test(word)));
-}
-
 // Within a cue, a new "Label:" line from any plausible speaker (students, teachers, staff) starts a new turn.
 function startsNewSpeakerTurn(line: string) {
   if (/^<v[\s.]/i.test(line)) return true;
   const parsed = parseSpeakerLine(line);
-  // "Step 1:" or "Question 2:" continues the cue; numbered generic or live-capture labels ("Speaker 2") still start a turn.
-  if (parsed) {
-    return (
-      genericSpeakerLabelPattern.test(parsed.speaker) ||
-      isClassLoopLiveCaptureSpeakerLabel(parsed.speaker) ||
-      (!/\d/.test(parsed.speaker) && looksLikeSpeakerName(parsed.speaker))
-    );
-  }
+  if (parsed) return !isCaptionHeadingLabel(parsed.speaker);
   const label = cleanSpeakerLabel(line.match(/^(?:\[[^\]]+\]\s*)?([^:\n]{2,80}):(?!\/\/)\s*\S/)?.[1] ?? "");
   return Boolean(
     label &&
@@ -768,12 +752,14 @@ function nextFriday(now: Date) {
 }
 
 // "Homework for Thursday", "Due Friday", "due tomorrow" or "by 5/1" in the chosen assignment line, counted from the
-// session day; next Friday when the line names no day.
+// session day; next Friday when the line names no day. "Homework for today" and "on Monday's notes" name the
+// lesson, not the deadline: today counts only after "due" or "by", and after other words a possessive day
+// counts only when it names a class ("for Thursday's class").
 function dueDateFromAssignment(assignment: string, now: Date) {
   const match = assignment.match(
-    /\b(?:due|by|for|before|on)\s+(?:(?:next|this)\s+)?(sunday|monday|tuesday|wednesday|thursday|friday|saturday|tomorrow|today|\d{1,2}\/\d{1,2})\b/i,
+    /\b(?:due|by)\s+(?:(?:next|this)\s+)?(sunday|monday|tuesday|wednesday|thursday|friday|saturday|tomorrow|today|\d{1,2}\/\d{1,2})\b|\b(?:for|before|on)\s+(?:(?:next|this)\s+)?(sunday|monday|tuesday|wednesday|thursday|friday|saturday|tomorrow|\d{1,2}\/\d{1,2})\b(?!['’]s(?!\s+(?:class|lesson|session|period|meeting)\b))/i,
   );
-  const day = match?.[1].toLowerCase();
+  const day = (match?.[1] ?? match?.[2])?.toLowerCase();
   if (!day) return nextFriday(now);
   if (day === "today" || day === "tomorrow") {
     const date = new Date(now);
@@ -948,8 +934,11 @@ function isRosterLabelLine(line: string) {
   if (line.includes("@")) return false;
   const tokens = normalizeSpeakerName(line).split(" ").filter(Boolean);
   return (
+    /^page\s+(?:\d+|one|two|three|four|five|six|seven|eight|nine|ten)(?:\s+of\s+\S+)?$/i.test(line.trim()) ||
     tokens.some((token) =>
-      /^(?:roster|export|class|club|group|section|program|homeroom|advisory|cohort|period|course)$/.test(token),
+      /^(?:roster|export|class|club|group|section|program|homeroom|advisory|cohort|period|course)$/.test(token) ||
+      // Footers and notes ("Total Enrolled", "Last Updated Monday", "Algebra Two Honors"); no real name uses these words.
+      /^(?:total|enrolled|enrollment|exported|classroom|updated|honors|pending)$/.test(token),
     ) ||
     tokens.every((token) => /^(?:first|last|full|given|family|surname|preferred|student|students|name|names|email|e|mail|address|alias|aliases|id|no|number)$/.test(token))
   );
@@ -1824,9 +1813,13 @@ type AttendanceSignal = "absent" | "late" | "quiet";
 
 // "Maya is absent", "Maya Chen absent", "Priya was quiet" or "Absent: Ethan, Maya", with Unicode word boundaries,
 // so "Isabella is absent" does not mark Ella and "Maya later explained" is not "late". Returns the real line.
+// A question ("Is Maya absent today?") or a past mention ("Maya was absent yesterday") is not a signal.
 function attendanceSignalLine(lines: string[], labels: string[], signal: AttendanceSignal) {
   const name = `(?<![\\p{L}\\p{N}])(?:${labels.map((label) => escapeRegExp(label).replace(/\s+/g, "\\s+")).join("|")})(?![\\p{L}\\p{N}])`;
-  const direct = new RegExp(`${name}(?:\\s+(?:is|was))?\\s+${signal}(?![\\p{L}\\p{N}])`, "iu");
+  const direct = new RegExp(
+    `${name}(?:\\s+(?:is|was))?\\s+${signal}(?![\\p{L}\\p{N}])(?![^.;!?\\n]*\\?)(?!\\s+(?:yesterday|last)(?![\\p{L}\\p{N}]))`,
+    "iu",
+  );
   const listed = new RegExp(`(?<![\\p{L}\\p{N}])${signal}\\s*:[^\\n.;!?]*?${name}`, "iu");
   return lines.find((line) => direct.test(line) || listed.test(line));
 }
@@ -1911,13 +1904,15 @@ export function createGeneratedSession(input: ImportDraftInput): Session {
   const essentialQuestions = generateEssentialQuestions(sessionText, topics, dueDate);
 
   const nameLabels = new Map(roster.map((student) => [student.id, studentNameLabels(student, roster)]));
+  // A student with their own speaker lines was in class, whatever another line says about absence.
+  const speakingStudentIds = new Set(speakerLines.map((line) => resolveSpeaker(line.speaker).studentId));
   const signalLines = new Map(
     roster.map((student) => {
       const labels = nameLabels.get(student.id) ?? [student.name];
       return [
         student.id,
         {
-          absent: attendanceSignalLine(sessionLines, labels, "absent"),
+          absent: speakingStudentIds.has(student.id) ? undefined : attendanceSignalLine(sessionLines, labels, "absent"),
           late: attendanceSignalLine(sessionLines, labels, "late"),
           quiet: attendanceSignalLine(sessionLines, labels, "quiet"),
         },

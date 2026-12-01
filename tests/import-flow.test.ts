@@ -2,6 +2,7 @@ import { readFileSync } from "node:fs";
 import {
   createGeneratedSession,
   createPersonalMeetingDraft,
+  extractTranscriptSpeakers,
   extractUrls,
   readTranscriptFileText,
   sampleNotes,
@@ -2075,6 +2076,102 @@ Danny Reyes: Why do we subtract three first?`,
     assert(Object.values(forwardIds).every((id) => /^[a-z0-9-]+$/.test(id)), "ids should stay ASCII");
   }
   assertEqual(idsFor("José García, jose@x.edu")["José García"], "jose-garcia", "accented names should fold to the plain id");
+}
+
+{
+  // review-3: a question or a past absence is not today's absence, and a student who spoke is present.
+  const roster = "Maya Chen, maya@x.edu\nJalen Thompson, jalen@x.edu";
+  const mayaStatus = (transcript: string) => {
+    const session = createGeneratedSession({ title: "Absence mentions", template: "General classroom", transcript, notes: "", roster, resources: "" });
+    return session.attendance[studentNamed(session, "Maya Chen")];
+  };
+  assertEqual(mayaStatus("Ms. Rivera: Is Maya absent today?\nJalen Thompson: I think so."), "present", "a question is not an absence");
+  assertEqual(mayaStatus("Jalen Thompson: Maya was absent yesterday, so I shared my notes."), "present", "yesterday's absence is not today's");
+  assertEqual(mayaStatus("Ms. Rivera: Maya is absent.\nMaya Chen: Sorry, I just joined! I think it's 12."), "present", "a student who spoke is present");
+  assertEqual(mayaStatus("Ms. Rivera: Maya was absent, so she needs the recap."), "absent", "'Maya was absent' still marks her absent");
+  assertEqual(mayaStatus("Ms. Rivera: Maya is absent, so send her last week's notes."), "absent", "a later 'last' does not cancel today's absence");
+  const late = createGeneratedSession({
+    title: "Late question",
+    template: "General classroom",
+    transcript: "Ms. Rivera: Is Maya late?\nJalen Thompson: I think so.",
+    notes: "",
+    roster,
+    resources: "",
+  });
+  assertEqual(late.attendance[studentNamed(late, "Maya Chen")], "present", "a question is not a late signal");
+}
+
+{
+  // review-4: footer and section lines after the email rows are not name-only students.
+  const footerSession = createGeneratedSession({
+    title: "Roster footer",
+    template: "General classroom",
+    transcript: "Maya Chen: hi",
+    notes: "",
+    roster: `Maya Chen, maya@x.edu
+Jalen Thompson, jalen@x.edu
+Jordan Lee
+Jordan Two Bulls
+Total Enrolled
+Exported From Google Classroom
+Last Updated Monday
+Algebra Two Honors
+Room Change Pending
+Page One
+Page 2 of 3`,
+    resources: "",
+  });
+  assertEqual(
+    footerSession.students.map((student) => student.name).join(" | "),
+    "Maya Chen | Jalen Thompson | Jordan Lee | Jordan Two Bulls",
+    "footer lines should not become students",
+  );
+}
+
+{
+  // review-5: only "due today" or "by today" makes work due on the session day; "for today" and "today's" do not.
+  const dueFor = (transcript: string) =>
+    createGeneratedSession({
+      title: "Due today",
+      template: "General classroom",
+      transcript,
+      notes: "",
+      roster: "Maya Chen, maya@x.edu",
+      resources: "",
+      now: new Date(2026, 3, 28, 10, 0),
+    }).followUps[0]?.dueDate;
+  assertEqual(dueFor("Ms. Rivera: Your homework for today is the fractions worksheet."), "2026-05-01", "'homework for today' is due next Friday");
+  assertEqual(dueFor("Ms. Rivera: Homework: keep working on today's practice set."), "2026-05-01", "'on today's' is not a due date");
+  assertEqual(dueFor("Ms. Rivera: Homework: focus on Monday's notes."), "2026-05-01", "'on Monday's' is not a due date");
+  assertEqual(dueFor("Ms. Rivera: Homework: the fractions worksheet is due today."), "2026-04-28", "'due today' is the session day");
+  assertEqual(dueFor("Ms. Rivera: Homework for Thursday's class: read chapter 3."), "2026-04-30", "'for Thursday's class' is the deadline");
+  assertEqual(dueFor("Ms. Rivera: Homework: the worksheet is due tomorrow's class."), "2026-04-29", "'due tomorrow's class' is the deadline");
+}
+
+{
+  // review-13: a "Part B:" heading inside a caption cue continues the speaker's turn.
+  const speakers = extractTranscriptSpeakers(`WEBVTT
+
+00:00:01.000 --> 00:00:06.000
+Maya Chen: so for the second one
+Part B: the slope is two`);
+  assertEqual(speakers.map((line) => line.speaker).join(" | "), "Maya Chen", "'Part B' must not become a speaker");
+  assert(/slope is two/.test(speakers[0]?.text ?? ""), `Maya's turn should keep the Part B line: ${speakers[0]?.text}`);
+}
+
+{
+  // review-17: the saved Transcript panel keeps caption headings in the cue like the participation parser does.
+  const cue = createStructuredTranscriptFromText(
+    "00:10:31.000 --> 00:10:40.000\nKeisha Brown: Okay so we wrote\nStep 1: pick up the bread bag\nThe answer: x equals five\nPart B: the slope is two",
+    { source: "file" },
+  );
+  assertEqual(cue.segments.map((segment) => segment.speaker).join(" | "), "Keisha Brown", "caption headings must not become transcript speakers");
+  assert(/Step 1: pick up.*The answer: x equals five.*Part B: the slope/.test(cue.segments[0]?.text ?? ""), `the headings should stay in Keisha's text: ${cue.segments[0]?.text}`);
+  const turns = createStructuredTranscriptFromText(
+    "00:10:31.000 --> 00:10:40.000\nKeisha Brown: Okay so we wrote\nDanny Reyes: why subtract three?\nSpeaker 2: I agree",
+    { source: "file" },
+  );
+  assertEqual(turns.segments.length, 3, "real speakers inside a cue still start their own segment");
 }
 
 console.log("import flow tests passed");

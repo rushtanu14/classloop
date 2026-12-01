@@ -60,10 +60,10 @@ The latest requested features were added in source and rebuilt into `dist`:
 
 ## Files Most Relevant To Continue Work
 
-- `src/App.tsx`: main app state, routing, auth, teacher/student views, publish preview, roster manager, student-visible editor.
+- `src/App.tsx`: the App() shell (state, routing, local storage crypto); `src/app/` holds shared types, helpers and UI, and `src/features/` holds the teacher/student views, publish preview, roster manager and student-visible editor.
 - `src/data.ts`: sample data, transcript parsing, session generation, unmatched participant detection.
 - `src/types.ts`: shared data types including student aliases and unmatched transcript participants.
-- `src/styles.css`: white/green classroom styling plus new roster/preview/editor styles.
+- `src/styles.css`: ordered `@import` list of the partials in `src/styles/` (classroom styling, roster/preview/editor styles).
 - `desktop/main.cjs`: desktop wrapper and local shared-state API.
 - `run.sh`: one-command launcher.
 - `dist/`: rebuilt production bundle served by Electron.

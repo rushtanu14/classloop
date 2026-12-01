@@ -1854,13 +1854,14 @@ Danny Reyes: Why do we subtract three first?`,
   for (const [nextLine, otherName, otherText] of [
     ["danny reyes: why subtract three first?", "Danny Reyes", /subtract three first/],
     ["张伟: 我得到七 because subtract three", "张伟", /我得到七/],
+    ["Anh van Dijk: I got seven instead", "Anh van Dijk", /got seven instead/],
   ] as const) {
     const caseCueSession = createGeneratedSession({
       title: "Uncased speaker in cue",
       template: "General classroom",
       transcript: `00:10:31.000 --> 00:10:40.000\nKeisha Brown: I solved the equation as follows.\n${nextLine}`,
       notes: "",
-      roster: `${headingCueRoster}\n张伟, zhang@classloop.test`,
+      roster: `${headingCueRoster}\n张伟, zhang@classloop.test\nAnh van Dijk, anh@classloop.test`,
       resources: "",
     });
     const keishaCaseText = caseCueSession.participationEvents
@@ -1874,7 +1875,7 @@ Danny Reyes: Why do we subtract three first?`,
     );
   }
   // Title Case classroom headings ("Exit Ticket:", "Warm Up:") continue the cue like "The answer:".
-  for (const heading of ["Exit Ticket", "Warm Up", "Key Idea"]) {
+  for (const heading of ["Exit Ticket", "Warm Up", "Key Idea", "Learning Target"]) {
     const titleHeadingSession = createGeneratedSession({
       title: "Title Case heading in cue",
       template: "General classroom",

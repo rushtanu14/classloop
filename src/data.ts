@@ -357,7 +357,9 @@ function parseSpeakerLine(line: string): SpeakerLine | null {
 const captionHeadingWordPattern = /^(?:the|a|an|my|our|your|their|his|her|this|that|these|those|final)$/i;
 // Classroom heading nouns anywhere in the label ("Exit Ticket", "Warm Up", "Key Idea", "Do Now").
 const captionHeadingNounPattern =
-  /^(?:answer|example|note|question|step|hint|tip|summary|idea|ticket|up|now|reminder|point|objective|goal|fact|recap)s?$/i;
+  /^(?:answer|example|note|question|step|hint|tip|summary|idea|ticket|up|now|reminder|point|objective|goal|fact|recap|target)s?$/i;
+// Lowercase name particles ("Maria de la Cruz", "Anh van Dijk") do not make a name read as a sentence-case heading.
+const nameParticlePattern = /^(?:de|del|della|der|di|da|das|do|dos|du|la|le|van|von|bin|binti|ibn|al|el|y|e)$/;
 
 // "Danny Reyes", "danny reyes" and "张伟" read as names; caption headings like "The answer" or "Final Answer" do not.
 function looksLikeSpeakerName(label: string) {
@@ -365,7 +367,7 @@ function looksLikeSpeakerName(label: string) {
   if (words.length === 0 || captionHeadingWordPattern.test(words[0]) || words.some((word) => captionHeadingNounPattern.test(word))) return false;
   // Sentence case ("Key idea") is a heading; Title Case, all-lowercase and caseless names are not.
   const isUpper = (word: string) => /^[\p{Lu}\p{Lt}]/u.test(word);
-  return !(isUpper(words[0]) && words.slice(1).some((word) => /^\p{Ll}/u.test(word)));
+  return !(isUpper(words[0]) && words.slice(1).some((word) => /^\p{Ll}/u.test(word) && !nameParticlePattern.test(word)));
 }
 
 // Within a cue, a new "Label:" line from any plausible speaker (students, teachers, staff) starts a new turn.

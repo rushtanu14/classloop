@@ -335,10 +335,12 @@ Minutes:
     await uploadRosterCsv(
       page,
       "excel-export.csv",
-      "Alex Kim;alex.one@classloop.test\nAlex Kim;alex.two@classloop.test\n'=Sam Formula;sam@classloop.test\nNo Email Person;\n",
+      // Injected or multi-address email cells would add hidden recipients to invites and recap emails, so they are skipped.
+      "Alex Kim;alex.one@classloop.test\nAlex Kim;alex.two@classloop.test\n'=Sam Formula;sam@classloop.test\nNo Email Person;\n" +
+        "Hidden Copy;kid@classloop.test?bcc=other@evil.test\nTwo Inboxes;kid@classloop.test, other@evil.test\n",
     );
     await expect(page.getByRole("status").filter({ hasText: /Imported 3 students from excel-export.csv/ })).toContainText(
-      "Skipped 1 row without a name and email.",
+      "Skipped 3 rows without a name and email.",
     );
     const rows = page.locator(".roster-row");
     await expect(rows).toHaveCount(3);

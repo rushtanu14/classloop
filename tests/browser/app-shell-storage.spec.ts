@@ -205,24 +205,6 @@ test.describe("app shell storage and sign-in", () => {
     await expect.poll(() => page.evaluate(() => localStorage.getItem("classloop:secure:sessions:v3"))).not.toBe(damaged);
   });
 
-  test("a full browser storage quota shows a storage-full notice", async ({ page }) => {
-    const runId = Date.now().toString(36);
-    const email = `quota-${runId}@classloop.test`;
-    const password = `quota-pass-${runId}`;
-    await seedWorkspace(page, { accounts: [makeTeacher("Quota Teacher", email, password)] });
-    await signIn(page, email, password);
-    await page.evaluate(() => {
-      const setItem = Storage.prototype.setItem;
-      Storage.prototype.setItem = function (key: string, value: string) {
-        if (key.startsWith("classloop:secure:")) throw new DOMException("The quota has been exceeded.", "QuotaExceededError");
-        return setItem.call(this, key, value);
-      };
-    });
-    await goToRoute(page, "appearance");
-    await page.getByRole("button", { name: /Graphite focus/i }).click();
-    await expect(page.getByRole("alert").filter({ hasText: /browser storage is full/i })).toBeVisible();
-  });
-
   test("one failed profile request does not downgrade a Pro teacher", async ({ page }) => {
     const runId = Date.now().toString(36);
     const email = `pro-retry-${runId}@classloop.test`;
@@ -320,9 +302,10 @@ test.describe("app shell storage and sign-in", () => {
     await page.getByPlaceholder("name@example.com").fill(email);
     await page.getByPlaceholder("Enter password").fill(password);
     await page.locator("form.login-form button[type='submit']").click();
+    await expect(page.getByRole("heading", { level: 1, name: /personal meetings/i })).toBeVisible();
 
     for (const title of [`First meeting ${runId}`, `Second meeting ${runId}`]) {
-      await goToRoute(page, "new-personal-meeting");
+      await page.getByRole("navigation", { name: "Primary" }).getByRole("button", { name: /^new meeting$/i }).click();
       await page.getByLabel(/meeting title/i).fill(title);
       await page.getByLabel(/paste meeting minutes/i).fill("Action item: send the agenda to the team by Friday.");
       await page.getByRole("button", { name: /generate draft/i }).click();

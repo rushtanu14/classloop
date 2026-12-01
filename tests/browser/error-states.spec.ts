@@ -209,7 +209,8 @@ test.describe("user-visible error states and recovery", () => {
     await page.locator("form.login-form button[type='submit']").click();
     await skipAutoWalkthrough(page);
     await expect(page.getByText("Today in ClassLoop")).toBeVisible();
-    await expect(page.getByRole("alert").filter({ hasText: /encrypted browser storage could not save changes/i })).toBeVisible({
+    // A quota failure gets its own notice naming the remedy.
+    await expect(page.getByRole("alert").filter({ hasText: /browser storage is full/i })).toBeVisible({
       timeout: 10_000,
     });
   });

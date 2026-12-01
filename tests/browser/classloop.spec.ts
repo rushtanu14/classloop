@@ -2052,8 +2052,10 @@ test("deleting a session remains durable when an older workspace save finishes l
     });
   });
 
-  await page.getByRole("button", { name: /^privacy$/i }).click();
-  await page.getByLabel(/keep class session data/i).fill("364");
+  // Saves only re-encrypt the keys that changed, so start a save that carries the session: reopening it for
+  // editing writes a copy into this teacher's draft slot.
+  await page.getByRole("button", { name: /edit session/i }).click();
+  await expect(page.locator(".review-page")).toBeVisible();
   await expect.poll(() =>
     page.evaluate(
       () => Boolean((window as Window & { __CLASSLOOP_DELAYED_WRITE_STARTED__?: boolean }).__CLASSLOOP_DELAYED_WRITE_STARTED__),

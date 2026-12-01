@@ -5844,8 +5844,8 @@ function LandingPage({
                   <Smartphone size={18} />
                   Add to phone
                 </button>
-                {landingStatusFor("mobile")}
               </div>
+              {landingStatusFor("mobile")}
               <div className="mobile-step-grid">
                 <article className="mobile-step">
                   <strong>1</strong>

@@ -108,6 +108,7 @@ import {
   isManualProBillingProfile,
   isPaidPlan,
   isStripeBillingPortalUrl,
+  patchCloudWorkspaceState,
   putCloudWorkspaceState,
   rememberSyncedCloudVersion,
   resendCloudConfirmation,
@@ -446,8 +447,6 @@ type IntegrationStatus = {
   email: {
     configured: boolean;
     provider: string;
-    // Set by the Electron shell when its own SMTP sends recaps from the local data file.
-    local?: boolean;
   };
   localMcp?: {
     available: boolean;
@@ -811,9 +810,6 @@ type EmailDeliveryResult = {
   recipients: string[];
   skipped: string[];
   failed: string[];
-  // Cloud version the hosted send wrote when recording delivery, and the version it wrote over.
-  updatedAt?: string;
-  previousUpdatedAt?: string;
 };
 
 type ProductFeedbackSubmitter = (session: Session, student: Student, rating: number, note: string) => Promise<boolean>;
@@ -964,9 +960,19 @@ async function resolveStripeCheckoutIdentity(
     name: auth.name,
     redirectRoute: "billing",
     source: "checkout_cloud_verification",
+    // Checkout never creates a cloud account (runbook); sign-in creates it. A sign-up here for an existing user
+    // would ask the teacher to confirm an email that never arrives.
+    createIfMissing: false,
   });
   if (result.code === "email_confirmation_required") {
     return { kind: "confirmation", result };
+  }
+  if (result.code === "invalid_credentials") {
+    return {
+      kind: "error",
+      message:
+        "ClassLoop could not sign in to cloud sync with this device's password. If your cloud password is different, reset it or sign in with your cloud password, then retry Upgrade to Pro.",
+    };
   }
   if (!result.ok || !result.session) {
     return {
@@ -1686,7 +1692,7 @@ function markSessionEmailsSent(session: Session, result: EmailDeliveryResult): S
         createdAt: result.sentAt,
       }),
       ...(session.deliveryLogs ?? []),
-    ],
+    ].slice(0, 500), // the cloud schema's cap; a longer list would block every later cloud save
   };
 }
 
@@ -3367,29 +3373,11 @@ function App() {
     setAuditLog(migratedWorkspace.auditLog);
   };
 
-  // Read-modify-write: edit the cloud copy itself so this device never replaces records it has not downloaded.
-  // patch returns null to leave the cloud copy alone. Throws on failure.
-  const patchOwnerCloudState = async (
-    ownerEmail: string,
-    patch: (remote: Partial<CloudWorkspaceState> | null) => Partial<CloudWorkspaceState> | null,
-  ) => {
-    // The server rejects Free uploads with 403; skip the read and the write instead of failing late.
-    if (!isPaidPlan(billingProfile)) throw new Error(cloudSyncProMessage);
-    const snapshot = await getCloudWorkspaceState<CloudWorkspaceState>(ownerEmail);
-    const next = patch(snapshot ? reownCloudWorkspaceState(snapshot.state, ownerEmail) : null);
-    if (!next) return undefined;
-    const updatedAt = await putCloudWorkspaceState(ownerEmail, next, snapshot?.updatedAt);
-    // Only a device that was already in step with the cloud copy stays in step after a partial edit.
-    if (isSameCloudVersion(syncedCloudVersion(ownerEmail), snapshot?.updatedAt)) {
-      rememberSyncedCloudVersion(ownerEmail, updatedAt);
-    }
-    clearCloudNotice();
-    return updatedAt;
-  };
-
   // Any successful cloud write proves the cloud copy is reachable again, so earlier cloud failures are stale.
   const clearCloudNotice = () => setWorkspaceNotice((notice) => (notice?.kind === "cloud" ? null : notice));
 
+  // Edits the cloud copy itself (read-modify-write) so this device never replaces records it has not downloaded.
+  // patch returns null when the cloud copy does not hold the data, so nothing needs to change there.
   const syncOwnerStateToCloud = async (
     ownerEmail: string,
     failureTitle: string,
@@ -3397,10 +3385,32 @@ function App() {
   ): Promise<CloudCopySyncResult> => {
     const cloudSession = await getCloudSession().catch(() => null);
     if (normalizeEmail(cloudSession?.user.email ?? "") !== normalizeEmail(ownerEmail)) return "skipped";
+    const patchRemote = (remote: Partial<CloudWorkspaceState> | null) =>
+      remote ? patch(reownCloudWorkspaceState(remote, ownerEmail)) : null;
     // Checked after the session: without one the plan is unknown, so signing in is the right advice.
-    if (!isPaidPlan(billingProfile)) return "pro_required";
+    if (!isPaidPlan(billingProfile)) {
+      // Free accounts cannot write the cloud copy (403), but can read it to tell the teacher it still holds this data.
+      const snapshot = await getCloudWorkspaceState<CloudWorkspaceState>(ownerEmail).catch(() => undefined);
+      if (snapshot === undefined) return "pro_required";
+      if (!patchRemote(snapshot?.state ?? null)) return "synced";
+      if (!staleTabRef.current) {
+        setWorkspaceNotice({
+          severity: "warning",
+          kind: "cloud",
+          title: failureTitle,
+          message:
+            "This change was saved on this device only. Your ClassLoop cloud copy still holds this data because cloud sync is a Pro feature. Upgrade to Pro in Plan options and repeat this, or contact ClassLoop support, to remove it there.",
+        });
+      }
+      return "pro_required";
+    }
     try {
-      await patchOwnerCloudState(ownerEmail, (remote) => (remote ? patch(remote) : null));
+      const written = await patchCloudWorkspaceState<CloudWorkspaceState>(ownerEmail, patchRemote);
+      // Only a device that was already in step with the cloud copy stays in step after a partial edit.
+      if (written && isSameCloudVersion(syncedCloudVersion(ownerEmail), written.readVersion)) {
+        rememberSyncedCloudVersion(ownerEmail, written.updatedAt);
+      }
+      clearCloudNotice();
       return "synced";
     } catch (error) {
       // The stale-tab warning explains why nothing saves here, so it must stay visible.
@@ -3416,16 +3426,6 @@ function App() {
       });
       return "failed";
     }
-  };
-
-  // Hosted recap email reads the cloud copy (desktop shells forward cloud sends there too), so put the session there first.
-  const uploadSessionToCloud = async (session: Session) => {
-    const ownerEmail = sessionOwnerEmail(session);
-    return patchOwnerCloudState(ownerEmail, (remote) =>
-      remote
-        ? { ...remote, sessions: [session, ...(remote.sessions ?? []).filter((item) => item.id !== session.id)] }
-        : toOwnerCloudWorkspaceState(ownerWorkspaceView(currentState(), ownerEmail), ownerEmail),
-    );
   };
 
   const applyCloudState = async (state: Partial<CloudWorkspaceState>) => {
@@ -3859,12 +3859,14 @@ function App() {
           ));
     const mark = (session: Session): Session => {
       const existing = session.submissions?.find((submission) => submission.studentId === studentId);
-      // A repeat check-in with nothing new must not reset submittedAt or undo the teacher's review.
+      // A repeat check-in with nothing new must not reset submittedAt or undo the teacher's review. undefined
+      // (dashboard quick-complete) keeps a field; "" (the student emptied it) is a change.
       const nothingNew =
-        (!note || note === existing?.note) && (!attachmentUrl || attachmentUrl === existing?.attachmentUrl);
+        (note === undefined || note === (existing?.note ?? "")) &&
+        (attachmentUrl === undefined || attachmentUrl === (existing?.attachmentUrl ?? ""));
       if (nothingNew && (existing?.status === "submitted" || existing?.status === "reviewed")) return session;
       // The default note only fills an empty submission; it never replaces what the student wrote.
-      const nextNote = note || (existing?.note ? "" : "Marked complete from the student portal.");
+      const nextNote = note || (existing?.note ? note : "Marked complete from the student portal.");
       return {
         ...setStudentSubmission(session, studentId, "submitted", nextNote, attachmentUrl),
         actionItems: session.actionItems.map((item) =>
@@ -4463,13 +4465,35 @@ function App() {
     let emailChangeMessage = "";
     let emailChangeError = "";
     let pendingCloudEmail = "";
+    let applyEmailLocally = !getBackendStatus().supabaseConfigured;
     if (emailChanged && !account.demo) {
       if (getBackendStatus().supabaseConfigured) {
-        const result = await requestCloudEmailChange(normalizeEmail(account.email), settings.currentPassword, nextEmail);
-        if (!result.ok && result.code !== "email_confirmation_required") {
+        // Still confirming its own address (not an email change) and never linked: no confirmed cloud user to move.
+        const neverLinked =
+          account.cloudVerificationPending &&
+          !account.cloudLinked &&
+          normalizeEmail(account.pendingCloudEmail ?? account.email) === normalizeEmail(account.email);
+        const result = neverLinked
+          ? null
+          : await requestCloudEmailChange(normalizeEmail(account.email), settings.currentPassword, nextEmail);
+        if (result && !result.ok && result.code !== "email_confirmation_required") {
           // The cloud already has the new password, so the local hash must follow it even though the email change failed.
           if (!cloudPasswordUpdated) return { ok: false, message: result.message };
           emailChangeError = result.message;
+        } else if (!result || normalizeEmail(result.email ?? "") === normalizeEmail(account.email)) {
+          // The old address was never confirmed (a typo at sign-up), so nothing in the cloud owns it: change it here
+          // and start the cloud account at the new address (the next sign-in retries if this cannot reach the cloud).
+          applyEmailLocally = true;
+          pendingCloudEmail = nextEmail;
+          const created = await ensureCloudAccount(nextEmail, settings.newPassword || settings.currentPassword, {
+            role: account.role,
+            name: nextName,
+            source: "classloop_email_change",
+          }).catch(() => null);
+          emailChangeMessage =
+            created?.code === "email_confirmation_required"
+              ? `Email changed to ${nextEmail}. Confirm it from the email ClassLoop sent there to connect cloud sync.`
+              : `Email changed to ${nextEmail} on this device. Sign in with it next time to connect cloud sync.`;
         } else {
           emailChangeMessage = result.message || `Confirmation sent to ${nextEmail}. Confirm it before signing in with that address.`;
           pendingCloudEmail = nextEmail;
@@ -4482,7 +4506,7 @@ function App() {
     const nextAccount = {
       ...account,
       name: nextName,
-      email: emailChanged && getBackendStatus().supabaseConfigured ? account.email : nextEmail,
+      email: emailChanged && !applyEmailLocally ? account.email : nextEmail,
       passwordHash,
       cloudVerificationPending: account.cloudVerificationPending || Boolean(pendingCloudEmail),
       pendingCloudEmail: pendingCloudEmail || account.pendingCloudEmail,
@@ -4767,7 +4791,6 @@ function App() {
             setSelectedStudentId={setSelectedStudentId}
             setDraft={setDraft}
             updateSession={updateSessionById}
-            uploadSessionToCloud={uploadSessionToCloud}
             publishDraft={publishDraft}
           />
         )}
@@ -4862,11 +4885,7 @@ function App() {
                   remote.draft ?? null,
                   privacySettings.retentionDays,
                 ).expired;
-                const ids = new Set([...expiredIds, ...remoteExpired.map((session) => session.id)]);
-                const touchesCloud =
-                  (remote.sessions ?? []).some((session) => ids.has(session.id)) || Boolean(remote.draft && ids.has(remote.draft.id));
-                // A no-op upload would still change the cloud version and make other devices see a false conflict.
-                return touchesCloud ? withoutCloudSessions(ids)(remote) : null;
+                return withoutCloudSessions(new Set([...expiredIds, ...remoteExpired.map((session) => session.id)]))(remote);
               };
               if (!result.expired.length) {
                 void syncOwnerStateToCloud(ownerEmail, "Retention applied on this device", withoutExpiredCloudSessions);
@@ -4920,14 +4939,11 @@ function App() {
               setClassGroups(nextClassGroups);
               setRosterTemplates(nextRosterTemplates);
               setAuditLog(nextAuditLog);
-              return syncOwnerStateToCloud(ownerEmail, "Class data deleted on this device", (remote) => ({
-                ...remote,
-                sessions: [],
-                draft: null,
-                classGroups: [],
-                rosterTemplates: [],
-                auditLog: [],
-              }));
+              return syncOwnerStateToCloud(ownerEmail, "Class data deleted on this device", (remote) =>
+                remote.sessions?.length || remote.draft || remote.classGroups?.length || remote.rosterTemplates?.length || remote.auditLog?.length
+                  ? { ...remote, sessions: [], draft: null, classGroups: [], rosterTemplates: [], auditLog: [] }
+                  : null,
+              );
             }}
           />
         )}
@@ -9537,12 +9553,19 @@ function hasOwnerWorkspaceData(workspace: Pick<CloudWorkspaceState, "sessions" |
   );
 }
 
+// Null when the cloud copy holds none of these sessions: a no-op upload would still change the cloud version
+// and make other devices see a false conflict.
 function withoutCloudSessions(ids: Set<string>) {
-  return (remote: Partial<CloudWorkspaceState>): Partial<CloudWorkspaceState> => ({
-    ...remote,
-    sessions: (remote.sessions ?? []).filter((session) => !ids.has(session.id)),
-    draft: remote.draft && ids.has(remote.draft.id) ? null : remote.draft ?? null,
-  });
+  return (remote: Partial<CloudWorkspaceState>): Partial<CloudWorkspaceState> | null => {
+    const touchesCloud = (remote.sessions ?? []).some((session) => ids.has(session.id)) || Boolean(remote.draft && ids.has(remote.draft.id));
+    return touchesCloud
+      ? {
+          ...remote,
+          sessions: (remote.sessions ?? []).filter((session) => !ids.has(session.id)),
+          draft: remote.draft && ids.has(remote.draft.id) ? null : remote.draft ?? null,
+        }
+      : null;
+  };
 }
 
 function SyncBillingPage({
@@ -12818,7 +12841,6 @@ function PublishPreview({
   setSelectedStudentId,
   setDraft,
   updateSession,
-  uploadSessionToCloud,
   publishDraft,
 }: {
   draft: Session | null;
@@ -12827,12 +12849,10 @@ function PublishPreview({
   setSelectedStudentId: (id: string) => void;
   setDraft: React.Dispatch<React.SetStateAction<Session | null>>;
   updateSession: (sessionId: string, updater: (session: Session) => Session) => void;
-  uploadSessionToCloud: (session: Session) => Promise<string | undefined>;
   publishDraft: (sessionOverride?: Session) => void;
 }) {
   const [integrationStatus, setIntegrationStatus] = useState<IntegrationStatus | null>(null);
   const [deliveryMessage, setDeliveryMessage] = useState("");
-  const [cloudSyncNeedsPro, setCloudSyncNeedsPro] = useState(false);
   const [integrationMessage, setIntegrationMessage] = useState("");
   const [isSendingEmail, setIsSendingEmail] = useState(false);
   const [selectedEmailRecipients, setSelectedEmailRecipients] = useState<string[]>([]);
@@ -12929,10 +12949,13 @@ function PublishPreview({
     setIsSendingEmail(true);
     setDeliveryMessage("");
     try {
+      // Hosted delivery mails the session in this request (the email never uses the transcript), so a send never
+      // depends on cloud sync or on the whole workspace fitting in one cloud row. Electron's own SMTP reads its file.
+      const { transcript: _transcript, structuredTranscript: _structuredTranscript, ...recapSession } = draft;
       const request = {
         method: "POST",
         body: JSON.stringify({
-          sessionId: draft.id,
+          session: recapSession,
           recipients: selectedEmailRecipients,
           includeAccessInstructions: magicLinksEnabled,
         }),
@@ -12941,39 +12964,10 @@ function PublishPreview({
       const matchingCloudSession =
         cloudSession &&
         normalizeEmail(cloudSession.user.email ?? "") === normalizeEmail(ownerEmail);
-      // Only Electron's own SMTP reads the local file; every other cloud send is mailed from the cloud copy.
-      const sendsFromLocalFile = integrationStatus?.email.local === true;
-      let uploadedVersion: string | undefined;
-      if (matchingCloudSession && !sendsFromLocalFile) {
-        try {
-          uploadedVersion = await uploadSessionToCloud(draft);
-        } catch (error) {
-          if (error instanceof Error && error.message === cloudSyncProMessage) {
-            setCloudSyncNeedsPro(true);
-            setDeliveryMessage(
-              "No recap emails were sent. Recap email sends from your cloud copy, and cloud sync is a Pro feature. Upgrade to Pro in Plan options to send recaps from here.",
-            );
-            return;
-          }
-          setDeliveryMessage(
-            `No recap emails were sent: this session could not be saved to cloud sync first. ${error instanceof Error ? error.message : ""}`.trim(),
-          );
-          return;
-        }
-      }
       const result = matchingCloudSession
         ? await cloudRequest<EmailDeliveryResult>("/api/email/send-recaps", request, ownerEmail)
         : await apiJson<EmailDeliveryResult>("/api/email/send-recaps", request);
       updateSession(draft.id, (current) => markSessionEmailsSent(current, result));
-      // The hosted send records delivery in the cloud copy; a device in step before the send stays in step.
-      if (
-        result.updatedAt &&
-        uploadedVersion &&
-        isSameCloudVersion(result.previousUpdatedAt, uploadedVersion) &&
-        isSameCloudVersion(syncedCloudVersion(ownerEmail), uploadedVersion)
-      ) {
-        rememberSyncedCloudVersion(ownerEmail, result.updatedAt);
-      }
       setSelectedEmailRecipients((current) => current.filter((email) => !result.recipients.includes(email)));
       setDeliveryMessage(
         `Sent recap emails to ${result.recipients.length} student${result.recipients.length === 1 ? "" : "s"}.${
@@ -13091,12 +13085,6 @@ function PublishPreview({
                 <small>No deliverable email: {studentsWithoutDeliverableEmail(draft).join(", ")}</small>
               )}
               {deliveryMessage && <small>{deliveryMessage}</small>}
-              {cloudSyncNeedsPro && (
-                <button className="ghost-button" type="button" onClick={() => navigate("billing")}>
-                  <ShieldCheck size={17} />
-                  See Pro plan
-                </button>
-              )}
               {integrationMessage && <small>{integrationMessage}</small>}
             </div>
             <button
@@ -13407,6 +13395,8 @@ function SessionReport({
                 className="report-export-menu"
                 role="menu"
                 aria-label="Export options"
+                // Safari and macOS Firefox do not focus a pressed button, so the blur below would close the menu before the click.
+                onMouseDown={(event) => event.preventDefault()}
                 onKeyDown={(event) => {
                   const items = Array.from(event.currentTarget.querySelectorAll<HTMLElement>('[role="menuitem"]'));
                   const index = items.indexOf(document.activeElement as HTMLElement);

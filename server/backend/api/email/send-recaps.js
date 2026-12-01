@@ -8,12 +8,12 @@ import {
   requireUser,
   sendApiError,
 } from "../_shared.js";
-import { writeWorkspaceState } from "../cloud-state.js";
-import { validateCloudWorkspaceStatePayload, validateEmailRecapPayload } from "../validators.js";
+import { validateEmailRecapPayload } from "../validators.js";
 
 const EMAIL_RATE_LIMIT = { endpoint: "email-send-recaps", limit: 30, windowMs: 10 * 60 * 1000 };
 const EMAIL_USER_RATE_LIMIT = { endpoint: "email-send-recaps", limit: 10, windowMs: 10 * 60 * 1000 };
-const EMAIL_BODY_MAX_BYTES = 20_000;
+// One published session without its transcript: roster, follow-ups, resources and participation.
+const EMAIL_BODY_MAX_BYTES = 1_000_000;
 const MAX_RECIPIENTS_PER_SEND = 100;
 const MAX_STORED_TEXT = 500;
 const MAX_DELIVERY_LOGS = 500;
@@ -224,51 +224,6 @@ export async function sendRecapEmails(
   };
 }
 
-export function markSessionEmailsSent(session, result) {
-  // Recipients accumulate across sends; delivery is complete only when no deliverable student is left.
-  const recipients = [...new Set([...(session.emailDelivery?.recipients ?? []), ...result.recipients].map(normalizeEmail))];
-  const remaining = deliverableStudents(session).filter((student) => !recipients.includes(studentEmail(student)));
-  // Bounded to the workspace schema so recording a send can never fail validation after mail went out.
-  const failed = result.failed.slice(0, 500).map((entry) => String(entry).slice(0, MAX_STORED_TEXT));
-  return {
-    ...session,
-    emailDelivery: {
-      status: remaining.length ? "not_sent" : "sent",
-      provider: result.provider,
-      sentAt: result.sentAt,
-      recipients,
-      skipped: result.skipped,
-      failed,
-      lastError: failed.length ? failed[0] : undefined,
-    },
-    deliveryLogs: [
-      {
-        id: `delivery-${Date.now().toString(36)}-${Math.random().toString(36).slice(2, 8)}`,
-        provider: "email",
-        target: "Student recap email",
-        status: result.failed.length ? "failed" : "sent",
-        message: result.failed.length
-          ? `Sent ${result.recipients.length}; failed ${result.failed.length}.`
-          : `Sent recap emails to ${result.recipients.length} student${result.recipients.length === 1 ? "" : "s"}.`,
-        recipientCount: result.recipients.length,
-        createdAt: result.sentAt,
-      },
-      ...(session.deliveryLogs ?? []),
-    ].slice(0, MAX_DELIVERY_LOGS),
-  };
-}
-
-async function loadWorkspaceState(supabase, userId) {
-  const { data, error } = await supabase
-    .from("classloop_workspace_state")
-    .select("state, updated_at")
-    .eq("owner_id", userId)
-    .maybeSingle();
-  if (error) throw error;
-  if (!data?.state) throw httpError(404, "Hosted workspace state was not found.");
-  return { state: data.state, updatedAt: data.updated_at };
-}
-
 async function loadEmailDeliveryProfile(supabase, userId) {
   const { data, error } = await supabase
     .from("classloop_profiles")
@@ -278,20 +233,6 @@ async function loadEmailDeliveryProfile(supabase, userId) {
   if (error) throw error;
   if (!data) throw httpError(403, "A ClassLoop teacher profile is required.");
   return data;
-}
-
-export async function saveWorkspaceState(supabase, userId, ownerEmail, state, expectedUpdatedAt) {
-  const payload = validateCloudWorkspaceStatePayload(state, { ownerEmail });
-  return writeWorkspaceState(supabase, userId, payload, expectedUpdatedAt);
-}
-
-function withSessionEmailsSent(state, sessionId, result) {
-  const sessions = Array.isArray(state.sessions) ? state.sessions : [];
-  if (!sessions.some((item) => item.id === sessionId)) return null;
-  return {
-    ...state,
-    sessions: sessions.map((item) => (item.id === sessionId ? markSessionEmailsSent(item, result) : item)),
-  };
 }
 
 export default async function handler(request, response) {
@@ -307,34 +248,14 @@ export default async function handler(request, response) {
       }),
     );
 
-    const { state, updatedAt } = await loadWorkspaceState(supabase, user.id);
-    const profile = await loadEmailDeliveryProfile(supabase, user.id);
-    const sessions = Array.isArray(state.sessions) ? state.sessions : [];
-    const session = sessions.find((item) => item.id === body.sessionId);
-    if (!session) throw httpError(404, "Published session was not found.");
+    // The teacher sends their own session; cloud-state PUT already lets them store any session content.
+    const { session } = body;
     if (session.status !== "published") throw httpError(409, "Publish the session before sending recap emails.");
+    const profile = await loadEmailDeliveryProfile(supabase, user.id);
     assertRecapEmailAuthorization({ user, profile, session });
 
-    const result = await sendRecapEmails(session, body.recipients, body.includeAccessInstructions);
-    // Return the version written over the copy that was read, so a client that uploaded exactly that copy can stay in step.
-    let savedUpdatedAt;
-    try {
-      try {
-        savedUpdatedAt = await saveWorkspaceState(supabase, user.id, user.email, withSessionEmailsSent(state, body.sessionId, result), updatedAt);
-      } catch (error) {
-        if (error?.statusCode !== 409) throw error;
-        // Another device saved while mail was going out: record delivery on that copy instead of restoring ours.
-        const fresh = await loadWorkspaceState(supabase, user.id);
-        const freshState = withSessionEmailsSent(fresh.state, body.sessionId, result);
-        if (freshState) await saveWorkspaceState(supabase, user.id, user.email, freshState, fresh.updatedAt);
-      }
-    } catch (error) {
-      // The emails already went out: answering an error here would make the teacher resend to every student.
-      console.error("ClassLoop recap delivery could not be recorded:", { name: error?.name, code: error?.code, statusCode: error?.statusCode });
-      return json(response, 200, { ...result, recorded: false });
-    }
-
-    return json(response, 200, savedUpdatedAt ? { ...result, updatedAt: savedUpdatedAt, previousUpdatedAt: updatedAt } : result);
+    // The client records delivery on its own copy, which reaches the cloud copy with the next sync.
+    return json(response, 200, await sendRecapEmails(session, body.recipients, body.includeAccessInstructions));
   } catch (error) {
     return sendApiError(response, error, "Unable to send student emails.");
   }

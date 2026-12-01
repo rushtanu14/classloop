@@ -423,11 +423,14 @@ export function validateCheckoutPayload(payload) {
   );
 }
 
+// Recap email never reads the transcript, so the client leaves it out and the send stays well under the body cap.
+const recapSessionSchema = { ...sessionSchema, transcript: optionalText(300_000, "") };
+
 export function validateEmailRecapPayload(payload) {
   return validateSchema(
     payload,
     {
-      sessionId: requiredTrimmed(160, looseIdPattern),
+      session: field.object(recapSessionSchema),
       recipients: field.array(field.string({ max: 320, pattern: emailPattern }), {
         max: 100,
         optional: true,

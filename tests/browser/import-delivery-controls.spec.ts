@@ -1,7 +1,7 @@
 import { expect, test, type Page } from "@playwright/test";
 
 type EmailSendRequest = {
-  sessionId: string;
+  session: { id: string; status: string; transcript?: string; structuredTranscript?: unknown };
   recipients?: string[];
   includeAccessInstructions?: boolean;
 };
@@ -12,19 +12,10 @@ type EmailSendCall = {
   body: EmailSendRequest;
 };
 
-type CloudWrite = {
-  expectedUpdatedAt: string | null;
-  status: number;
-  sessions: Array<{ id: string; status: string }>;
-};
-
 type DeliveryMock = {
   emailRequests: EmailSendCall[];
-  cloudWrites: CloudWrite[];
+  cloudStateRequests: string[];
   failingRecipients: Set<string>;
-  deliveryVersions: string[];
-  // Hosted recap email sends from the cloud copy, and cloud sync uploads are Pro-only.
-  plan: "free" | "pro";
 };
 
 const cloudAccessToken = "import-delivery-playwright-access-token";
@@ -123,45 +114,16 @@ async function seedAndSignInTeacher(page: Page, name: string, email: string, pas
 }
 
 async function mockConfiguredEmailDelivery(page: Page, teacherEmail: string): Promise<DeliveryMock> {
-  const mock: DeliveryMock = {
-    emailRequests: [],
-    cloudWrites: [],
-    failingRecipients: new Set(),
-    deliveryVersions: [],
-    plan: "pro",
-  };
+  const mock: DeliveryMock = { emailRequests: [], cloudStateRequests: [], failingRecipients: new Set() };
   const { emailRequests } = mock;
-  let remote: { state: { sessions: Array<{ id: string; status: string }> }; updatedAt: string } | null = null;
-  let versionCounter = 0;
-  const nextVersion = () => new Date(Date.UTC(2026, 6, 29, 0, ++versionCounter)).toISOString();
 
-  // Mirrors server/backend/api/cloud-state.js: versioned GET and compare-and-swap PUT.
+  // A recap send must not read or write the cloud copy: it carries the session itself.
   await page.route("**/api/cloud-state**", async (route) => {
-    const request = route.request();
-    if (request.method() === "GET") {
-      await route.fulfill({
-        status: 200,
-        contentType: "application/json",
-        body: JSON.stringify({ state: remote?.state ?? null, updatedAt: remote?.updatedAt ?? null }),
-      });
-      return;
-    }
-    const expectedUpdatedAt = new URL(request.url()).searchParams.get("expectedUpdatedAt");
-    const state = request.postDataJSON() as { sessions: Array<{ id: string; status: string }> };
-    const stale = remote ? expectedUpdatedAt !== remote.updatedAt : Boolean(expectedUpdatedAt);
-    mock.cloudWrites.push({ expectedUpdatedAt, status: stale ? 409 : 200, sessions: state.sessions });
-    if (stale) {
-      await route.fulfill({ status: 409, contentType: "application/json", body: JSON.stringify({ error: "Conflict." }) });
-      return;
-    }
-    remote = { state, updatedAt: nextVersion() };
-    await route.fulfill({
-      status: 200,
-      contentType: "application/json",
-      body: JSON.stringify({ ok: true, updatedAt: remote.updatedAt }),
-    });
+    mock.cloudStateRequests.push(route.request().method());
+    await route.fulfill({ status: 200, contentType: "application/json", body: JSON.stringify({ state: null, updatedAt: null }) });
   });
 
+  // Free plan: hosted recap email is gated by the server's delivery grant, not by Pro cloud sync.
   await page.route("**/api/profile", async (route) => {
     await route.fulfill({
       status: 200,
@@ -169,10 +131,7 @@ async function mockConfiguredEmailDelivery(page: Page, teacherEmail: string): Pr
       body: JSON.stringify({
         email: teacherEmail,
         role: "teacher",
-        billingProfile:
-          mock.plan === "pro"
-            ? { tier: "pro", status: "active", customerId: "cus_delivery_playwright" }
-            : { tier: "free", status: "not_configured" },
+        billingProfile: { tier: "free", status: "not_configured" },
         noTrainingOnStudentData: true,
       }),
     });
@@ -204,22 +163,17 @@ async function mockConfiguredEmailDelivery(page: Page, teacherEmail: string): Pr
       });
       return;
     }
-
-    // The real handler mails the cloud copy, so it must already hold the published session.
-    if (!remote?.state.sessions.some((session) => session.id === body.sessionId && session.status === "published")) {
+    // Like the real handler, mail only a published session.
+    if (body.session?.status !== "published") {
       await route.fulfill({
-        status: 404,
+        status: 409,
         contentType: "application/json",
-        body: JSON.stringify({ error: "Published session was not found." }),
+        body: JSON.stringify({ error: "Publish the session before sending recap emails." }),
       });
       return;
     }
 
     const recipients = body.recipients ?? [];
-    // Like the real handler, record delivery in the cloud copy and report the version it wrote.
-    const previousUpdatedAt = remote.updatedAt;
-    remote = { ...remote, updatedAt: nextVersion() };
-    mock.deliveryVersions.push(remote.updatedAt);
     await route.fulfill({
       status: 200,
       contentType: "application/json",
@@ -231,8 +185,6 @@ async function mockConfiguredEmailDelivery(page: Page, teacherEmail: string): Pr
         failed: recipients
           .filter((email) => mock.failingRecipients.has(email))
           .map((email) => `${email}: mailbox unavailable`),
-        updatedAt: remote.updatedAt,
-        previousUpdatedAt,
       }),
     });
     mock.failingRecipients.clear();
@@ -261,7 +213,6 @@ test("uploads a transcript file, resolves speakers, publishes, and sends selecte
   const anaEmail = `ana-${runId}@classloop.test`;
   const delivery = await mockConfiguredEmailDelivery(page, teacherEmail);
   const { emailRequests } = delivery;
-  delivery.plan = "free";
   await seedAndSignInTeacher(
     page,
     `Delivery Teacher ${runId}`,
@@ -350,19 +301,7 @@ Ms. Rivera: Homework for Friday is the short reflection.`;
   await expect(page.getByText(/Gmail SMTP is ready/i)).toBeVisible();
   await expect(page.getByText(/Sender details stay private on the server/i)).toBeVisible();
 
-  // A Free account gets a clear Pro message instead of a failed cloud upload, and nothing is sent.
   const sendRecapButton = page.getByRole("button", { name: /send recap emails/i });
-  await expect(sendRecapButton).toBeEnabled();
-  await sendRecapButton.click();
-  await expect(page.getByText(/No recap emails were sent.*cloud sync is a Pro feature/i)).toBeVisible();
-  expect(emailRequests).toHaveLength(0);
-  expect(delivery.cloudWrites).toHaveLength(0);
-  // The upgrade action leads to Plan options, which re-reads the server plan.
-  delivery.plan = "pro";
-  await page.getByRole("button", { name: /^see pro plan$/i }).click();
-  await expect(page.getByRole("button", { name: /^unsubscribe$/i })).toBeVisible({ timeout: 15_000 });
-  await page.goBack();
-  await expect(page.getByText(/one-click student delivery/i)).toBeVisible();
 
   const recipientList = page.locator('[aria-label="Email recap recipients"]');
   const mayaRecipient = recipientList.locator("label").filter({ hasText: mayaEmail }).getByRole("checkbox");
@@ -389,11 +328,12 @@ Ms. Rivera: Homework for Friday is the short reflection.`;
       includeAccessInstructions: true,
     },
   });
-  const sessionId = emailRequests[0].body.sessionId;
+  // A Free account sends the published session itself, without its transcript, and never touches the cloud copy.
+  const sessionId = emailRequests[0].body.session.id;
   expect(sessionId).toMatch(/^session-generated-/);
-  // The published session reached the cloud copy before the send, as a first insert.
-  expect(delivery.cloudWrites[0]).toMatchObject({ expectedUpdatedAt: null, status: 200 });
-  expect(delivery.cloudWrites[0].sessions).toContainEqual(expect.objectContaining({ id: sessionId, status: "published" }));
+  expect(emailRequests[0].body.session.status).toBe("published");
+  expect(emailRequests[0].body.session).not.toHaveProperty("transcript");
+  expect(emailRequests[0].body.session).not.toHaveProperty("structuredTranscript");
   await expect(page.getByText("Sent recap emails to 1 student. 1 failed and stay selected so you can retry.")).toBeVisible();
   await expect(page.getByText("Already sent to 1 student.")).toBeVisible();
   await expect(recipientList.locator("label").filter({ hasText: mayaEmail })).toHaveCount(0);
@@ -405,24 +345,12 @@ Ms. Rivera: Homework for Friday is the short reflection.`;
   await sendRecapButton.click();
   await expect.poll(() => emailRequests.length).toBe(2);
   expect(emailRequests[1].body.recipients).toEqual([anaEmail, jordanEmail]);
-  expect(delivery.cloudWrites[1]).toMatchObject({ status: 200, expectedUpdatedAt: expect.any(String) });
   await expect(page.getByText("Recaps sent")).toBeVisible();
   await expect(page.getByRole("button", { name: /emails sent/i })).toBeDisabled();
   await expect(page.getByText("Sent recap emails to 2 students.").first()).toBeVisible();
   await expect(page.getByText("Student recap email").first()).toBeVisible();
 
-  // The send changed the cloud version; a device that was in step stays in step, so Upload is not a false conflict.
-  await page.getByRole("button", { name: /^plan options$/i }).click();
-  const cloudWorkspace = page.locator("details.settings-options-panel").filter({
-    hasText: "Upload this device or pull the latest cloud copy.",
-  });
-  await cloudWorkspace.locator("summary").click();
-  const writesBeforeUpload = delivery.cloudWrites.length;
-  await cloudWorkspace.getByRole("button", { name: /upload this device/i }).click();
-  await expect(page.getByText("Uploaded this account's workspace to cloud sync.")).toBeVisible();
-  expect(delivery.cloudWrites.slice(writesBeforeUpload)).toEqual([
-    expect.objectContaining({ status: 200, expectedUpdatedAt: delivery.deliveryVersions[delivery.deliveryVersions.length - 1] }),
-  ]);
+  expect(delivery.cloudStateRequests).toEqual([]);
 
   // The delivery record lives on the saved session, so editing it later cannot silently re-send.
   await page.goto(`/#/report?session=${sessionId}`);

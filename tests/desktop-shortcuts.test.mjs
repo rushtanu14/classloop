@@ -41,8 +41,7 @@ test("both desktop shells reject foreign hosts and write state atomically", () =
   assert.match(electronSource, /fs\.openSync\(keyPath, "wx", 0o600\)[\s\S]*fs\.fsyncSync\(fd\)/, "the storage key is fsynced too");
 });
 
-test("Electron marks local-SMTP recap sends so the renderer skips the cloud upload only for them", () => {
-  assert.match(electronSource, /email: config\.configured\s*\?\s*\{[\s\S]{0,200}local: true/);
+test("Electron forwards cloud recap sends to hosted delivery only when it has no SMTP of its own", () => {
   assert.match(electronSource, /request\.headers\.authorization && !emailConfig\(\)\.configured[\s\S]{0,80}handleHostedApiProxy/);
 });
 

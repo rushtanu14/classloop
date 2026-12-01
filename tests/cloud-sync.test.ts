@@ -14,6 +14,7 @@ import {
   isCloudConflictError,
   isSameCloudVersion,
   isStripeBillingPortalUrl,
+  patchCloudWorkspaceState,
   putCloudWorkspaceState,
   rememberSyncedCloudVersion,
   requestCloudPasswordReset,
@@ -708,6 +709,49 @@ try {
 } catch (error) {
   assert(isCloudConflictError(error), "a 409 from cloud-state should surface as a conflict the UI can offer to resolve");
 }
+// A patch that loses a version race re-reads the newer copy and applies itself there, once.
+{
+  const cloudStateFetch = globalThis.fetch;
+  const versions = ["2026-11-30T13:00:00.000Z", "2026-11-30T13:01:00.000Z"];
+  const remoteClasses = [["first"], ["first", "from-other-device"]];
+  const puts: Array<string | null> = [];
+  let reads = 0;
+  globalThis.fetch = async (input: RequestInfo | URL, init?: RequestInit) => {
+    if ((init?.method ?? "GET") === "GET") {
+      const index = Math.min(reads++, 1);
+      return new Response(JSON.stringify({ state: { classGroups: remoteClasses[index] }, updatedAt: versions[index] }), { status: 200 });
+    }
+    puts.push(new URL(String(input), "https://classloop.test").searchParams.get("expectedUpdatedAt"));
+    return puts.length === 1
+      ? new Response(JSON.stringify({ error: "The cloud copy changed since this device last synced." }), { status: 409 })
+      : new Response(JSON.stringify({ ok: true, updatedAt: "2026-11-30T13:02:00.000Z" }), { status: 200 });
+  };
+  const seen: unknown[] = [];
+  const patched = await patchCloudWorkspaceState<{ classGroups: string[] }>("teacher@classloop.test", (remote) => {
+    seen.push(remote?.classGroups);
+    return { classGroups: [...(remote?.classGroups ?? []), "patched"] };
+  });
+  assertEqual(JSON.stringify(puts), JSON.stringify(versions), "the retry must write over the version it re-read");
+  assertEqual(JSON.stringify(seen[1]), JSON.stringify(remoteClasses[1]), "the retry must patch the newer cloud copy");
+  assertEqual(patched?.readVersion, versions[1], "the result names the version the successful write replaced");
+  assertEqual(patched?.updatedAt, "2026-11-30T13:02:00.000Z", "the result names the version written");
+  puts.length = 0;
+  reads = 0;
+  globalThis.fetch = async (_input: RequestInfo | URL, init?: RequestInit) => {
+    if ((init?.method ?? "GET") === "GET") return new Response(JSON.stringify({ state: {}, updatedAt: versions[0] }), { status: 200 });
+    puts.push("put");
+    return new Response(JSON.stringify({ error: "Conflict." }), { status: 409 });
+  };
+  try {
+    await patchCloudWorkspaceState("teacher@classloop.test", () => ({}));
+    throw new Error("a second conflict should be reported");
+  } catch (error) {
+    assert(isCloudConflictError(error), "two conflicts in a row surface as a conflict");
+  }
+  assertEqual(puts.length, 2, "a patch retries a conflict only once");
+  globalThis.fetch = cloudStateFetch;
+}
+
 cloudStateStatus = 413;
 await assertRejects(
   putCloudWorkspaceState("teacher@classloop.test", { sessions: [] }, writtenVersion),

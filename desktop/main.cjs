@@ -30,7 +30,8 @@ const localApiRateBuckets = new Map();
 const LOCAL_API_RATE_LIMIT_WINDOW_MS = 60 * 1000;
 const LOCAL_API_RATE_LIMIT_MAX = 240;
 const LOCAL_STATE_BODY_MAX_BYTES = 64_000_000;
-const LOCAL_EMAIL_BODY_MAX_BYTES = 20_000;
+// The renderer sends the published session (without its transcript) for hosted delivery; local SMTP reads the file.
+const LOCAL_EMAIL_BODY_MAX_BYTES = 1_000_000;
 const HOSTED_PROXY_BODY_MAX_BYTES = 8_000_000;
 const hostedApiBaseUrl = (process.env.CLASSLOOP_PUBLIC_URL || process.env.VITE_CLASSLOOP_PUBLIC_URL || "https://classloop-followup.vercel.app").replace(/\/+$/, "");
 const hostedProxyPaths = new Set([
@@ -644,8 +645,9 @@ function validateStatePayload(payload) {
 }
 
 function validateEmailRequestPayload(payload) {
-  rejectUnexpectedFields(payload, ["sessionId", "recipients", "includeAccessInstructions"], "Email request");
-  const sessionId = String(payload.sessionId || "").trim();
+  rejectUnexpectedFields(payload, ["session", "recipients", "includeAccessInstructions"], "Email request");
+  // Only the id is used: the encrypted data file, not the request, is the source of what gets mailed.
+  const sessionId = String((isPlainObject(payload.session) && payload.session.id) || "").trim();
   const recipients = Array.isArray(payload.recipients) ? payload.recipients.map((email) => normalizeEmail(email)).filter(Boolean) : undefined;
   const includeAccessInstructions = payload.includeAccessInstructions ?? false;
 
@@ -742,8 +744,6 @@ async function handleIntegrationStatusApi(request, response) {
     email: config.configured
       ? {
           configured: config.configured,
-          // Tells the renderer this send reads the local data file, so no cloud upload is needed first.
-          local: true,
           provider: config.provider,
           from: config.from,
           replyTo: config.replyTo,

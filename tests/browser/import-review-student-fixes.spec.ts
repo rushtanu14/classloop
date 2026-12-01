@@ -491,4 +491,102 @@ test.describe("import, review, publish, student and privacy fixes", () => {
     );
     await expect(page.getByRole("status").filter({ hasText: /Deleted 1 expired session/i })).toBeVisible();
   });
+
+  test("a student still sees published work when cloud sync cannot be reached at sign-in", async ({ page }) => {
+    const runId = Date.now().toString(36);
+    const mayaEmail = `offline-maya-${runId}@classloop.test`;
+    const password = `student-pass-${runId}`;
+    await page.addInitScript(() => {
+      (window as Window & { __CLASSLOOP_TEST_AUTO_CLOUD__?: boolean }).__CLASSLOOP_TEST_AUTO_CLOUD__ = true;
+    });
+    await page.route("**/auth/v1/**", (route) => route.abort("internetdisconnected"));
+    const published = makeSession(`owner-${runId}@classloop.test`, `offline-${runId}`, `Offline class ${runId}`, {
+      students: [student("maya-chen", "Maya Chen", mayaEmail)],
+      followUps: [followUp("maya-chen", "Offline task", dateDaysAgo(-3), "todo")],
+    });
+    await seedWorkspace(page, { accounts: [makeAccount("student", "Maya Chen", mayaEmail, password)], sessions: [published] });
+    await signIn(page, "student", mayaEmail, password);
+    // An unreachable cloud says nothing about the account, so it must not be treated as unconfirmed.
+    await expect(page.locator(".task-list")).toContainText("Offline task", { timeout: 15_000 });
+  });
+
+  test("a cleared check-in link is removed and reopens review, while quick-complete keeps the student's work", async ({ page }) => {
+    const runId = Date.now().toString(36);
+    const teacherEmail = `owner-${runId}@classloop.test`;
+    const mayaEmail = `maya-${runId}@classloop.test`;
+    const password = `student-pass-${runId}`;
+    const link = "https://docs.example.com/maya-work";
+    const now = new Date().toISOString();
+    const working = makeSession(teacherEmail, `working-${runId}`, `Working class ${runId}`, {
+      students: [student("maya-chen", "Maya Chen", mayaEmail)],
+      followUps: [followUp("maya-chen", "Working task", dateDaysAgo(-5), "in_progress")],
+      submissions: [{ studentId: "maya-chen", sessionId: `working-${runId}`, status: "working", note: "half done", attachmentUrl: link }],
+    });
+    const reviewed = makeSession(teacherEmail, `reviewed-${runId}`, `Reviewed class ${runId}`, {
+      date: dateDaysAgo(10),
+      students: [student("maya-chen", "Maya Chen", mayaEmail)],
+      followUps: [followUp("maya-chen", "Reviewed task", dateDaysAgo(8), "reviewed")],
+      submissions: [
+        { studentId: "maya-chen", sessionId: `reviewed-${runId}`, status: "reviewed", note: "my essay", attachmentUrl: link, submittedAt: now, reviewedAt: now },
+      ],
+    });
+    await seedWorkspace(page, { accounts: [makeAccount("student", "Maya Chen", mayaEmail, password)], sessions: [working, reviewed] });
+    await signIn(page, "student", mayaEmail, password);
+
+    // Dashboard quick-complete submits the latest work without dropping the link or note already saved.
+    const markComplete = page.locator(".today-actions").getByRole("button", { name: /mark complete|completed/i });
+    await markComplete.click();
+    await expect(markComplete).toHaveText(/completed/i);
+    await goToRoute(page, `student-session?session=working-${runId}`);
+    await expect(page.getByLabel("File or link")).toHaveValue(link);
+    await expect(page.getByLabel("Note to teacher")).toHaveValue("half done");
+
+    // Removing a wrong link is new work: the link goes and the teacher's review no longer applies.
+    await goToRoute(page, `student-session?session=reviewed-${runId}`);
+    await expect(page.getByLabel("File or link")).toHaveValue(link);
+    await page.getByLabel("File or link").fill("");
+    await page.getByRole("button", { name: /completed!|complete check-in/i }).click();
+    await goToRoute(page, "student");
+    const reviewedRow = page.locator(".task-row").filter({ hasText: "Reviewed task" });
+    await expect(reviewedRow).toContainText(/submitted/i);
+    await goToRoute(page, `student-session?session=reviewed-${runId}`);
+    await expect(page.getByLabel("File or link")).toHaveValue("");
+    await expect(page.getByLabel("Note to teacher")).toHaveValue("my essay");
+  });
+
+  test("a student's busy audit history never pushes out the teacher's entries", async ({ page }) => {
+    const runId = Date.now().toString(36);
+    const teacherEmail = `audit-teacher-${runId}@classloop.test`;
+    const mayaEmail = `audit-maya-${runId}@classloop.test`;
+    const password = `audit-pass-${runId}`;
+    const minutesAgo = (minutes: number) => new Date(Date.now() - minutes * 60_000).toISOString();
+    const studentEntries = Array.from({ length: 260 }, (_, index) => ({
+      id: `audit-student-${index}`,
+      actorEmail: mayaEmail,
+      actorRole: "student",
+      action: "login",
+      detail: "Student signed in.",
+      createdAt: minutesAgo(index + 1),
+    }));
+    const teacherEntries = [1, 2, 3].map((index) => ({
+      id: `audit-teacher-${index}`,
+      actorEmail: teacherEmail,
+      actorRole: "teacher",
+      action: "export_workspace",
+      detail: `Teacher export ${index} ${runId}`,
+      createdAt: minutesAgo(600 + index),
+    }));
+    await seedWorkspace(page, {
+      accounts: [makeAccount("teacher", "Audit Teacher", teacherEmail, password), makeAccount("student", "Maya Chen", mayaEmail, password)],
+    });
+    await page.evaluate((entries) => localStorage.setItem("classloop:audit:v1", JSON.stringify(entries)), [...studentEntries, ...teacherEntries]);
+    await page.reload();
+
+    await signIn(page, "student", mayaEmail, password);
+    await page.getByRole("button", { name: /sign out/i }).click();
+    await signIn(page, "teacher", teacherEmail, password);
+    await goToRoute(page, "privacy");
+    const auditList = page.locator(".audit-list");
+    for (const entry of teacherEntries) await expect(auditList).toContainText(entry.detail);
+  });
 });

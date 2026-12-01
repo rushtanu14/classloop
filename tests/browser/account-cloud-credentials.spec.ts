@@ -213,6 +213,13 @@ test.describe("Cloud-linked account credentials", () => {
     expect(calls.map((call) => call.kind)).toEqual(["token"]);
     expect(signups).toHaveLength(0);
     await expect(page.getByText(/Check your email inbox for the ClassLoop confirmation link/i)).toHaveCount(0);
+
+    // Upgrade to Pro must not sign up again either, or it waits for a confirmation email that never comes.
+    await page.getByRole("button", { name: /^plan options$/i }).click();
+    await page.getByRole("button", { name: /^upgrade to pro$/i }).click();
+    await expect(page.getByText(/could not sign in to cloud sync with this device's password/i)).toBeVisible();
+    await expect(page.getByText(/Confirm your email before checkout continues/i)).toHaveCount(0);
+    expect(signups).toHaveLength(0);
   });
 
   test("a failed cloud password update leaves the local password unchanged", async ({ page }) => {
@@ -293,6 +300,49 @@ test.describe("Cloud-linked account credentials", () => {
       className,
     });
     await signIn(page, newEmail, "moved-cloud-pass");
+    await expect(page.getByText("Today in ClassLoop")).toBeVisible({ timeout: 15_000 });
+    await page.getByRole("button", { name: /^classes$/i }).click();
+    await expect(page.getByText(className, { exact: true })).toBeVisible();
+  });
+
+  test("an account that never confirmed its sign-up email can fix a typo in it", async ({ page }) => {
+    const runId = Date.now().toString(36);
+    const typoEmail = `teacher-${runId}@shcool.test`;
+    const fixedEmail = `teacher-${runId}@school.test`;
+    const className = `Typo class ${runId}`;
+    // No cloud user owns either address with a confirmed email, so no cloud password matches.
+    const calls = await mockCloudPasswords(page, {});
+    const signups: Array<{ email?: string }> = [];
+    await page.route("**/auth/v1/signup**", async (route) => {
+      signups.push(route.request().postDataJSON() as { email?: string });
+      await route.fulfill({
+        status: 200,
+        contentType: "application/json",
+        body: JSON.stringify({ id: "00000000-0000-4000-8000-000000000557", aud: "authenticated", email: fixedEmail, identities: [] }),
+      });
+    });
+    await seedTeacher(page, {
+      email: typoEmail,
+      password: "typo-pass-123",
+      cloudVerificationPending: true,
+      pendingCloudEmail: typoEmail,
+      className,
+    });
+    await signIn(page, typoEmail, "typo-pass-123");
+    await expect(page.getByText("Today in ClassLoop")).toBeVisible({ timeout: 15_000 });
+
+    await page.getByRole("button", { name: teacherName }).click();
+    const profile = page.locator(".profile-menu");
+    await profile.getByLabel(/^Email$/i).fill(fixedEmail);
+    await profile.getByPlaceholder(/Required to change email or password/i).fill("typo-pass-123");
+    await profile.getByRole("button", { name: /save settings/i }).click();
+    await expect(profile).toContainText(`Email changed to ${fixedEmail}. Confirm it from the email ClassLoop sent there`);
+    // The cloud account starts at the corrected address; the typo address gets no more confirmation emails.
+    expect(signups.map((signup) => signup.email)).toEqual([fixedEmail]);
+    expect(calls.filter((call) => call.kind === "update")).toEqual([]);
+
+    await signOut(page);
+    await signIn(page, fixedEmail, "typo-pass-123");
     await expect(page.getByText("Today in ClassLoop")).toBeVisible({ timeout: 15_000 });
     await page.getByRole("button", { name: /^classes$/i }).click();
     await expect(page.getByText(className, { exact: true })).toBeVisible();

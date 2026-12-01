@@ -23,8 +23,6 @@ import { applyManualProGrantToRow } from "../server/backend/api/billing/manual-p
 import {
   assertRecapEmailAuthorization,
   emailConfig,
-  markSessionEmailsSent,
-  saveWorkspaceState,
   sendRecapEmails,
   studentEmail,
 } from "../server/backend/api/email/send-recaps.js";
@@ -404,26 +402,27 @@ assert.deepEqual(validateCheckoutPayload({ tier: "pro", uiMode: "embedded" }), {
 assertThrowsStatus(() => validateCheckoutPayload({ tier: "free" }), 400, /one of/i);
 assertThrowsStatus(() => validateCheckoutPayload({ tier: "pro", price: "price_attacker" }), 400, /unsupported field/i);
 
-assert.deepEqual(validateEmailRecapPayload({
-  sessionId: "session-1",
-  recipients: ["maya@classloop.test"],
-  includeAccessInstructions: true,
-}), {
-  sessionId: "session-1",
-  recipients: ["maya@classloop.test"],
-  includeAccessInstructions: true,
-});
-assertThrowsStatus(() => validateEmailRecapPayload({ sessionId: "session-1", ownerEmail: "attacker@classloop.test" }), 400, /unsupported field/i);
-assertThrowsStatus(() => validateEmailRecapPayload({ sessionId: "session-1", bcc: ["attacker@classloop.test"] }), 400, /unsupported field/i);
-assertThrowsStatus(() => validateEmailRecapPayload({ sessionId: "session-1", recipients: ["bad-email"] }), 400, /expected format/i);
-assertThrowsStatus(
-  () => validateEmailRecapPayload({
-    sessionId: "session-1",
-    recipients: Array.from({ length: 101 }, (_, index) => `student${index}@classloop.test`),
-  }),
-  400,
-  /at most 100/i,
-);
+{
+  // The client posts the published session without its transcript; the email never reads it.
+  const { transcript: _transcript, ...recapSession } = validCloudSession({ status: "published" });
+  const payload = validateEmailRecapPayload({ session: recapSession, recipients: ["maya@classloop.test"], includeAccessInstructions: true });
+  assert.equal(payload.session.id, recapSession.id);
+  assert.equal(payload.session.transcript, "");
+  assert.deepEqual(payload.recipients, ["maya@classloop.test"]);
+  assert.equal(payload.includeAccessInstructions, true);
+  assertThrowsStatus(() => validateEmailRecapPayload({ sessionId: "session-1" }), 400, /unsupported field/i);
+  assertThrowsStatus(() => validateEmailRecapPayload({ session: recapSession, bcc: ["attacker@classloop.test"] }), 400, /unsupported field/i);
+  assertThrowsStatus(() => validateEmailRecapPayload({ session: { ...recapSession, bcc: "attacker@classloop.test" } }), 400, /unsupported field/i);
+  assertThrowsStatus(() => validateEmailRecapPayload({ session: recapSession, recipients: ["bad-email"] }), 400, /expected format/i);
+  assertThrowsStatus(
+    () => validateEmailRecapPayload({
+      session: recapSession,
+      recipients: Array.from({ length: 101 }, (_, index) => `student${index}@classloop.test`),
+    }),
+    400,
+    /at most 100/i,
+  );
+}
 
 const desktopEmailContract = loadDesktopEmailContract();
 {
@@ -481,7 +480,7 @@ try {
   }
 }
 const desktopEmailPayload = desktopEmailContract.validateEmailRequestPayload({
-  sessionId: "session-1",
+  session: { id: "session-1", transcript: "ignored: the desktop mails its own data file" },
   recipients: ["MAYA@CLASSLOOP.TEST"],
   includeAccessInstructions: true,
 });
@@ -490,7 +489,7 @@ assert.deepEqual([...desktopEmailPayload.recipients], ["maya@classloop.test"]);
 assert.equal(desktopEmailPayload.includeAccessInstructions, true);
 assertThrowsStatus(
   () => desktopEmailContract.validateEmailRequestPayload({
-    sessionId: "session-1",
+    session: { id: "session-1" },
     ownerEmail: "attacker@classloop.test",
   }),
   400,
@@ -540,7 +539,7 @@ try {
 }
 assertThrowsStatus(
   () => desktopEmailContract.validateEmailRequestPayload({
-    sessionId: "session-1",
+    session: { id: "session-1" },
     includeAccessInstructions: "yes",
   }),
   400,
@@ -814,13 +813,9 @@ function fakeWorkspaceTable(row = null) {
 }
 
 const firstSave = fakeWorkspaceTable();
-const firstVersion = await saveWorkspaceState(firstSave.client, "teacher-user-id", authenticatedOwnerEmail, validWorkspaceState);
+const firstVersion = await writeWorkspaceState(firstSave.client, "teacher-user-id", validWorkspaceState);
 assert.equal(firstSave.table.row.owner_id, "teacher-user-id");
-assert.deepEqual(
-  firstSave.table.row.state,
-  validWorkspaceState,
-  "Post-send delivery state must pass authenticated-owner validation before persistence.",
-);
+assert.deepEqual(firstSave.table.row.state, validWorkspaceState, "A first upload inserts the cloud copy.");
 assert.equal(firstSave.table.row.updated_at, firstVersion, "The stored and returned cloud versions must be the same timestamp.");
 
 const existingCloud = fakeWorkspaceTable({
@@ -955,37 +950,6 @@ const deliverySession = validCloudSession({
     { id: "jordan", name: "Jordan", email: "jordan@classloop.test", avatarColor: "#10b981", aliases: [] },
   ],
 });
-const partialDelivery = markSessionEmailsSent(deliverySession, {
-  provider: "SMTP",
-  sentAt: "2026-07-27T12:00:00.000Z",
-  recipients: ["maya@classloop.test"],
-  skipped: [],
-  failed: ["jordan@classloop.test: mailbox unavailable"],
-});
-assert.equal(partialDelivery.emailDelivery.status, "not_sent", "A partial send must leave the failed student retryable.");
-const completedDelivery = markSessionEmailsSent(partialDelivery, {
-  provider: "SMTP",
-  sentAt: "2026-07-27T12:05:00.000Z",
-  recipients: ["jordan@classloop.test"],
-  skipped: [],
-  failed: [],
-});
-assert.deepEqual(completedDelivery.emailDelivery.recipients, ["maya@classloop.test", "jordan@classloop.test"]);
-assert.equal(completedDelivery.emailDelivery.status, "sent", "Delivery is complete once every deliverable student has it.");
-assert.equal(completedDelivery.deliveryLogs.length, 2, "Each send attempt keeps its own delivery log.");
-{
-  // Recording a send must stay within the workspace schema, or a sent batch reports failure and gets resent.
-  const crowded = markSessionEmailsSent(
-    { ...deliverySession, deliveryLogs: Array.from({ length: 500 }, (_, index) => ({ ...completedDelivery.deliveryLogs[0], id: `log-${index}` })) },
-    { provider: "SMTP", sentAt: "2026-07-27T12:10:00.000Z", recipients: [], skipped: [], failed: [`jordan@classloop.test: ${"x".repeat(2_000)}`] },
-  );
-  assert.equal(crowded.deliveryLogs.length, 500);
-  assert.equal(crowded.emailDelivery.failed[0].length, 500);
-  assert.equal(crowded.emailDelivery.lastError.length, 500);
-  assert.doesNotThrow(() =>
-    validateCloudWorkspaceStatePayload({ ...validWorkspaceState, sessions: [crowded] }, { ownerEmail: authenticatedOwnerEmail }),
-  );
-}
 {
   const smtpConfig = { configured: true, provider: "SMTP", from: "ClassLoop <noreply@classloop.test>", transport: { host: "smtp.classloop.test" } };
   const fakeTransport = (sendImpl) => {

@@ -631,7 +631,7 @@ test.describe("Cloud workspace controls", () => {
     const cloud = await mockCloudBackend(
       page,
       email,
-      { state: remoteWorkspace(email, { classes: [cloudClassName] }), updatedAt: "2026-07-28T18:30:00.000Z" },
+      { state: remoteWorkspace(email, { classes: [cloudClassName], sessions: [localSession] }), updatedAt: "2026-07-28T18:30:00.000Z" },
       { plan: "free" },
     );
     await resetAndSeedLocalTeacher(page, {
@@ -647,13 +647,16 @@ test.describe("Cloud workspace controls", () => {
     let controls = await openCloudControls(page);
     await expect(controls.getByRole("button", { name: /Upload this device/i })).toBeDisabled();
 
-    // Deleting a session on a Free account must not try to edit the cloud copy.
+    // Deleting a session on a Free account must not try to edit the cloud copy, but must say the cloud copy still has it.
     await page.goto(`/#/report?session=${localSession.id}`);
     await expect(page.getByRole("heading", { name: localSession.title })).toBeVisible();
     const deleteConfirm = handleNextConfirm(page, "accept");
     await page.getByRole("button", { name: /^delete session$/i }).click();
     await expect(deleteConfirm).resolves.toMatch(/Delete "Free delete/);
+    const deleteNotice = page.locator(".workspace-recovery-notice").filter({ hasText: "Session deleted on this device" });
+    await expect(deleteNotice).toContainText(/cloud copy still holds this data because cloud sync is a Pro feature/i);
     await expect(page.getByText(/could not update the cloud copy/i)).toHaveCount(0);
+    expect(cloud.cloudStateCalls.filter((call) => call.method === "GET")).toHaveLength(1);
 
     // A downgraded or Free account can still pull its existing cloud copy.
     await openPlanOptions(page);
@@ -670,11 +673,12 @@ test.describe("Cloud workspace controls", () => {
     const clearConfirm = handleNextConfirm(page, "accept");
     await page.getByRole("button", { name: /delete all class data/i }).click();
     await expect(clearConfirm).resolves.toMatch(/Delete this teacher workspace's sessions/);
-    const clearStatus = page.getByRole("status").filter({ hasText: /deleted on this device/i });
+    const clearStatus = page.getByRole("status").filter({ hasText: /were deleted on this device/i });
     await expect(clearStatus).toContainText(/cloud copy was not changed because cloud sync is a Pro feature/i);
     await expect(clearStatus).not.toContainText(/sign in/i);
     expect(cloud.cloudStateCalls.filter((call) => call.method === "PUT")).toEqual([]);
-    expect(cloud.cloudStateCalls.filter((call) => call.method === "GET")).toHaveLength(1);
+    // One read each for the delete check, the download and the class-data check; never a write.
+    expect(cloud.cloudStateCalls.filter((call) => call.method === "GET")).toHaveLength(3);
   });
 
   test("disconnected users can only start cloud login from the main sign-in page", async ({ page }) => {

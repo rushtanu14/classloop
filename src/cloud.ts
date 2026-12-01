@@ -724,6 +724,27 @@ export async function getCloudWorkspaceState<T extends object>(ownerEmail: strin
   );
 }
 
+/**
+ * Read-modify-write on the cloud copy. The patch is a function of what it reads, so a 409 (another write landed
+ * in between) is safe to retry once from a fresh read. patch returns null to leave the cloud copy alone.
+ * Resolves to the version read and the version written, or undefined when nothing was written.
+ */
+export async function patchCloudWorkspaceState<T extends object>(
+  ownerEmail: string,
+  patch: (remote: Partial<T> | null) => object | null,
+) {
+  for (let attempt = 1; ; attempt += 1) {
+    const snapshot = await getCloudWorkspaceState<T>(ownerEmail);
+    const next = patch(snapshot?.state ?? null);
+    if (!next) return undefined;
+    try {
+      return { readVersion: snapshot?.updatedAt, updatedAt: await putCloudWorkspaceState(ownerEmail, next, snapshot?.updatedAt) };
+    } catch (error) {
+      if (attempt >= 2 || !isCloudConflictError(error)) throw error;
+    }
+  }
+}
+
 /** Conditional write: the server answers 409 unless the cloud copy is still at expectedUpdatedAt (or absent when omitted). */
 export async function putCloudWorkspaceState(ownerEmail: string, state: object, expectedUpdatedAt?: string | null) {
   const query = expectedUpdatedAt ? `?expectedUpdatedAt=${encodeURIComponent(expectedUpdatedAt)}` : "";

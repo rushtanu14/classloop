@@ -46,7 +46,8 @@ Run `supabase/schema.sql` in the SQL editor after every schema update. The scrip
 - creates RLS-protected classes, memberships, publications, publication versions, and submissions, but revokes direct
   insert, update, and delete on them from `anon` and `authenticated` until an API uses them (the row policies stay so
   they can be reopened later: students limited to their own submissions in classes they belong to, review state reserved
-  for the class teacher);
+  for the class teacher). These five tables are future schema: no app, API or desktop code reads or writes them today,
+  and live sessions, publications and student submissions are stored in `classloop_workspace_state`;
 - revokes direct inserts into `classloop_pilot_feedback`; `/api/feedback` writes it with the service role;
 - forces `no_training_on_student_data` to stay true with a check constraint after setting any existing `false` rows to true;
 - leaves hosted recap email disabled for every profile by default.

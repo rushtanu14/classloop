@@ -21,12 +21,14 @@ import { billingPortalSessionOptions } from "../server/backend/api/billing/porta
 import { applyManualProGrantToRow } from "../server/backend/api/billing/manual-pro.js";
 import {
   assertRecapEmailAuthorization,
+  emailConfig,
   markSessionEmailsSent,
   saveWorkspaceState,
+  sendRecapEmails,
   studentEmail,
 } from "../server/backend/api/email/send-recaps.js";
 import integrationsStatusHandler from "../server/backend/api/integrations/status.js";
-import { createFeedbackHandler } from "../server/backend/api/feedback.js";
+import { createFeedbackHandler, feedbackEmailConfig } from "../server/backend/api/feedback.js";
 import apiDispatcher from "../api/index.js";
 
 process.env.CLASSLOOP_MANUAL_PRO_EMAILS = "owner@classloop.test";
@@ -63,6 +65,7 @@ function loadDesktopEmailContract() {
       assertLocalRecapEmailAuthorization,
       emailConfig,
       readRequestBody,
+      studentEmail,
       textForStudentEmail,
       validateEmailRequestPayload,
     });`,
@@ -403,6 +406,12 @@ assertThrowsStatus(
 );
 
 const desktopEmailContract = loadDesktopEmailContract();
+assert.equal(
+  desktopEmailContract.studentEmail({ id: "revoked", name: "Revoked", email: "revoked@classloop.test", linkedAccountEmail: "" }),
+  "",
+  "The desktop sender must also skip an explicitly unlinked student.",
+);
+assert.equal(desktopEmailContract.studentEmail({ id: "legacy", name: "Legacy", email: "Legacy@ClassLoop.test" }), "legacy@classloop.test");
 function emitDesktopRequestBody(bytes, maxBytes) {
   const request = new EventEmitter();
   request.headers = {};
@@ -861,6 +870,105 @@ const completedDelivery = markSessionEmailsSent(partialDelivery, {
 assert.deepEqual(completedDelivery.emailDelivery.recipients, ["maya@classloop.test", "jordan@classloop.test"]);
 assert.equal(completedDelivery.emailDelivery.status, "sent", "Delivery is complete once every deliverable student has it.");
 assert.equal(completedDelivery.deliveryLogs.length, 2, "Each send attempt keeps its own delivery log.");
+{
+  // Recording a send must stay within the workspace schema, or a sent batch reports failure and gets resent.
+  const crowded = markSessionEmailsSent(
+    { ...deliverySession, deliveryLogs: Array.from({ length: 500 }, (_, index) => ({ ...completedDelivery.deliveryLogs[0], id: `log-${index}` })) },
+    { provider: "SMTP", sentAt: "2026-07-27T12:10:00.000Z", recipients: [], skipped: [], failed: [`jordan@classloop.test: ${"x".repeat(2_000)}`] },
+  );
+  assert.equal(crowded.deliveryLogs.length, 500);
+  assert.equal(crowded.emailDelivery.failed[0].length, 500);
+  assert.equal(crowded.emailDelivery.lastError.length, 500);
+  assert.doesNotThrow(() =>
+    validateCloudWorkspaceStatePayload({ ...validWorkspaceState, sessions: [crowded] }, { ownerEmail: authenticatedOwnerEmail }),
+  );
+}
+{
+  const smtpConfig = { configured: true, provider: "SMTP", from: "ClassLoop <noreply@classloop.test>", transport: { host: "smtp.classloop.test" } };
+  const fakeTransport = (sendImpl) => {
+    const transport = { options: null, closed: false, sent: [] };
+    return {
+      transport,
+      createTransport: (options) => {
+        transport.options = options;
+        return {
+          sendMail: async (message) => {
+            transport.sent.push(message.to);
+            return sendImpl(message);
+          },
+          close: () => {
+            transport.closed = true;
+          },
+        };
+      },
+    };
+  };
+  const quietError = console.error;
+  console.error = () => {};
+  try {
+    // An explicit empty list must never fan out to the whole roster.
+    await assert.rejects(
+      sendRecapEmails(deliverySession, [], false, { config: smtpConfig, createTransport: fakeTransport(async () => {}).createTransport }),
+      (error) => error.statusCode === 400,
+    );
+    // An omitted list resolving to more than 100 students is refused before connecting.
+    const bigSession = validCloudSession({
+      students: Array.from({ length: 101 }, (_, index) => ({ id: `s${index}`, name: `S${index}`, email: `s${index}@classloop.test`, avatarColor: "#10b981", aliases: [] })),
+    });
+    const unused = fakeTransport(async () => {});
+    await assert.rejects(sendRecapEmails(bigSession, undefined, false, { config: smtpConfig, createTransport: unused.createTransport }), (error) => error.statusCode === 400);
+    assert.equal(unused.transport.options, null);
+    // Pooled transport with short timeouts, closed afterwards; provider text never reaches the client.
+    const partial = fakeTransport(async (message) => {
+      if (message.to === "jordan@classloop.test") throw Object.assign(new Error("550 5.1.1 mailbox banner smtp.internal"), { responseCode: 550 });
+    });
+    const partialResult = await sendRecapEmails(deliverySession, undefined, false, { config: smtpConfig, createTransport: partial.createTransport });
+    assert.deepEqual(partialResult.recipients, ["maya@classloop.test"]);
+    assert.deepEqual(partialResult.failed, ["jordan@classloop.test: delivery failed"]);
+    assert.equal(partial.transport.options.pool, true);
+    assert.equal(partial.transport.options.maxConnections, 1);
+    assert.equal(partial.transport.options.socketTimeout, 10_000);
+    assert.equal(partial.transport.closed, true);
+    // An auth or connection failure stops the loop instead of waiting on every student.
+    const authDown = fakeTransport(async () => {
+      throw Object.assign(new Error("535 auth banner"), { code: "EAUTH" });
+    });
+    await assert.rejects(
+      sendRecapEmails(deliverySession, undefined, false, { config: smtpConfig, createTransport: authDown.createTransport }),
+      (error) => {
+        assert.equal(error.statusCode, 502);
+        assert.doesNotMatch(error.message, /535|banner|@/);
+        return true;
+      },
+    );
+    assert.deepEqual(authDown.transport.sent, ["maya@classloop.test"]);
+    assert.equal(authDown.transport.closed, true);
+  } finally {
+    console.error = quietError;
+  }
+}
+{
+  // Feedback notifications share the recap SMTP settings, including port 465 implying TLS.
+  const smtpKeys = ["CLASSLOOP_SMTP_HOST", "CLASSLOOP_SMTP_PORT", "CLASSLOOP_SMTP_SECURE", "CLASSLOOP_SMTP_USER", "CLASSLOOP_SMTP_FROM", "CLASSLOOP_FEEDBACK_NOTIFY_EMAIL", "CLASSLOOP_NO_REPLY_EMAIL"];
+  const saved = Object.fromEntries(smtpKeys.map((key) => [key, process.env[key]]));
+  try {
+    smtpKeys.forEach((key) => delete process.env[key]);
+    Object.assign(process.env, {
+      CLASSLOOP_SMTP_HOST: "smtp.classloop.test",
+      CLASSLOOP_SMTP_PORT: "465",
+      CLASSLOOP_SMTP_USER: "sender@classloop.test",
+      CLASSLOOP_FEEDBACK_NOTIFY_EMAIL: "support@classloop.test",
+    });
+    const feedbackConfig = feedbackEmailConfig();
+    assert.equal(feedbackConfig.transport.secure, true);
+    assert.equal(feedbackConfig.from, emailConfig().from);
+    assert.deepEqual(feedbackConfig.transport, { ...emailConfig().transport, connectionTimeout: 10_000, greetingTimeout: 10_000, socketTimeout: 10_000 });
+    delete process.env.CLASSLOOP_FEEDBACK_NOTIFY_EMAIL;
+    assert.equal(feedbackEmailConfig(), null);
+  } finally {
+    smtpKeys.forEach((key) => (saved[key] === undefined ? delete process.env[key] : (process.env[key] = saved[key])));
+  }
+}
 
 function fakeProfileTable(row) {
   const updates = [];

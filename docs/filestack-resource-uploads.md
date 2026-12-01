@@ -33,14 +33,18 @@ Deploy the free self-hosted gateway from [`services/clamav-scanner`](../services
 ## Implemented flow
 
 1. The teacher confirms the file is already student-shareable.
-2. `/api/file-uploads/session` verifies the Supabase user and teacher profile, applies IP and user rate limits, and creates a five-minute HMAC-SHA256 policy limited to `pick` and `store`, with a 10 MB maximum.
-3. The browser uploads the one approved file directly to Filestack over HTTPS. The app secret never reaches the browser.
-4. `/api/file-uploads/finalize` verifies a teacher-bound signed receipt and provider metadata, downloads the file through a 60-second handle-scoped read policy, and sends only those bounded bytes to the authenticated private ClamAV gateway.
-5. ClassLoop accepts only a fresh, structurally valid `clean` receipt. Malware, stale signatures, invalid receipts, timeouts, and outages fail closed without a share URL and trigger a best-effort Filestack deletion.
+2. `/api/file-uploads/session` verifies the Supabase user and a server-owned Pro teacher profile (active or canceling subscription, or the `CLASSLOOP_MANUAL_PRO_EMAILS` owner grant; anything else gets 403), applies IP and user rate limits, and creates a five-minute HMAC-SHA256 policy limited to `pick` and `store`, with a 10 MB maximum. The upload receipt is signed with a separately derived key and stays valid for 15 minutes so slow uploads can still be finalized.
+3. The browser uploads the one approved file directly to Filestack over HTTPS with a sanitized file name (characters outside `A-Z a-z 0-9 . _ - space` become `-`) and an explicit `mimetype` taken from the extension. The app secret never reaches the browser.
+4. `/api/file-uploads/finalize` (also Pro-only) verifies a teacher-bound signed receipt and provider metadata, checks that the bare CDN link refuses unsigned reads (503 and deletion otherwise, which catches Filestack Security being off in the portal), downloads the file through a 60-second handle-scoped read policy, requires PDFs to start with `%PDF-`, and sends only those bounded bytes to the authenticated private ClamAV gateway. A type or size rejection after the prefix matched also deletes the stored file.
+5. ClassLoop accepts only a fresh, structurally valid `clean` receipt. Malware, stale signatures, invalid receipts, timeouts, and outages fail closed without a share URL and trigger a best-effort Filestack deletion. A delete that Filestack refuses is logged with the handle and status.
 6. Only after the clean receipt does ClassLoop return the five-year handle-scoped read URL. The UI records the scan time and says that no malware was detected at that time; it does not call the file “virus-free.”
 7. The teacher still reviews the resulting resource title, URL, and topic in the normal draft before publishing.
 
 The read URL is intentionally shareable and is valid for five years. It grants read access to that one handle only. Rotating the Filestack app secret invalidates existing signed links; replace affected draft/published resource URLs after rotation.
+
+### Removing an uploaded file
+
+`POST /api/file-uploads/remove` with `{ "handle": "..." }` deletes a stored file only when Filestack's metadata shows a file name starting with the caller's `cl-<first 12 hex of sha256(user id)>-` prefix; any other file gets 403 and is left alone. Ownership is the authorization, so a teacher whose Pro lapsed can still delete their own uploads. The app calls it in the background, never blocking the UI, once no session or draft of that teacher still references the file (removing the resource, deleting the session, retention, or clearing class data). It is also proxied by both desktop shells.
 
 ## Free scanner decision
 

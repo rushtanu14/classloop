@@ -65,7 +65,7 @@ export type CloudAccountOptions = {
 export const workspaceTooLargeMessage =
   "This workspace is too large to save. Export or delete old sessions, then try again.";
 export const cloudSyncProMessage =
-  "Cloud sync is a Pro feature. Upgrade to Pro in Plan options to upload and sync this workspace across devices. Free accounts can still download an existing cloud copy.";
+  "Cloud sync is a Pro feature. Upgrade to Pro in Plan options to upload and sync this workspace across devices. Free accounts can still download or delete an existing cloud copy.";
 const cloudConnectionMessage = "ClassLoop could not reach cloud sync. Check your connection and try again.";
 const cloudTimeoutMessage = "The request timed out. Try again.";
 const cloudRequestTimeoutMs = 30_000;
@@ -772,4 +772,10 @@ export async function putCloudWorkspaceState(ownerEmail: string, state: object, 
     ownerEmail,
   );
   return result.updatedAt;
+}
+
+/** Deletes this account's whole cloud copy. Open to Free accounts so they can remove cloud data they cannot overwrite. */
+export async function deleteCloudWorkspaceState(ownerEmail: string) {
+  await cloudRequest<{ ok: true }>("/api/cloud-state", { method: "DELETE" }, ownerEmail);
+  rememberSyncedCloudVersion(ownerEmail, null);
 }

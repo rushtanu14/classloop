@@ -6,7 +6,7 @@ import { validateCloudWorkspaceStatePayload } from "./validators.js";
 const CLOUD_STATE_RATE_LIMIT = { endpoint: "cloud-state", limit: 120, windowMs: 60 * 1000 };
 const CLOUD_STATE_BODY_MAX_BYTES = 3_500_000;
 export const cloudSyncProRequiredMessage =
-  "Cloud sync is a Pro feature. Upgrade to Pro in Plan options to upload this workspace. You can still download your existing cloud copy.";
+  "Cloud sync is a Pro feature. Upgrade to Pro in Plan options to upload this workspace. You can still download or delete your existing cloud copy.";
 
 // Same rule as the client's isPaidPlan, read from the server-owned profile (manual-Pro grants included).
 export function hasPaidCloudSync(profileRow) {
@@ -56,7 +56,7 @@ export function createCloudStateHandler({ authenticate = requireUser } = {}) {
   return async function handler(request, response) {
     try {
       assertIpRateLimit(request, response, CLOUD_STATE_RATE_LIMIT);
-      if (!["GET", "PUT"].includes(request.method)) return methodNotAllowed(response, ["GET", "PUT"]);
+      if (!["GET", "PUT", "DELETE"].includes(request.method)) return methodNotAllowed(response, ["GET", "PUT", "DELETE"]);
       const { supabase, user } = await authenticate(request, response, { rateLimit: CLOUD_STATE_RATE_LIMIT });
 
       if (request.method === "GET") {
@@ -86,7 +86,14 @@ export function createCloudStateHandler({ authenticate = requireUser } = {}) {
         return json(response, 200, { ok: true, updatedAt });
       }
 
-      return methodNotAllowed(response, ["GET", "PUT"]);
+      if (request.method === "DELETE") {
+        // No Pro check: a Free account cannot overwrite its cloud copy, so it must still be able to remove it.
+        const { error } = await supabase.from("classloop_workspace_state").delete().eq("owner_id", user.id);
+        if (error) throw error;
+        return json(response, 200, { ok: true });
+      }
+
+      return methodNotAllowed(response, ["GET", "PUT", "DELETE"]);
     } catch (error) {
       return sendApiError(response, error, "Cloud sync failed.");
     }

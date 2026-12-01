@@ -87,6 +87,7 @@ import {
   buildStripePaymentLinkUrl,
   cloudRequest,
   cloudSyncProMessage,
+  deleteCloudWorkspaceState,
   createCloudAccount,
   ensureCloudAccount,
   getBackendStatus,
@@ -3055,7 +3056,7 @@ function App() {
           kind: "cloud",
           title: failureTitle,
           message:
-            "This change was saved on this device only. Your ClassLoop cloud copy still holds this data because cloud sync is a Pro feature. Upgrade to Pro in Plan options and repeat this, or contact ClassLoop support, to remove it there.",
+            "This change was saved on this device only. Your ClassLoop cloud copy still holds this data because cloud sync is a Pro feature. To remove it there, use Delete cloud copy in Plan options, or upgrade to Pro and repeat this.",
         });
       }
       return "pro_required";
@@ -4484,6 +4485,7 @@ function App() {
             setBillingProfile={setBillingProfile}
             currentState={currentOwnerView}
             applyCloudState={applyCloudState}
+            releaseHeldUploadedFiles={releaseHeldUploadedFiles}
             appendAudit={appendAudit}
             localAuthSecret={localAuthSecretRef.current}
           />
@@ -8783,6 +8785,7 @@ function SyncBillingPage({
   setBillingProfile,
   currentState,
   applyCloudState,
+  releaseHeldUploadedFiles,
   appendAudit,
   localAuthSecret,
 }: {
@@ -8791,6 +8794,7 @@ function SyncBillingPage({
   setBillingProfile: (profile: BillingProfile) => void;
   currentState: () => OwnerWorkspaceView;
   applyCloudState: (state: Partial<CloudWorkspaceState>) => Promise<void>;
+  releaseHeldUploadedFiles: () => void;
   appendAudit: (action: string, detail: string, actor?: AuthSession | null) => void;
   localAuthSecret: LocalAuthSecret | null;
 }) {
@@ -9014,6 +9018,25 @@ function SyncBillingPage({
     }
   };
 
+  const deleteCloud = async () => {
+    if (
+      !window.confirm(
+        "Delete the ClassLoop cloud copy for this account? This cannot be undone. This device's workspace is kept.",
+      )
+    ) {
+      return;
+    }
+    try {
+      await deleteCloudWorkspaceState(auth.email);
+      setSyncMessage("Deleted this account's ClassLoop cloud copy. This device's workspace was not changed.");
+      appendAudit("cloud_delete", "Deleted this account's ClassLoop cloud copy.");
+      // The cloud copy no longer links any uploaded file, so held files can be removed now.
+      releaseHeldUploadedFiles();
+    } catch (error) {
+      setSyncMessage(error instanceof Error ? error.message : "Cloud delete failed.");
+    }
+  };
+
   const startCheckout = async () => {
     try {
       if (isDemoAccount) {
@@ -9121,7 +9144,7 @@ function SyncBillingPage({
                   {connectedEmail
                     ? hasPaidAccess
                       ? "Use the same ClassLoop account on desktop, browser, and phone."
-                      : "Cloud sync is a Pro feature. Upgrade to Pro in Plan options to upload this device; you can still download an existing cloud copy."
+                      : "Cloud sync is a Pro feature. Upgrade to Pro in Plan options to upload this device; you can still download or delete an existing cloud copy."
                     : backendStatus.supabaseConfigured && !isDemoAccount
                       ? "Cloud login is available only from the main ClassLoop sign-in page. Sign out, then sign in with this account."
                       : "This workspace stays on this device."}
@@ -9160,6 +9183,14 @@ function SyncBillingPage({
                       <span>
                         <strong>Download cloud copy</strong>
                         <small>Bring the cloud workspace onto this device.</small>
+                      </span>
+                      <ChevronRight size={16} aria-hidden="true" />
+                    </button>
+                    <button className="settings-option-button" type="button" onClick={deleteCloud} disabled={!connectedEmail}>
+                      <Trash2 size={18} aria-hidden="true" />
+                      <span>
+                        <strong>Delete cloud copy</strong>
+                        <small>Remove this account's cloud workspace. This device keeps its copy.</small>
                       </span>
                       <ChevronRight size={16} aria-hidden="true" />
                     </button>
@@ -13272,7 +13303,7 @@ function cloudCopyUnchangedNote(result: CloudCopySyncResult) {
   if (result === "synced" || !getBackendStatus().supabaseConfigured) return "";
   if (result === "failed") return " The ClassLoop cloud copy could not be updated, so another device may still restore this data.";
   if (result === "pro_required")
-    return " Any ClassLoop cloud copy was not changed because cloud sync is a Pro feature; to remove it there, upgrade to Pro and repeat this, or contact ClassLoop support.";
+    return " Any ClassLoop cloud copy was not changed because cloud sync is a Pro feature; to remove it there, use Delete cloud copy in Plan options, or upgrade to Pro and repeat this.";
   return " Any ClassLoop cloud copy was not changed because cloud sync is not signed in on this device; sign in to cloud sync and repeat this to remove it there.";
 }
 

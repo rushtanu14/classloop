@@ -154,7 +154,7 @@ Keep external services free-first and narrow:
 
 - API handlers live in `server/backend/api/`; Vercel rewrites `/api/*` to the single dispatcher `api/index.js`. Files such as `api/cloud-state.js` are one-line re-exports.
 - Hosted multi-device sync uses Supabase Auth, `server/backend/api/cloud-state.js`, and `supabase/schema.sql`. A PUT is a compare-and-swap on the `updatedAt` the device last saw and answers 409 when another device saved first; the app then asks before replacing the cloud copy. Sensitive cloud writes are never queued for offline replay.
-- Cloud sync uploads and Filestack resource uploads are Pro-only and enforced on the server (403 for Free). Free accounts can still download an existing cloud copy.
+- Cloud sync uploads and Filestack resource uploads are Pro-only and enforced on the server (403 for Free). Free accounts can still download or delete (`DELETE /api/cloud-state`) an existing cloud copy.
 - Paid access uses the Stripe Payment Link (`VITE_STRIPE_PAYMENT_LINK_URL`) with `server/backend/api/billing/checkout.js` as a Checkout Session fallback. The signed webhook (`server/backend/api/billing/webhook.js`) updates `classloop_profiles`, so entitlements are server-owned, and it grants Pro only for subscriptions on a price listed in `STRIPE_PRO_PRICE_ID`.
 - `vercel.json` sends a Content-Security-Policy on every non-API route. A new browser-side origin (a fetch target, script, frame, or font host) must be added to that header or the hosted app will block it.
 - The local desktop app must remain useful without Supabase or Stripe credentials.

@@ -192,7 +192,7 @@ tests/
 
 ## Pricing
 
-- Free: 1 generated session per day, transcript import, student accounts, controlled-pilot recap email delivery, CSV roster tools, and local encrypted storage. Free accounts can download an existing cloud copy but not upload to it.
+- Free: 1 generated session per day, transcript import, student accounts, controlled-pilot recap email delivery, CSV roster tools, and local encrypted storage. Free accounts can download or delete an existing cloud copy but not upload to it.
 - Pro: `$3.99/month` for unlimited generated sessions, online meeting capture, multi-device cloud sync (the server rejects cloud uploads from Free accounts), Filestack resource uploads, delivery proof, private analytics, and JSON/CSV/print report exports.
 - School/team later: per-teacher seats with SSO, retention controls, audit/export, admin policy, and reviewed student-data agreements.
 
@@ -329,7 +329,7 @@ Changes from the 2026 remediation that affect setup and deployment:
 - **Content-Security-Policy.** `vercel.json` sends a CSP on every non-API route. It allows `'self'`, Supabase (`https://*.supabase.co`, `wss://*.supabase.co`), and `https://www.filestackapi.com` for `connect-src`, and HTTPS images. Add any new browser-side origin (for example a `VITE_CLASSLOOP_PRODUCT_FEEDBACK_URL` on another host) to that header before deploying.
 - **Supabase schema.** `supabase/schema.sql` is applied by hand in the Supabase SQL editor; deploying the app does not run it. Re-run it to pick up the no-training check constraint, the revoked direct writes on class, publication, submission, and pilot-feedback tables, and the other changes listed in [supabase/README.md](supabase/README.md). Add the `/?cloud=recovery` password-reset redirect to the Supabase allow list.
 - **Cloud sync conflicts.** `PUT /api/cloud-state` only replaces the version the device last read (`expectedUpdatedAt`) and answers 409 when another device saved first. The app then asks before overwriting; choose Download cloud copy to keep the other device's work. Sensitive cloud writes are never queued for offline replay.
-- **Pro-only cloud sync and uploads.** Cloud workspace uploads and Filestack resource uploads require a server-verified Pro profile and answer 403 for Free accounts. Downloading an existing cloud copy stays available after a downgrade.
+- **Pro-only cloud sync and uploads.** Cloud workspace uploads and Filestack resource uploads require a server-verified Pro profile and answer 403 for Free accounts. Downloading or deleting an existing cloud copy (Plan options → Delete cloud copy) stays available to every signed-in account, including after a downgrade.
 - **MCP post tool.** The local MCP tool `classloop_prepare_classroom_post` is now provider-neutral ("Prepare Class Post"): it builds an announcement, assignment, or material draft for the teacher to copy and never posts anywhere. Outside `local` redaction mode, student ids are pseudonyms that change when the MCP server restarts.
 
 ## What Is Next

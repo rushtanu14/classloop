@@ -336,6 +336,13 @@ async function mockCloudBackend(
       return;
     }
 
+    // Like the server, DELETE has no Pro check.
+    if (method === "DELETE") {
+      mock.remote = null;
+      await fulfillJson(route, { ok: true });
+      return;
+    }
+
     if (plan !== "pro") {
       call.status = 403;
       await fulfillJson(route, { error: "Cloud sync is a Pro feature." }, 403);
@@ -494,6 +501,7 @@ test.describe("Cloud workspace controls", () => {
     await expect(controls.getByRole("button", { name: /Upload this device/i })).toBeDisabled();
     await expect(controls.getByRole("button", { name: /Download cloud copy/i })).toBeDisabled();
     await expect(controls.getByRole("button", { name: /Disconnect cloud sync/i })).toBeDisabled();
+    await expect(controls.getByRole("button", { name: /Delete cloud copy/i })).toBeDisabled();
     await expect(page.getByLabel("Cloud email", { exact: true })).toHaveCount(0);
     await expect(page.getByLabel("Cloud password", { exact: true })).toHaveCount(0);
     await expect.poll(() => supabaseSessionStorageKeys(page)).toEqual({ local: [], session: [] });
@@ -695,6 +703,8 @@ test.describe("Cloud workspace controls", () => {
     await expect(deleteConfirm).resolves.toMatch(/Delete "Free delete/);
     const deleteNotice = page.locator(".workspace-recovery-notice").filter({ hasText: "Session deleted on this device" });
     await expect(deleteNotice).toContainText(/cloud copy still holds this data because cloud sync is a Pro feature/i);
+    await expect(deleteNotice).toContainText(/Delete cloud copy in Plan options/);
+    await expect(deleteNotice).not.toContainText(/support/i);
     await expect(page.getByText(/could not update the cloud copy/i)).toHaveCount(0);
     expect(cloud.cloudStateCalls.filter((call) => call.method === "GET")).toHaveLength(1);
 
@@ -719,6 +729,42 @@ test.describe("Cloud workspace controls", () => {
     expect(cloud.cloudStateCalls.filter((call) => call.method === "PUT")).toEqual([]);
     // One read each for the delete check, the download and the class-data check; never a write.
     expect(cloud.cloudStateCalls.filter((call) => call.method === "GET")).toHaveLength(3);
+  });
+
+  test("Free accounts can delete their cloud copy after confirming", async ({ page }) => {
+    const runId = Date.now().toString(36);
+    const email = `cloud-free-erase-${runId}@classloop.test`;
+    const password = `cloud-free-erase-password-${runId}`;
+    const localClassName = `Free erase local class ${runId}`;
+    await page.addInitScript(() => {
+      (window as Window & { __CLASSLOOP_TEST_AUTO_CLOUD__?: boolean }).__CLASSLOOP_TEST_AUTO_CLOUD__ = true;
+    });
+    const cloud = await mockCloudBackend(
+      page,
+      email,
+      { state: remoteWorkspace(email, { classes: [`Free erase cloud class ${runId}`] }), updatedAt: "2026-07-28T18:30:00.000Z" },
+      { plan: "free" },
+    );
+    await resetAndSeedLocalTeacher(page, { email, password, localClassName });
+    await openPlanOptions(page);
+    await expect(page.getByText(`Connected as ${email}`)).toBeVisible({ timeout: 15_000 });
+    const controls = await openCloudControls(page);
+    const deleteButton = controls.getByRole("button", { name: /Delete cloud copy/i });
+
+    const cancelConfirm = handleNextConfirm(page, "dismiss");
+    await deleteButton.click();
+    await expect(cancelConfirm).resolves.toMatch(/cannot be undone/i);
+    expect(cloud.cloudStateCalls.filter((call) => call.method === "DELETE")).toEqual([]);
+
+    const deleteConfirm = handleNextConfirm(page, "accept");
+    await deleteButton.click();
+    await expect(deleteConfirm).resolves.toMatch(/Delete the ClassLoop cloud copy for this account\?.*This device's workspace is kept/);
+    await expect(page.getByText("Deleted this account's ClassLoop cloud copy. This device's workspace was not changed.")).toBeVisible();
+    expect(cloud.cloudStateCalls.filter((call) => call.method === "DELETE")).toHaveLength(1);
+    expect(cloud.cloudStateCalls.filter((call) => call.method === "PUT")).toEqual([]);
+    expect(cloud.remote).toBeNull();
+    await page.getByRole("button", { name: /^classes$/i }).click();
+    await expect(page.getByText(localClassName, { exact: true })).toBeVisible();
   });
 
   test("disconnected users can only start cloud login from the main sign-in page", async ({ page }) => {
@@ -750,6 +796,7 @@ test.describe("Cloud workspace controls", () => {
     await expect(controls.getByRole("button", { name: /Upload this device/i })).toBeDisabled();
     await expect(controls.getByRole("button", { name: /Download cloud copy/i })).toBeDisabled();
     await expect(controls.getByRole("button", { name: /Disconnect cloud sync/i })).toBeDisabled();
+    await expect(controls.getByRole("button", { name: /Delete cloud copy/i })).toBeDisabled();
     expect(cloud.cloudStateCalls).toEqual([]);
   });
 });

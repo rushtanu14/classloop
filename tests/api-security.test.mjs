@@ -805,6 +805,13 @@ function fakeWorkspaceTable(row = null) {
             return { data: [{ owner_id: values.owner_id }], error: null };
           },
         }),
+        delete: () => ({
+          eq: async (column, value) => {
+            table.writes.push({ kind: "delete", filters: { [column]: value } });
+            if (column === "owner_id" && table.row?.owner_id === value) table.row = null;
+            return { data: null, error: null };
+          },
+        }),
       };
     },
   };
@@ -907,7 +914,7 @@ async function callCloudState(profileRow, method, email = authenticatedOwnerEmai
   const request = mockRequest({ method, body: method === "PUT" ? validWorkspaceState : undefined });
   request.url = "/api/cloud-state?expectedUpdatedAt=2026-07-27T12%3A00%3A00.000Z";
   await handler(request, response);
-  return { response, writes: fake.workspace.table.writes };
+  return { response, writes: fake.workspace.table.writes, row: fake.workspace.table.row };
 }
 const freeProfileRow = {
   email: authenticatedOwnerEmail,
@@ -942,6 +949,17 @@ assert.equal(manualProUpload.response.statusCode, 200, "The server-owned manual-
 const freeDownload = await callCloudState(freeProfileRow, "GET");
 assert.equal(freeDownload.response.statusCode, 200, "A Free or downgraded account can still download its cloud copy");
 assert.deepEqual(freeDownload.response.json().state, validWorkspaceState);
+const freeDelete = await callCloudState(freeProfileRow, "DELETE");
+assert.equal(freeDelete.response.statusCode, 200, "A Free account can delete its own cloud copy");
+assert.deepEqual(freeDelete.response.json(), { ok: true });
+assert.deepEqual(
+  freeDelete.writes,
+  [{ kind: "delete", filters: { owner_id: "cloud-user" } }],
+  "DELETE removes only the signed-in user's row",
+);
+assert.equal(freeDelete.row, null);
+const patchAttempt = await callCloudState(freeProfileRow, "PATCH");
+assert.equal(patchAttempt.response.statusCode, 405);
 
 const deliverySession = validCloudSession({
   students: [

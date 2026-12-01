@@ -1,11 +1,15 @@
-const manualProEmails = new Set(["rushilcpm02@gmail.com"]);
-
 export function normalizeManualProEmail(email = "") {
   return String(email).trim().toLowerCase();
 }
 
+// Server-only, comma-separated owner grant list. Read per call so tests and redeploys pick up changes.
 export function isManualProEmail(email = "") {
-  return manualProEmails.has(normalizeManualProEmail(email));
+  const normalized = normalizeManualProEmail(email);
+  if (!normalized) return false;
+  return String(process.env.CLASSLOOP_MANUAL_PRO_EMAILS || "")
+    .split(",")
+    .map(normalizeManualProEmail)
+    .includes(normalized);
 }
 
 export function manualProCustomerId(email = "") {

@@ -19,8 +19,6 @@ const transcriptSources = [
 const participationTypes = ["asked_question", "answered_question", "chat", "quiet", "absent"];
 const attendanceStatuses = ["present", "absent", "late"];
 const studentSubmissionStatuses = ["todo", "working", "submitted", "reviewed"];
-const themeKeys = ["abyssal", "classroom", "botanical", "graphite"];
-const billingStatuses = ["active", "trialing", "past_due", "canceled", "not_configured", "incomplete", "incomplete_expired", "unpaid", "paused"];
 const feedbackSources = ["pilot_feedback", "student_followup_popup", "download_install_feedback", "incident_drill"];
 
 // Feedback metadata is intentionally a small typed record so support context can
@@ -63,7 +61,8 @@ const studentSchema = {
 const resourceSchema = {
   id: requiredTrimmed(160, looseIdPattern),
   title: requiredTrimmed(220),
-  url: field.string({ max: 2_048, pattern: /^https?:\/\/[^\s]+$/ }),
+  // \S* (not \S+) so an unfinished "https://" row from Add resource does not block every cloud save.
+  url: field.string({ max: 2_048, pattern: /^https?:\/\/\S*$/ }),
   type: field.enum(["video", "worksheet", "link", "slides"]),
   relatedTopic: optionalTrimmed(220, ""),
 };
@@ -230,12 +229,6 @@ const sessionSchema = {
   deliveryLogs: field.array(field.object(deliveryLogSchema), { max: 500, optional: true, defaultValue: [] }),
   publishAudit: field.array(field.object(publishAuditSchema), { max: 1_000, optional: true, defaultValue: [] }),
   submissions: field.array(field.object(submissionSchema), { max: 500, optional: true, defaultValue: [] }),
-};
-
-const themeSchema = {
-  key: field.enum(themeKeys),
-  accent: field.string({ max: 40, pattern: /^#[0-9A-Fa-f]{6}$/ }),
-  imageUrl: field.string({ max: 2_048, optional: true, defaultValue: "" }),
 };
 
 const personalTaskSchema = {
@@ -430,18 +423,6 @@ export function validateCheckoutPayload(payload) {
   );
 }
 
-export function validateBillingAccountPayload(payload) {
-  return validateSchema(
-    payload,
-    {
-      email: field.string({ max: 320, pattern: emailPattern }),
-      password: field.string({ min: 8, max: 200 }),
-      role: field.enum(["teacher"]),
-      name: optionalTrimmed(160, ""),
-    },
-    { name: "billing account" },
-  );
-}
 export function validateEmailRecapPayload(payload) {
   return validateSchema(
     payload,

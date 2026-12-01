@@ -57,13 +57,6 @@ export function methodNotAllowed(response, allowedMethods) {
   return json(response, 405, { error: "Method not allowed." }, { Allow: allowedMethods.join(", ") });
 }
 
-export function originUrl(request) {
-  const forwardedHost = request.headers["x-forwarded-host"];
-  const host = Array.isArray(forwardedHost) ? forwardedHost[0] : forwardedHost || request.headers.host;
-  const protocol = request.headers["x-forwarded-proto"] || "http";
-  return `${protocol}://${host}`;
-}
-
 export function requiredEnv(name) {
   const value = process.env[name];
   if (!value) throw httpError(503, "Hosted service is not available right now.");
@@ -351,36 +344,6 @@ export const field = {
         return safe;
       }, {});
     };
-  },
-  anyJson({ optional = false, defaultValue, maxString = 10_000, maxDepth = 8 } = {}) {
-    const validate = (value, name, depth) => {
-      if (isMissing(value)) {
-        if (optional) return defaultValue;
-        throw httpError(400, `${name} is required.`);
-      }
-      if (typeof value === "string") {
-        const safe = cleanText(value);
-        if (safe.length > maxString) throw httpError(400, `${name} must be ${maxString} characters or fewer.`);
-        return safe;
-      }
-      if (typeof value === "number") {
-        if (!Number.isFinite(value)) throw httpError(400, `${name} must be a finite number.`);
-        return value;
-      }
-      if (typeof value === "boolean" || value === null) return value;
-      if (depth >= maxDepth) throw httpError(400, `${name} is nested too deeply.`);
-      if (Array.isArray(value)) return value.map((item, index) => validate(item, `${name}[${index}]`, depth + 1));
-      if (isPlainObject(value)) {
-        return Object.entries(value).reduce((safe, [key, entryValue]) => {
-          const safeKey = cleanText(key).trim();
-          if (!safeKey || safeKey.length > 120) throw httpError(400, `${name} contains an invalid key.`);
-          safe[safeKey] = validate(entryValue, `${name}.${safeKey}`, depth + 1);
-          return safe;
-        }, {});
-      }
-      throw httpError(400, `${name} must be JSON-compatible.`);
-    };
-    return (value, name) => validate(value, name, 0);
   },
 };
 

@@ -68,6 +68,10 @@ create index if not exists classloop_profiles_stripe_customer_id_idx
 create index if not exists classloop_pilot_feedback_owner_id_idx
   on public.classloop_pilot_feedback(owner_id);
 
+-- FUTURE SCHEMA: classloop_classes, classloop_class_memberships, classloop_publications,
+-- classloop_submissions and classloop_publication_versions (and their policies) are not read or
+-- written by the app yet. Sessions, publications and student submissions live in the
+-- classloop_workspace_state JSON. Their policies are kept tested so the tables are safe if adopted.
 create table if not exists public.classloop_classes (
   id uuid primary key default gen_random_uuid(),
   teacher_id uuid not null references auth.users(id) on delete cascade,

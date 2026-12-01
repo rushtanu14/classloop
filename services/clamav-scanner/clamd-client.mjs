@@ -49,7 +49,13 @@ async function clamdCommand({ host, port, timeoutMs, maxResponseBytes, write }) 
       chunks.push(Buffer.from(chunk));
       const combined = Buffer.concat(chunks);
       const terminator = combined.indexOf(0);
-      if (terminator >= 0) finish(null, sanitizedResponse(combined.subarray(0, terminator).toString("utf8")));
+      if (terminator < 0) return;
+      // sanitizedResponse throws on an empty or oversized reply; an uncaught throw here would kill the gateway.
+      try {
+        finish(null, sanitizedResponse(combined.subarray(0, terminator).toString("utf8")));
+      } catch (error) {
+        finish(error);
+      }
     });
     socket.once("error", () => finish(scannerError()));
     socket.once("close", () => {

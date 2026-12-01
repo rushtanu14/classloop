@@ -24,6 +24,12 @@ import {
 import { billingProfileFromRow, profilePatchColumns, profileSelectColumns } from "../server/backend/api/profile.js";
 import { isPaidPlan, manualProBillingProfileForEmail } from "../.test-build/src/cloud.js";
 
+// The owner grant list is a server env var read per call; nothing is granted while it is unset.
+assert.equal(manualProCustomerId("owner@classloop.test"), "", "An unset CLASSLOOP_MANUAL_PRO_EMAILS grants nobody");
+process.env.CLASSLOOP_MANUAL_PRO_EMAILS = " Owner@classloop.test , other-owner@classloop.test";
+assert.equal(manualProCustomerId("other-owner@classloop.test"), "manual_pro_other_owner_classloop_test");
+process.env.CLASSLOOP_MANUAL_PRO_EMAILS = "owner@classloop.test";
+
 function fakeSupabase({ matchedRows = 1, error = null } = {}) {
   const calls = [];
   return {
@@ -69,11 +75,11 @@ assert.equal(
   "Active Pro subscriptions with a Stripe customer should unlock paid features",
 );
 assert.deepEqual(
-  manualProBillingProfileForEmail(" RUSHILCPM02@gmail.com "),
+  manualProBillingProfileForEmail(" OWNER@classloop.test "),
   null,
   "The browser must never mint a paid entitlement from an email address",
 );
-assert.equal(isPaidPlan(manualProBillingProfileForEmail("rushilcpm02@gmail.com")), false, "Only the authenticated server profile may unlock a manual grant");
+assert.equal(isPaidPlan(manualProBillingProfileForEmail("owner@classloop.test")), false, "Only the authenticated server profile may unlock a manual grant");
 assert.equal(manualProBillingProfileForEmail("teacher@classloop.test"), null, "Other emails should not receive manual Pro");
 assert.equal(
   isPaidPlan({ tier: "pro", status: "trialing", customerId: "cus_trial" }),
@@ -293,8 +299,8 @@ assert.deepEqual(profile, {
   currentPeriodEnd: "2026-06-12T00:00:00.000Z",
 });
 
-assert.equal(manualProCustomerId("rushilcpm02@gmail.com"), "manual_pro_rushilcpm02_gmail_com");
-assert.equal(isManualProCustomerId("manual_pro_rushilcpm02_gmail_com"), true, "Manual Pro ids should be distinguishable from Stripe ids");
+assert.equal(manualProCustomerId("owner@classloop.test"), "manual_pro_owner_classloop_test");
+assert.equal(isManualProCustomerId("manual_pro_owner_classloop_test"), true, "Manual Pro ids should be distinguishable from Stripe ids");
 assert.deepEqual(manualProProfileColumns("teacher@classloop.test"), {}, "Non-owner emails should not get manual Pro columns");
 assert.match(
   profileSelectColumns,
@@ -303,15 +309,15 @@ assert.match(
 );
 assert.deepEqual(
   applyManualProGrantToRow({
-    email: "rushilcpm02@gmail.com",
+    email: "owner@classloop.test",
     plan_tier: "free",
     subscription_status: "not_configured",
   }),
   {
-    email: "rushilcpm02@gmail.com",
+    email: "owner@classloop.test",
     plan_tier: "pro",
     subscription_status: "active",
-    stripe_customer_id: "manual_pro_rushilcpm02_gmail_com",
+    stripe_customer_id: "manual_pro_owner_classloop_test",
     subscription_id: "manual_pro_owner_grant",
     current_period_end: null,
   },
@@ -319,14 +325,14 @@ assert.deepEqual(
 );
 assert.deepEqual(
   billingProfileFromRow({
-    email: "rushilcpm02@gmail.com",
+    email: "owner@classloop.test",
     plan_tier: "free",
     subscription_status: "not_configured",
   }),
   {
     tier: "pro",
     status: "active",
-    customerId: "manual_pro_rushilcpm02_gmail_com",
+    customerId: "manual_pro_owner_classloop_test",
     currentPeriodEnd: undefined,
   },
   "Hosted profile responses should expose manual Pro for Rushil's email",

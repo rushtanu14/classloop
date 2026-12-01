@@ -1,5 +1,5 @@
 import { createCipheriv, createDecipheriv, createHash, randomBytes, timingSafeEqual } from "node:crypto";
-import { loadIntegrationRecordDetails, mergeIntegrationDraftFields } from "./composio-detail-imports.js";
+import { loadIntegrationRecordDetails, mergeIntegrationDraftFields, rosterFromRows } from "./composio-detail-imports.js";
 import { classLoopComposioUserId, previewTeacherIntegration } from "./composio-runtime.js";
 import { httpError } from "./api/_shared.js";
 const SELECTION_PREFIX = "clsi1";
@@ -320,12 +320,13 @@ function firstText(record, paths, max) {
   }
   return "";
 }
-function titleFor(record, providerLabel) {
+function titleFor(record, providerLabel, occurredAt) {
   for (const path of TITLE_PATHS) {
     const title = firstText(record, [path], MAX_TITLE_CHARS);
     if (title && !PROVIDER_RESOURCE_NAME_PATTERN.test(title)) return title;
   }
-  return `${providerLabel} classroom record`;
+  // Records with only a resource path (e.g. Meet conference records) would otherwise all share one title.
+  return occurredAt ? `${providerLabel} classroom record · ${occurredAt.slice(0, 10)}` : `${providerLabel} classroom record`;
 }
 function validOccurredAt(value) {
   const safe = cleanString(value, 80);
@@ -527,20 +528,7 @@ function sheetRoster(record) {
   if (values.every((row) => row && typeof row === "object" && !Array.isArray(row))) {
     return values.map(rosterPerson).filter(Boolean);
   }
-  if (!values.every(Array.isArray)) return [];
-  const rows = values.slice(0, MAX_ROSTER_ITEMS + 1);
-  const header = rows[0].map((cell) => cleanString(cell, 80).toLowerCase());
-  const nameIndex = header.findIndex((cell) => /(?:student\s*)?name/.test(cell));
-  const emailIndex = header.findIndex((cell) => /e-?mail/.test(cell));
-  const hasHeader = nameIndex >= 0 || emailIndex >= 0;
-  return rows.slice(hasHeader ? 1 : 0).map((row) => {
-    const name = cleanString(row[nameIndex >= 0 ? nameIndex : 0], 120);
-    const rawEmail = cleanString(row[emailIndex >= 0 ? emailIndex : 1], 254);
-    const email = safeEmail(rawEmail);
-    if (rawEmail && !email) return null;
-    if (!name) return null;
-    return email ? { name, email } : { name };
-  }).filter(Boolean);
+  return rosterFromRows(values);
 }
 function rosterFor(record, integrationId) {
   let people = [];
@@ -596,9 +584,9 @@ function normalizeFields(record, integrationId, title) {
 }
 function candidateFor(record, integrationId) {
   const providerLabel = PROVIDER_LABELS[integrationId] ?? "Connected provider";
-  const title = titleFor(record, providerLabel);
-  const subtitle = firstText(record, SUBTITLE_PATHS, MAX_SUBTITLE_CHARS);
   const occurredAt = occurredAtFor(record);
+  const title = titleFor(record, providerLabel, occurredAt);
+  const subtitle = firstText(record, SUBTITLE_PATHS, MAX_SUBTITLE_CHARS);
   const fields = normalizeFields(record, integrationId, title);
   const availableFields = Object.keys(fields);
   return {
@@ -755,8 +743,9 @@ export async function previewIntegrationDraft(
     throw httpError(409, "The provider preview changed. Refresh the records and choose it again.");
   }
   const { candidates, truncated } = sanitizedCandidates(preview, integrationId);
-  const selected = candidates[selection.recordIndex];
-  if (!selected || !safeEqual(selected.fingerprint, selection.fingerprint)) {
+  // The fingerprint binds the record, so a new item arriving above it does not invalidate an unchanged pick.
+  const selected = candidates.find((candidate) => safeEqual(candidate.fingerprint, selection.fingerprint));
+  if (!selected) {
     throw httpError(409, "The selected provider record changed. Refresh the records and choose it again.");
   }
   const detailLoader = options.detailLoader ?? loadIntegrationRecordDetails;
@@ -768,6 +757,7 @@ export async function previewIntegrationDraft(
     {
       executeReadTool: options.executeReadTool,
       runtimeOptions: options.detailRuntimeOptions ?? options.previewOptions,
+      nowMs: Math.trunc(nowMs(options)),
     },
   );
   const fields = mergeIntegrationDraftFields(

@@ -69,7 +69,11 @@ import {
   type PreparedIntegrationImport,
 } from "./components/IntegrationImportWizard";
 import { FreeResourceSearch, type FreeLearningResource } from "./components/FreeResourceSearch";
-import { FilestackResourceUpload } from "./components/FilestackResourceUpload";
+import {
+  FilestackResourceUpload,
+  filestackHandleFromUrl,
+  removeUploadedResourceFile,
+} from "./components/FilestackResourceUpload";
 import {
   applyIntegrationDraftPatch,
   type IntegrationImportFormState,
@@ -2942,6 +2946,37 @@ function App() {
       billingProfile,
     }).catch(() => undefined);
   }, [accounts, auditLog, auth?.demo, billingProfile, classGroups, demoLoaded, draft, enqueueLocalStateWrite, personalMeetings, privacySettings, publicDemoOnly, rosterTemplates, sessions, sharedReady]);
+
+  // Delete a teacher's uploaded Filestack file once no session or draft of theirs references it any more.
+  const uploadedFileOwner =
+    filestackResourceUploadsEnabled && sharedReady && auth?.role === "teacher" && !auth.demo ? normalizeEmail(auth.email) : "";
+  // Tracked by handle and `${session.id}:${resource.id}`, so editing an uploaded resource's URL never deletes its file.
+  const uploadedFiles = useMemo(() => {
+    const handles = new Map<string, Set<string>>();
+    const keys = new Set<string>();
+    if (!uploadedFileOwner) return { handles, keys };
+    [...sessions, ...(draft ? [draft] : [])]
+      .filter((session) => sessionOwnerEmail(session) === uploadedFileOwner)
+      .forEach((session) =>
+        session.resources.forEach((resource) => {
+          const key = `${session.id}:${resource.id}`;
+          keys.add(key);
+          const handle = filestackHandleFromUrl(resource.url);
+          if (handle) handles.set(handle, (handles.get(handle) ?? new Set<string>()).add(key));
+        }),
+      );
+    return { handles, keys };
+  }, [draft, sessions, uploadedFileOwner]);
+  const previousUploadedFilesRef = useRef({ owner: "", files: uploadedFiles });
+  useEffect(() => {
+    const previous = previousUploadedFilesRef.current;
+    previousUploadedFilesRef.current = { owner: uploadedFileOwner, files: uploadedFiles };
+    if (!uploadedFileOwner || previous.owner !== uploadedFileOwner) return;
+    previous.files.handles.forEach((keys, handle) => {
+      if (uploadedFiles.handles.has(handle) || [...keys].some((key) => uploadedFiles.keys.has(key))) return;
+      removeUploadedResourceFile(handle, uploadedFileOwner);
+    });
+  }, [uploadedFileOwner, uploadedFiles]);
 
   useEffect(() => {
     const onHashChange = () => {

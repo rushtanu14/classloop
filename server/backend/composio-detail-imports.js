@@ -32,18 +32,27 @@ const PROVIDER_LABELS = Object.freeze({
   notion: "Notion",
 });
 
+// Strip markup on a bounded prefix first, then cut to max, so a long <style> block cannot crowd out the text.
+const MAX_PRE_STRIP_CHARS = 20_000;
+
 function cleanText(value, max = MAX_TEXT_CHARS) {
   if (typeof value !== "string") return "";
-  const bounded = value.length > max ? value.slice(0, max) : value;
+  const bound = Math.max(max, MAX_PRE_STRIP_CHARS);
+  const bounded = value.length > bound ? value.slice(0, bound) : value;
   return bounded
     .normalize("NFC")
     .replace(/<script\b[^>]*>[\s\S]*?<\/script>/gi, " ")
     .replace(/<style\b[^>]*>[\s\S]*?<\/style>/gi, " ")
-    .replace(/<[^>]+>/g, " ")
+    .replace(/<!--[\s\S]*?-->/g, " ")
+    .replace(/<![^>]*>/g, " ")
+    // Only real tags: plain text such as "a < b and c > d" keeps its words.
+    .replace(/<\/?[a-z][a-z0-9-]*(?:[\s/][^<>]*)?>/gi, " ")
     .replace(/&nbsp;/gi, " ")
-    .replace(/&amp;/gi, "&")
     .replace(/&lt;/gi, "<")
     .replace(/&gt;/gi, ">")
+    .replace(/&quot;/gi, '"')
+    .replace(/&#39;/g, "'")
+    .replace(/&amp;/gi, "&")
     .replace(/[\u0000-\u0008\u000B\u000C\u000E-\u001F\u007F]/g, "")
     .replace(/[ \t]+/g, " ")
     .replace(/\n{3,}/g, "\n\n")
@@ -166,23 +175,34 @@ function rosterFromItems(items) {
     .slice(0, MAX_ROSTER_ITEMS);
 }
 
-function rosterFromValues(data) {
-  const rows = firstArray(data, ["values", "rows"]);
-  if (!rows.length || !rows.every(Array.isArray)) return [];
+// Shared by list previews and detail reads so a roster fix lands in one place.
+export function rosterFromRows(rows) {
+  if (!Array.isArray(rows) || !rows.length || !rows.every(Array.isArray)) return [];
   const header = rows[0].map((cell) => cleanText(cell, 80).toLowerCase());
-  const nameIndex = header.findIndex((cell) => /(?:student\s*)?name/.test(cell));
+  const nameIndex = header.findIndex((cell) => /^(?:student|full)?\s*name\b/.test(cell));
+  const firstIndex = header.findIndex((cell) => /^(?:first|given)\s*name\b|^first$/.test(cell));
+  const lastIndex = header.findIndex((cell) => /^(?:last|family|sur)\s*name\b|^(?:last|surname)$/.test(cell));
   const emailIndex = header.findIndex((cell) => /e-?mail/.test(cell));
-  const hasHeader = nameIndex >= 0 || emailIndex >= 0;
+  const hasHeader = nameIndex >= 0 || firstIndex >= 0 || emailIndex >= 0;
   return rows
     .slice(hasHeader ? 1 : 0, MAX_ROSTER_ITEMS + (hasHeader ? 1 : 0))
     .map((row) => {
-      const name = cleanText(row[nameIndex >= 0 ? nameIndex : 0], 120);
-      const rawEmail = cleanText(row[emailIndex >= 0 ? emailIndex : 1], 254);
+      const name =
+        nameIndex < 0 && firstIndex >= 0
+          ? [row[firstIndex], lastIndex >= 0 ? row[lastIndex] : ""].map((cell) => cleanText(cell, 60)).filter(Boolean).join(" ")
+          : cleanText(row[nameIndex >= 0 ? nameIndex : 0], 120);
+      // Column B is an e-mail only when a header says so, or (headerless) when it looks like one.
+      const fallbackEmail = !hasHeader && String(row[1] ?? "").includes("@") ? row[1] : "";
+      const rawEmail = cleanText(emailIndex >= 0 ? row[emailIndex] : fallbackEmail, 254);
       const email = safeEmail(rawEmail);
       if ((!name && !email) || (rawEmail && !email)) return null;
       return email ? { name: name || email, email } : { name };
     })
     .filter(Boolean);
+}
+
+function rosterFromValues(data) {
+  return rosterFromRows(firstArray(data, ["values", "rows"]));
 }
 
 function safeUrl(value) {
@@ -222,18 +242,28 @@ function resourcesFromItems(items, fallbackTitle, paths) {
   return resources;
 }
 
-function noteLine(value, titlePaths, bodyPaths) {
+function extraValue(value) {
+  // Classroom sends dueDate as { year, month, day }.
+  if (value && typeof value === "object" && Number.isInteger(value.year) && Number.isInteger(value.month) && Number.isInteger(value.day)) {
+    return `${value.year}-${String(value.month).padStart(2, "0")}-${String(value.day).padStart(2, "0")}`;
+  }
+  return typeof value === "string" ? cleanText(value, 200) : "";
+}
+
+// bodyPaths are alternates (first non-empty wins); extraPaths (due dates, times, places) are all kept.
+function noteLine(value, titlePaths, bodyPaths, extraPaths = []) {
   const title = firstLabel(value, titlePaths, 300);
-  const body = firstText(value, bodyPaths, 1_500);
+  const extras = [...new Set(extraPaths.map((path) => extraValue(valueAt(value, path))).filter(Boolean))];
+  const body = [firstText(value, bodyPaths, 1_500), ...extras].filter(Boolean).join(" · ").slice(0, 1_500);
   if (title && body && title !== body) return `${title} — ${body}`;
   return title || body;
 }
 
-function noteLines(items, titlePaths, bodyPaths) {
+function noteLines(items, titlePaths, bodyPaths, extraPaths = []) {
   const notes = [];
   let chars = 0;
   for (const item of items.slice(0, MAX_DETAIL_ITEMS)) {
-    const line = noteLine(item, titlePaths, bodyPaths);
+    const line = noteLine(item, titlePaths, bodyPaths, extraPaths);
     if (!line || notes.includes(line)) continue;
     const remaining = MAX_NOTES_CHARS - chars;
     if (remaining <= 0) break;
@@ -377,7 +407,8 @@ export async function loadIntegrationRecordDetails(
       truncated = truncated || Boolean(result.truncated);
       return result.data ?? {};
     } catch (error) {
-      if (error?.statusCode === 409 || error?.statusCode === 401 || error?.statusCode === 403) throw error;
+      // A detail tool the operator left off the allowlist only loses optional details; binding and auth errors still abort.
+      if (error?.code !== "tool_disabled" && [401, 403, 409].includes(error?.statusCode)) throw error;
       warnings.push(genericWarning(integrationId));
       return null;
     }
@@ -399,7 +430,7 @@ export async function loadIntegrationRecordDetails(
       fields = mergeFields(fields, {
         roster: rosterFromItems(allArrays(students, ["students"])),
         notes: [
-          ...noteLines(allArrays(courseWork, ["courseWork", "course_work", "items"]), ["title", "name"], ["description", "dueDate"]),
+          ...noteLines(allArrays(courseWork, ["courseWork", "course_work", "items"]), ["title", "name"], ["description"], ["dueDate"]),
           ...noteLines(allArrays(materials, ["courseWorkMaterial", "courseWorkMaterials", "materials"]), ["title", "name"], ["description"]),
         ],
         resources: resourcesFromItems(
@@ -445,16 +476,20 @@ export async function loadIntegrationRecordDetails(
   } else if (integrationId === "googlecalendar") {
     const calendarId = firstIdentifier(record, ["id", "calendarId", "calendar_id"]);
     if (calendarId) {
+      // Without a window, orderBy=startTime returns the calendar's oldest events first.
+      const now = Number.isFinite(options.nowMs) ? options.nowMs : Date.now();
       const events = await run("GOOGLECALENDAR_EVENTS_LIST", {
         calendarId: String(calendarId),
         maxResults: 50,
         singleEvents: true,
         showDeleted: false,
         orderBy: "startTime",
+        timeMin: new Date(now - 14 * 24 * 60 * 60 * 1000).toISOString(),
+        timeMax: new Date(now + 30 * 24 * 60 * 60 * 1000).toISOString(),
       });
       const items = allArrays(events, ["items", "events"]);
       fields = mergeFields(fields, {
-        notes: noteLines(items, ["summary", "title"], ["description", "location", "start.dateTime", "start.date"]),
+        notes: noteLines(items, ["summary", "title"], ["description"], ["start.dateTime", "start.date", "location"]),
         resources: resourcesFromItems(items, "Calendar event", ["htmlLink", "html_link"]),
       });
     }
@@ -480,6 +515,14 @@ export async function loadIntegrationRecordDetails(
           page_size: 100,
         });
         entrySets.push(...allArrays(entries, ["transcriptEntries", "transcript_entries", "entries"]));
+      }
+      // shortcut: Meet entries name speakers only as conferenceRecords/.../participants/... resource paths, which are
+      // dropped; resolve them through a live-validated Meet participants read before claiming speaker attribution.
+      if (entrySets.length && !/^[^:\n]{1,120}: /m.test(transcriptFromEntries(entrySets))) {
+        warnings.push({
+          code: "speakers_unavailable",
+          message: "Google Meet did not return speaker names, so the transcript was imported without speakers. Check participation before publishing.",
+        });
       }
       fields = mergeFields(fields, {
         transcript: transcriptFromEntries(entrySets),
@@ -524,7 +567,7 @@ export async function loadIntegrationRecordDetails(
         showHidden: false,
       });
       fields = mergeFields(fields, {
-        notes: noteLines(allArrays(tasks, ["items", "tasks"]), ["title"], ["notes", "due", "status"]),
+        notes: noteLines(allArrays(tasks, ["items", "tasks"]), ["title"], ["notes"], ["due", "status"]),
       });
     }
   } else if (integrationId === "googleforms") {
@@ -553,7 +596,7 @@ export async function loadIntegrationRecordDetails(
       });
       fields = mergeFields(fields, {
         notes: [
-          ...noteLines(allArrays(assignments, ["assignments", "items"]), ["name", "title"], ["description", "due_at"]),
+          ...noteLines(allArrays(assignments, ["assignments", "items"]), ["name", "title"], ["description"], ["due_at"]),
           ...noteLines(allArrays(announcements, ["announcements", "items"]), ["title"], ["message", "body"]),
         ],
         resources: resourcesFromItems(

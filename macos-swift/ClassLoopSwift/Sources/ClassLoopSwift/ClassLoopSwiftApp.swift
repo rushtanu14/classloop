@@ -480,7 +480,6 @@ final class LocalDistServer {
   private let hostedProxyPaths: Set<String> = [
     "/api/cloud-state",
     "/api/profile",
-    "/api/billing/prepare-account",
     "/api/billing/checkout",
     "/api/billing/portal",
     "/api/integrations/connections",
@@ -490,6 +489,7 @@ final class LocalDistServer {
     "/api/free-resources",
     "/api/file-uploads/session",
     "/api/file-uploads/finalize",
+    "/api/file-uploads/remove",
     "/api/feedback",
   ]
 

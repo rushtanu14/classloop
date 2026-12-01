@@ -36,7 +36,6 @@ const hostedApiBaseUrl = (process.env.CLASSLOOP_PUBLIC_URL || process.env.VITE_C
 const hostedProxyPaths = new Set([
   "/api/cloud-state",
   "/api/profile",
-  "/api/billing/prepare-account",
   "/api/billing/checkout",
   "/api/billing/portal",
   "/api/integrations/connections",
@@ -46,6 +45,7 @@ const hostedProxyPaths = new Set([
   "/api/free-resources",
   "/api/file-uploads/session",
   "/api/file-uploads/finalize",
+  "/api/file-uploads/remove",
   "/api/feedback",
 ]);
 
@@ -358,7 +358,11 @@ function normalizeEmail(value) {
 }
 
 function studentEmail(student) {
-  return normalizeEmail(student.linkedAccountEmail || student.email);
+  // Same rule as the hosted sender: an explicitly unlinked student is not emailed at the roster address.
+  if (student && Object.prototype.hasOwnProperty.call(student, "linkedAccountEmail")) {
+    return normalizeEmail(student.linkedAccountEmail);
+  }
+  return normalizeEmail(student?.email);
 }
 
 function deliverableStudents(session) {
@@ -489,7 +493,8 @@ async function sendRecapEmails(session, options = {}) {
     throw error;
   }
 
-  const transporter = mailer.createTransport(config.transport);
+  // Same 10 s SMTP timeouts as the hosted sender, so an unreachable host fails fast instead of after two minutes.
+  const transporter = mailer.createTransport({ ...config.transport, connectionTimeout: 10_000, greetingTimeout: 10_000, socketTimeout: 10_000 });
   const recipients = [];
   const failed = [];
   const onlyEmails = new Set(

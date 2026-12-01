@@ -14,6 +14,13 @@ import { validateCloudWorkspaceStatePayload, validateEmailRecapPayload } from ".
 const EMAIL_RATE_LIMIT = { endpoint: "email-send-recaps", limit: 30, windowMs: 10 * 60 * 1000 };
 const EMAIL_USER_RATE_LIMIT = { endpoint: "email-send-recaps", limit: 10, windowMs: 10 * 60 * 1000 };
 const EMAIL_BODY_MAX_BYTES = 20_000;
+const MAX_RECIPIENTS_PER_SEND = 100;
+const MAX_STORED_TEXT = 500;
+const MAX_DELIVERY_LOGS = 500;
+// Fail fast on a slow or unreachable SMTP host instead of nodemailer's two-minute defaults.
+export const SMTP_TIMEOUTS = Object.freeze({ connectionTimeout: 10_000, greetingTimeout: 10_000, socketTimeout: 10_000 });
+// These mean the server or account is unusable, so every later student would fail the same way.
+const FATAL_SMTP_CODES = new Set(["EAUTH", "ECONNECTION", "ETIMEDOUT", "ESOCKET", "EDNS", "ECONNREFUSED"]);
 
 function normalizeEmail(value) {
   return String(value || "").trim().toLowerCase();
@@ -61,7 +68,7 @@ function skippedStudents(session) {
     : [];
 }
 
-function emailConfig() {
+export function emailConfig() {
   if (process.env.CLASSLOOP_SMTP_HOST) {
     const senderEmail = process.env.CLASSLOOP_NO_REPLY_EMAIL || process.env.CLASSLOOP_SMTP_FROM || process.env.CLASSLOOP_SMTP_USER;
     const senderName = process.env.CLASSLOOP_NO_REPLY_NAME || "ClassLoop";
@@ -145,42 +152,67 @@ function textForStudentEmail(session, student, includeAccessInstructions = false
     .join("\n");
 }
 
-async function sendRecapEmails(session, onlyRecipients, includeAccessInstructions = false) {
-  const config = emailConfig();
+export async function sendRecapEmails(
+  session,
+  onlyRecipients,
+  includeAccessInstructions = false,
+  { config = emailConfig(), createTransport = (options) => nodemailer.createTransport(options) } = {},
+) {
   if (!config.configured) {
     throw httpError(503, "Email delivery is not available right now.");
   }
   if (!config.from) {
     throw httpError(503, "Email delivery is not available right now.");
   }
+  // An explicit empty list must never mean "the whole roster".
+  if (Array.isArray(onlyRecipients) && onlyRecipients.length === 0) {
+    throw httpError(400, "Choose at least one student to email.");
+  }
 
-  const transporter = nodemailer.createTransport(config.transport);
   const onlyEmails = new Set((Array.isArray(onlyRecipients) ? onlyRecipients : []).map(normalizeEmail).filter(Boolean));
   const students = deliverableStudents(session).filter((student) => !onlyEmails.size || onlyEmails.has(studentEmail(student)));
   if (onlyEmails.size && !students.length) {
     throw httpError(400, "No matching recipients were found for this published session.");
   }
+  if (students.length > MAX_RECIPIENTS_PER_SEND) {
+    throw httpError(400, `Send recap emails to at most ${MAX_RECIPIENTS_PER_SEND} students at a time.`);
+  }
 
+  const transporter = createTransport({ ...config.transport, pool: true, maxConnections: 1, ...SMTP_TIMEOUTS });
   const recipients = [];
   const failed = [];
-  for (const student of students) {
-    const to = studentEmail(student);
-    try {
-      await transporter.sendMail({
-        from: config.from,
-        replyTo: config.replyTo,
-        to,
-        subject: `ClassLoop recap: ${session.title || "Session follow-up"}`,
-        text: textForStudentEmail(session, student, includeAccessInstructions),
-      });
-      recipients.push(to);
-    } catch (error) {
-      failed.push(`${to}: ${error.message}`);
+  try {
+    for (const [index, student] of students.entries()) {
+      const to = studentEmail(student);
+      try {
+        await transporter.sendMail({
+          from: config.from,
+          replyTo: config.replyTo,
+          to,
+          subject: `ClassLoop recap: ${session.title || "Session follow-up"}`,
+          text: textForStudentEmail(session, student, includeAccessInstructions),
+        });
+        recipients.push(to);
+      } catch (error) {
+        // Provider text (banners, quota and auth responses) stays in the server log, never in the client or state.
+        console.error("ClassLoop recap email failed:", {
+          name: error?.name,
+          code: error?.code,
+          responseCode: error?.responseCode,
+        });
+        failed.push(`${to}: delivery failed`);
+        if (FATAL_SMTP_CODES.has(error?.code)) {
+          students.slice(index + 1).forEach((rest) => failed.push(`${studentEmail(rest)}: not attempted`));
+          break;
+        }
+      }
     }
+  } finally {
+    transporter.close?.();
   }
 
   if (!recipients.length && failed.length) {
-    throw httpError(502, `No emails were sent. First failure: ${failed[0]}`);
+    throw httpError(502, "No emails were sent. Check the email delivery settings and try again.");
   }
 
   return {
@@ -196,6 +228,8 @@ export function markSessionEmailsSent(session, result) {
   // Recipients accumulate across sends; delivery is complete only when no deliverable student is left.
   const recipients = [...new Set([...(session.emailDelivery?.recipients ?? []), ...result.recipients].map(normalizeEmail))];
   const remaining = deliverableStudents(session).filter((student) => !recipients.includes(studentEmail(student)));
+  // Bounded to the workspace schema so recording a send can never fail validation after mail went out.
+  const failed = result.failed.slice(0, 500).map((entry) => String(entry).slice(0, MAX_STORED_TEXT));
   return {
     ...session,
     emailDelivery: {
@@ -204,8 +238,8 @@ export function markSessionEmailsSent(session, result) {
       sentAt: result.sentAt,
       recipients,
       skipped: result.skipped,
-      failed: result.failed,
-      lastError: result.failed.length ? result.failed[0] : undefined,
+      failed,
+      lastError: failed.length ? failed[0] : undefined,
     },
     deliveryLogs: [
       {
@@ -220,7 +254,7 @@ export function markSessionEmailsSent(session, result) {
         createdAt: result.sentAt,
       },
       ...(session.deliveryLogs ?? []),
-    ],
+    ].slice(0, MAX_DELIVERY_LOGS),
   };
 }
 
@@ -285,13 +319,19 @@ export default async function handler(request, response) {
     // Return the version written over the copy that was read, so a client that uploaded exactly that copy can stay in step.
     let savedUpdatedAt;
     try {
-      savedUpdatedAt = await saveWorkspaceState(supabase, user.id, user.email, withSessionEmailsSent(state, body.sessionId, result), updatedAt);
+      try {
+        savedUpdatedAt = await saveWorkspaceState(supabase, user.id, user.email, withSessionEmailsSent(state, body.sessionId, result), updatedAt);
+      } catch (error) {
+        if (error?.statusCode !== 409) throw error;
+        // Another device saved while mail was going out: record delivery on that copy instead of restoring ours.
+        const fresh = await loadWorkspaceState(supabase, user.id);
+        const freshState = withSessionEmailsSent(fresh.state, body.sessionId, result);
+        if (freshState) await saveWorkspaceState(supabase, user.id, user.email, freshState, fresh.updatedAt);
+      }
     } catch (error) {
-      if (error?.statusCode !== 409) throw error;
-      // Another device saved while mail was going out: record delivery on that copy instead of restoring ours.
-      const fresh = await loadWorkspaceState(supabase, user.id);
-      const freshState = withSessionEmailsSent(fresh.state, body.sessionId, result);
-      if (freshState) await saveWorkspaceState(supabase, user.id, user.email, freshState, fresh.updatedAt);
+      // The emails already went out: answering an error here would make the teacher resend to every student.
+      console.error("ClassLoop recap delivery could not be recorded:", { name: error?.name, code: error?.code, statusCode: error?.statusCode });
+      return json(response, 200, { ...result, recorded: false });
     }
 
     return json(response, 200, savedUpdatedAt ? { ...result, updatedAt: savedUpdatedAt, previousUpdatedAt: updatedAt } : result);

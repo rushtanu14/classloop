@@ -7,6 +7,7 @@ import {
   executeTeacherIntegrationReadTool,
   googleResourceId,
   integrationForId,
+  listTeacherConnections,
   previewPlanForIntegration,
   previewTeacherIntegration,
   requireTeacherIntegrationUser,
@@ -182,6 +183,33 @@ assert.equal(
 );
 assertThrowsStatus(() => googleResourceId("https://evil.example/document/d/abcdefghijk", "document"), 400, /valid/i);
 assertThrowsStatus(() => googleResourceId("", "document"), 400, /paste/i);
+assert.equal(
+  googleResourceId("https://docs.google.com/forms/d/1FormIdAbCdEfGhIjKlMn/edit", "form"),
+  "1FormIdAbCdEfGhIjKlMn",
+);
+// Published responder links carry an id the Forms API cannot read, so they get a clear 400 instead of a 502 later.
+assertThrowsStatus(
+  () => googleResourceId("https://docs.google.com/forms/d/e/1FAIpQLSdAbCdEfGhIjKl/viewform", "form"),
+  400,
+  /edit link/i,
+);
+assertThrowsStatus(() => googleResourceId("https://docs.google.com/forms/e/1FAIpQLSdAbCdEfGhIjKl/viewform", "form"), 400, /edit link/i);
+
+// No connector configured: an empty list, without building a Composio client (which would need an API key).
+assert.deepEqual(await listTeacherConnections(teacher, { env: {} }), []);
+// A missing public URL surfaces as the configuration 503, not a transient-looking 502.
+await assert.rejects(
+  connectTeacherIntegration(teacher, "zoom", {
+    env: { COMPOSIO_ZOOM_AUTH_CONFIG_ID: "ac_zoom" },
+    composio: {
+      connectedAccounts: {
+        list: async () => ({ items: [] }),
+        link: async () => ({ redirectUrl: "https://connect.composio.dev/link/lk_test" }),
+      },
+    },
+  }),
+  (error) => error.statusCode === 503 && /callback is not configured/i.test(error.message),
+);
 
 assert.deepEqual(validateIntegrationConnectPayload({ integrationId: "zoom" }), { integrationId: "zoom" });
 assertThrowsStatus(
@@ -217,6 +245,13 @@ assert.equal(sanitizedPrototypePayload.data.safe, "yes");
 assert.equal(Object.hasOwn(sanitizedPrototypePayload.data, "__proto__"), false);
 assert.equal(Object.hasOwn(sanitizedPrototypePayload.data, "constructor"), false);
 assert.equal({}.polluted, undefined, "Provider payloads must not mutate object prototypes.");
+// A has-more signal marks the preview truncated even though the token itself stays redacted.
+for (const pageKey of ["nextPageToken", "next_page_token", "@odata.nextLink", "next_cursor"]) {
+  const paged = sanitizeComposioPreviewData({ items: [{ title: "One" }], [pageKey]: "opaque-cursor" });
+  assert.equal(paged.truncated, true, pageKey);
+}
+assert.equal(sanitizeComposioPreviewData({ items: [], next_page_token: "" }).truncated, false, "Zoom sends an empty token when done");
+assert.equal(sanitizeComposioPreviewData({ items: [{ title: "One" }] }).truncated, false);
 const oversized = sanitizeComposioPreviewData({
   items: Array.from({ length: 80 }, (_, index) => ({ index, value: "x".repeat(5_000) })),
 });

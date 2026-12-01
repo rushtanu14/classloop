@@ -154,7 +154,6 @@ function verifyDesktopAndHostedSecurity() {
   const composioImportPreview = readText("server/backend/api/integrations/import-preview.js");
   const gmailVerifier = readText("scripts/verify-gmail-delivery.mjs");
   const checkout = readText("server/backend/api/billing/checkout.js");
-  const prepareAccount = readText("server/backend/api/billing/prepare-account.js");
   const portal = readText("server/backend/api/billing/portal.js");
   const webhook = readText("server/backend/api/billing/webhook.js");
   const keepalive = readText("server/backend/api/ops/supabase-keepalive.js");
@@ -244,10 +243,6 @@ function verifyDesktopAndHostedSecurity() {
     ["billing checkout has IP rate limiting", checkout, /assertIpRateLimit\(request, response/],
     ["billing checkout has user rate limiting", checkout, /CHECKOUT_USER_RATE_LIMIT/],
     ["billing checkout validates schema", checkout, /validateCheckoutPayload/],
-    ["billing prepare account has IP rate limiting", prepareAccount, /assertIpRateLimit\(request, response/],
-    ["billing prepare account validates schema", prepareAccount, /validateBillingAccountPayload/],
-    ["billing prepare account is guarded legacy flow", prepareAccount, /Create and confirm your ClassLoop account before checkout/],
-    ["billing prepare account returns conflict instead of creating accounts", prepareAccount, /json\(response,\s*409/],
     [
       "pending Supabase email confirmation is not a successful cloud session",
       cloudSource,
@@ -297,9 +292,6 @@ function verifyDesktopAndHostedSecurity() {
   checks.forEach(([label, source, pattern]) => {
     if (!pattern.test(source)) fail(`Missing security control: ${label}`);
   });
-  if (/supabase\.auth\.admin\.createUser|email_confirm:\s*true/.test(prepareAccount)) {
-    fail("Billing prepare account must not silently create or confirm cloud accounts.");
-  }
   const pendingConfirmationResults = Array.from(
     cloudSource.matchAll(/\{[^{}]*code:\s*"email_confirmation_required"[^{}]*\}/g),
     (match) => match[0],

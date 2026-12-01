@@ -312,7 +312,7 @@ test.describe("WCAG-targeted accessibility checks", () => {
     await expectContrast(page, [".primary-button", ".theme-option.selected strong"]);
   });
 
-  test("layout regressions: roster rows, analytics bars, approve switches, dialogs and sticky navigation", async ({ page }, testInfo) => {
+  test("layout regressions: roster rows, preview editor, analytics bars, approve switches and sticky navigation", async ({ page }, testInfo) => {
     test.skip(testInfo.project.name !== "chromium", "Layout regressions run once on desktop.");
     await signIn(page, "teacher");
 
@@ -343,10 +343,21 @@ test.describe("WCAG-targeted accessibility checks", () => {
     });
     await expect(page.locator(".analytics-bar-row i").first()).not.toHaveCSS("background-image", "none");
 
-    // Class roster rows reflow instead of overflowing on tablets and phones.
+    // Publish preview: the per-student editor fits its panel, so "Add task" is reachable (it used to overflow).
+    await page.goto("/#/review");
+    await page.getByRole("button", { name: /preview and publish/i }).click();
+    await page.locator(".preview-diff-row").nth(1).click();
+    const editor = page.locator(".student-visible-editor").first();
+    await expect.poll(() => editor.evaluate((node) => node.scrollWidth <= node.clientWidth + 1)).toBe(true);
+
+    // Saved roster rows (no attendance column) reflow instead of overflowing on tablets and phones.
+    await page.getByRole("button", { name: /publish to students/i }).click();
+    const rosterDialog = page.getByRole("dialog", { name: /save this roster/i });
+    await rosterDialog.getByLabel(/roster name/i).fill("Layout check roster");
+    await rosterDialog.getByRole("button", { name: /save roster/i }).click();
     for (const width of [1024, 768, 390]) {
       await page.setViewportSize({ width, height: 900 });
-      await page.goto("/#/classes");
+      await page.goto("/#/rosters");
       const list = page.locator(".roster-editor-list").first();
       await expect(list).toBeVisible();
       await expect.poll(() => list.evaluate((node) => node.scrollWidth <= node.clientWidth + 1)).toBe(true);

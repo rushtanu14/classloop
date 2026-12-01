@@ -6,6 +6,7 @@ import { assertCronAuthorization } from "../server/backend/api/ops/supabase-keep
 import { assertIpRateLimit, httpError, readJsonBody, sendApiError } from "../server/backend/api/_shared.js";
 import {
   cloudStateReadResponse,
+  createCloudStateHandler,
   expectedUpdatedAtFromRequest,
   writeWorkspaceState,
 } from "../server/backend/api/cloud-state.js";
@@ -250,6 +251,23 @@ assert.deepEqual(
     },
   },
   "Billing portal sessions should open Stripe's direct cancellation flow for the authenticated subscription.",
+);
+for (const subscription_status of ["past_due", "unpaid", "incomplete", "paused"]) {
+  assert.deepEqual(
+    billingPortalSessionOptions(
+      { stripe_customer_id: "cus_verified", subscription_id: "sub_verified", subscription_status },
+      "https://classloop.test/",
+    ),
+    { customer: "cus_verified", return_url: "https://classloop.test/#/billing" },
+    `A ${subscription_status} subscription opens the portal to update payment, not a cancellation flow.`,
+  );
+}
+assert.ok(
+  billingPortalSessionOptions(
+    { stripe_customer_id: "cus_verified", subscription_id: "sub_verified", subscription_status: "active" },
+    "https://classloop.test/",
+  ).flow_data,
+  "An active subscription still opens the cancellation flow.",
 );
 assertThrowsStatus(
   () => billingPortalSessionOptions({ stripe_customer_id: "", subscription_id: "" }, "https://classloop.test"),
@@ -852,6 +870,82 @@ assert.deepEqual(
   "Cloud GET returns the version in the body because the desktop proxies drop custom response headers.",
 );
 assert.deepEqual(cloudStateReadResponse(null), { state: null, updatedAt: null });
+
+// Multi-device cloud sync is Pro: Free uploads get 403, Pro uploads succeed, and GET stays open for downloads.
+function fakeCloudStateSupabase(profileRow) {
+  const workspace = fakeWorkspaceTable({
+    owner_id: "cloud-user",
+    state: validWorkspaceState,
+    updated_at: "2026-07-27T12:00:00.000Z",
+  });
+  return {
+    workspace,
+    client: {
+      from(name) {
+        if (name === "classloop_profiles") {
+          return {
+            select: () => ({ eq: () => ({ maybeSingle: async () => ({ data: profileRow, error: null }) }) }),
+          };
+        }
+        if (name === "classloop_workspace_state") {
+          return {
+            ...workspace.client.from(name),
+            select: () => ({
+              eq: () => ({
+                maybeSingle: async () => ({ data: workspace.table.row, error: null }),
+              }),
+            }),
+          };
+        }
+        throw new Error(`Unexpected table ${name}`);
+      },
+    },
+  };
+}
+async function callCloudState(profileRow, method, email = authenticatedOwnerEmail) {
+  const fake = fakeCloudStateSupabase(profileRow);
+  const handler = createCloudStateHandler({
+    authenticate: async () => ({ supabase: fake.client, user: { id: "cloud-user", email } }),
+  });
+  const response = mockResponse();
+  const request = mockRequest({ method, body: method === "PUT" ? validWorkspaceState : undefined });
+  request.url = "/api/cloud-state?expectedUpdatedAt=2026-07-27T12%3A00%3A00.000Z";
+  await handler(request, response);
+  return { response, writes: fake.workspace.table.writes };
+}
+const freeProfileRow = {
+  email: authenticatedOwnerEmail,
+  role: "teacher",
+  plan_tier: "free",
+  subscription_status: "not_configured",
+  stripe_customer_id: null,
+  subscription_id: null,
+};
+const proProfileRow = {
+  ...freeProfileRow,
+  plan_tier: "pro",
+  subscription_status: "active",
+  stripe_customer_id: "cus_verified",
+  subscription_id: "sub_verified",
+};
+const freeUpload = await callCloudState(freeProfileRow, "PUT");
+assert.equal(freeUpload.response.statusCode, 403, "Free accounts cannot upload to cloud sync");
+assert.match(freeUpload.response.json().error, /Cloud sync is a Pro feature/);
+assert.equal(freeUpload.writes.length, 0, "A rejected Free upload must not touch the cloud copy");
+const pastDueUpload = await callCloudState({ ...proProfileRow, subscription_status: "past_due" }, "PUT");
+assert.equal(pastDueUpload.response.statusCode, 403, "A past-due subscription does not unlock cloud uploads");
+const proUpload = await callCloudState(proProfileRow, "PUT");
+assert.equal(proUpload.response.statusCode, 200, "Pro accounts can upload to cloud sync");
+assert.equal(proUpload.writes.length, 1);
+const manualProUpload = await callCloudState(
+  { ...freeProfileRow, email: "rushilcpm02@gmail.com" },
+  "PUT",
+  "rushilcpm02@gmail.com",
+);
+assert.equal(manualProUpload.response.statusCode, 200, "The server-owned manual-Pro grant unlocks cloud uploads");
+const freeDownload = await callCloudState(freeProfileRow, "GET");
+assert.equal(freeDownload.response.statusCode, 200, "A Free or downgraded account can still download its cloud copy");
+assert.deepEqual(freeDownload.response.json().state, validWorkspaceState);
 
 const deliverySession = validCloudSession({
   students: [

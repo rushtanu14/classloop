@@ -154,18 +154,6 @@ export function IntegrationImportWizard({
     if (connected && step === "connect") setStep("choose");
   }, [connected, step]);
 
-  useEffect(() => {
-    setStep(connection?.connected ? "choose" : "connect");
-    setQuery("");
-    setRecords([]);
-    setSelectedRecordKey("");
-    setPatch(null);
-    setDecisions(null);
-    setError("");
-    setStatus("");
-    setTruncated(false);
-  }, [toolkit.id]);
-
   const availableFields = useMemo(
     () =>
       patch
@@ -304,7 +292,7 @@ export function IntegrationImportWizard({
         })}
       </ol>
 
-      {step === "connect" && (
+      {(step === "connect" || (step === "choose" && !connected)) && (
         <div className="integration-flow-body">
           {!toolkit.authConfigured ? (
             <div className="integration-admin-setup" data-testid="integration-admin-setup">
@@ -355,7 +343,12 @@ export function IntegrationImportWizard({
               <span>{queryField.label}</span>
               <input
                 value={query}
-                onChange={(event) => setQuery(event.target.value.slice(0, 240))}
+                onChange={(event) => {
+                  setQuery(event.target.value.slice(0, 240));
+                  // Each selection key is issued for the query that listed it, so an edited query needs a fresh list.
+                  setRecords([]);
+                  setSelectedRecordKey("");
+                }}
                 maxLength={240}
                 placeholder={queryField.placeholder}
               />

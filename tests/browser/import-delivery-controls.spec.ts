@@ -23,6 +23,8 @@ type DeliveryMock = {
   cloudWrites: CloudWrite[];
   failingRecipients: Set<string>;
   deliveryVersions: string[];
+  // Hosted recap email sends from the cloud copy, and cloud sync uploads are Pro-only.
+  plan: "free" | "pro";
 };
 
 const cloudAccessToken = "import-delivery-playwright-access-token";
@@ -121,7 +123,13 @@ async function seedAndSignInTeacher(page: Page, name: string, email: string, pas
 }
 
 async function mockConfiguredEmailDelivery(page: Page, teacherEmail: string): Promise<DeliveryMock> {
-  const mock: DeliveryMock = { emailRequests: [], cloudWrites: [], failingRecipients: new Set(), deliveryVersions: [] };
+  const mock: DeliveryMock = {
+    emailRequests: [],
+    cloudWrites: [],
+    failingRecipients: new Set(),
+    deliveryVersions: [],
+    plan: "pro",
+  };
   const { emailRequests } = mock;
   let remote: { state: { sessions: Array<{ id: string; status: string }> }; updatedAt: string } | null = null;
   let versionCounter = 0;
@@ -161,7 +169,10 @@ async function mockConfiguredEmailDelivery(page: Page, teacherEmail: string): Pr
       body: JSON.stringify({
         email: teacherEmail,
         role: "teacher",
-        billingProfile: { tier: "free", status: "not_configured" },
+        billingProfile:
+          mock.plan === "pro"
+            ? { tier: "pro", status: "active", customerId: "cus_delivery_playwright" }
+            : { tier: "free", status: "not_configured" },
         noTrainingOnStudentData: true,
       }),
     });
@@ -270,6 +281,7 @@ test("uploads a transcript file, resolves speakers, publishes, and sends selecte
   const anaEmail = `ana-${runId}@classloop.test`;
   const delivery = await mockConfiguredEmailDelivery(page, teacherEmail);
   const { emailRequests } = delivery;
+  delivery.plan = "free";
   await seedAndSignInTeacher(
     page,
     `Delivery Teacher ${runId}`,
@@ -358,6 +370,20 @@ Ms. Rivera: Homework for Friday is the short reflection.`;
   await expect(page.getByText(/Gmail SMTP is ready/i)).toBeVisible();
   await expect(page.getByText(/Sender details stay private on the server/i)).toBeVisible();
 
+  // A Free account gets a clear Pro message instead of a failed cloud upload, and nothing is sent.
+  const sendRecapButton = page.getByRole("button", { name: /send recap emails/i });
+  await expect(sendRecapButton).toBeEnabled();
+  await sendRecapButton.click();
+  await expect(page.getByText(/No recap emails were sent.*cloud sync is a Pro feature/i)).toBeVisible();
+  expect(emailRequests).toHaveLength(0);
+  expect(delivery.cloudWrites).toHaveLength(0);
+  // The upgrade action leads to Plan options, which re-reads the server plan.
+  delivery.plan = "pro";
+  await page.getByRole("button", { name: /^see pro plan$/i }).click();
+  await expect(page.getByRole("button", { name: /^unsubscribe$/i })).toBeVisible({ timeout: 15_000 });
+  await page.goBack();
+  await expect(page.getByText(/one-click student delivery/i)).toBeVisible();
+
   const recipientList = page.locator('[aria-label="Email recap recipients"]');
   const mayaRecipient = recipientList.locator("label").filter({ hasText: mayaEmail }).getByRole("checkbox");
   const jordanRecipient = recipientList.locator("label").filter({ hasText: jordanEmail }).getByRole("checkbox");
@@ -372,7 +398,6 @@ Ms. Rivera: Homework for Friday is the short reflection.`;
 
   // First send: Jordan is held back and Ana's mailbox rejects the message.
   delivery.failingRecipients.add(anaEmail);
-  const sendRecapButton = page.getByRole("button", { name: /send recap emails/i });
   await expect(sendRecapButton).toBeEnabled();
   await sendRecapButton.click();
   await expect.poll(() => emailRequests.length).toBe(1);

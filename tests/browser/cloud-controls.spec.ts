@@ -243,9 +243,14 @@ async function fulfillJson(route: Route, body: unknown, status = 200) {
   });
 }
 
-// Mirrors server/backend/api/cloud-state.js: GET returns { state, updatedAt }; PUT is a compare-and-swap on
-// ?expectedUpdatedAt and answers 409 when the cloud copy moved on (or exists when no version was sent).
-async function mockCloudBackend(page: Page, email: string, remote: CloudCopy | null): Promise<CloudMock> {
+// Mirrors server/backend/api/cloud-state.js: GET returns { state, updatedAt }; PUT is Pro-only (403 for Free) and a
+// compare-and-swap on ?expectedUpdatedAt that answers 409 when the cloud copy moved on (or exists when no version was sent).
+async function mockCloudBackend(
+  page: Page,
+  email: string,
+  remote: CloudCopy | null,
+  { plan = "pro" }: { plan?: "free" | "pro" } = {},
+): Promise<CloudMock> {
   const mock: CloudMock = {
     tokenRequests: 0,
     cloudStateCalls: [],
@@ -300,7 +305,10 @@ async function mockCloudBackend(page: Page, email: string, remote: CloudCopy | n
     await fulfillJson(route, {
       email,
       role: "teacher",
-      billingProfile: { tier: "free", status: "not_configured" },
+      billingProfile:
+        plan === "pro"
+          ? { tier: "pro", status: "active", customerId: "cus_cloud_controls" }
+          : { tier: "free", status: "not_configured" },
       noTrainingOnStudentData: true,
     });
   });
@@ -328,6 +336,11 @@ async function mockCloudBackend(page: Page, email: string, remote: CloudCopy | n
       return;
     }
 
+    if (plan !== "pro") {
+      call.status = 403;
+      await fulfillJson(route, { error: "Cloud sync is a Pro feature." }, 403);
+      return;
+    }
     const stale = mock.remote
       ? !expectedUpdatedAt || Date.parse(expectedUpdatedAt) !== Date.parse(mock.remote.updatedAt)
       : Boolean(expectedUpdatedAt);
@@ -604,6 +617,55 @@ test.describe("Cloud workspace controls", () => {
     const write = cloud.cloudStateCalls.find((call) => call.method === "PUT");
     expect(write).toMatchObject({ status: 200 });
     expect((write?.body?.sessions as Array<{ id: string }>).map((session) => session.id)).toEqual([recent.id]);
+  });
+
+  test("Free accounts can download their cloud copy, but uploads and delete-sync are Pro-only", async ({ page }) => {
+    const runId = Date.now().toString(36);
+    const email = `cloud-free-${runId}@classloop.test`;
+    const password = `cloud-free-password-${runId}`;
+    const localSession = minimalSession("session-free-delete", email, `Free delete ${runId}`);
+    const cloudClassName = `Free cloud class ${runId}`;
+    await page.addInitScript(() => {
+      (window as Window & { __CLASSLOOP_TEST_AUTO_CLOUD__?: boolean }).__CLASSLOOP_TEST_AUTO_CLOUD__ = true;
+    });
+    const cloud = await mockCloudBackend(
+      page,
+      email,
+      { state: remoteWorkspace(email, { classes: [cloudClassName] }), updatedAt: "2026-07-28T18:30:00.000Z" },
+      { plan: "free" },
+    );
+    await resetAndSeedLocalTeacher(page, {
+      email,
+      password,
+      localClassName: `Free local class ${runId}`,
+      localSessions: [localSession],
+    });
+    await openPlanOptions(page);
+    await expect(page.getByText(`Connected as ${email}`)).toBeVisible({ timeout: 15_000 });
+    await expect(page.getByText(/Cloud sync is a Pro feature/i)).toBeVisible();
+    await expect(page.getByRole("button", { name: /^upgrade to pro$/i })).toBeVisible();
+    let controls = await openCloudControls(page);
+    await expect(controls.getByRole("button", { name: /Upload this device/i })).toBeDisabled();
+
+    // Deleting a session on a Free account must not try to edit the cloud copy.
+    await page.goto(`/#/report?session=${localSession.id}`);
+    await expect(page.getByRole("heading", { name: localSession.title })).toBeVisible();
+    const deleteConfirm = handleNextConfirm(page, "accept");
+    await page.getByRole("button", { name: /^delete session$/i }).click();
+    await expect(deleteConfirm).resolves.toMatch(/Delete "Free delete/);
+    await expect(page.getByText(/could not update the cloud copy/i)).toHaveCount(0);
+
+    // A downgraded or Free account can still pull its existing cloud copy.
+    await openPlanOptions(page);
+    controls = await openCloudControls(page);
+    const downloadConfirm = handleNextConfirm(page, "accept");
+    await controls.getByRole("button", { name: /Download cloud copy/i }).click();
+    await expect(downloadConfirm).resolves.toMatch(/Replace this account's local workspace/i);
+    await expect(page.getByText("Downloaded this account's cloud workspace to this device.")).toBeVisible();
+    await page.getByRole("button", { name: /^classes$/i }).click();
+    await expect(page.getByText(cloudClassName, { exact: true })).toBeVisible();
+    expect(cloud.cloudStateCalls.filter((call) => call.method === "PUT")).toEqual([]);
+    expect(cloud.cloudStateCalls.filter((call) => call.method === "GET")).toHaveLength(1);
   });
 
   test("disconnected users can only start cloud login from the main sign-in page", async ({ page }) => {

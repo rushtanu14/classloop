@@ -146,6 +146,15 @@ export function mergeOwnerCloudWorkspaceState<T extends OwnerWorkspaceShape>(
   };
 }
 
+// The device has one draft slot: a cloud draft is not loaded over another local account's draft.
+export function cloudDraftSkippedForForeignLocalDraft(
+  localState: Pick<OwnerWorkspaceShape, "draft">,
+  cloudState: Partial<Pick<OwnerWorkspaceShape, "draft">>,
+  ownerEmail: string,
+) {
+  return Boolean(cloudState.draft && localState.draft && !belongsToOwner(localState.draft, normalizeOwnerEmail(ownerEmail)));
+}
+
 export function parseCloudWorkspaceResponse<T extends object>(
   value: Partial<T> | { state: Partial<T>; updatedAt?: string } | null,
 ): { state: Partial<T>; updatedAt?: string } | null {

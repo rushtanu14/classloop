@@ -4,6 +4,8 @@ import { createStripeClient } from "./stripe-client.js";
 
 const PORTAL_RATE_LIMIT = { endpoint: "billing-portal", limit: 30, windowMs: 10 * 60 * 1000 };
 const PORTAL_USER_RATE_LIMIT = { endpoint: "billing-portal", limit: 20, windowMs: 10 * 60 * 1000 };
+// A failed renewal needs the payment-method screen, not a cancellation; the server decides from the stored status.
+const paymentAttentionStatuses = new Set(["past_due", "unpaid", "incomplete", "paused"]);
 
 export function billingPortalSessionOptions(profile = {}, baseUrl = "") {
   const profileRow = profile ?? {};
@@ -15,12 +17,14 @@ export function billingPortalSessionOptions(profile = {}, baseUrl = "") {
   if (isManualProCustomerId(customerId)) {
     throw httpError(400, "Pro is enabled as included access for this account, so there is no Stripe subscription to cancel.");
   }
+  const normalizedBaseUrl = String(baseUrl).replace(/\/+$/, "");
+  const billingReturnUrl = `${normalizedBaseUrl}/#/billing`;
+  if (paymentAttentionStatuses.has(profileRow.subscription_status)) {
+    return { customer: customerId, return_url: billingReturnUrl };
+  }
   if (!subscriptionId || isManualProCustomerId(subscriptionId)) {
     throw httpError(400, "No active Stripe subscription is attached to this account.");
   }
-
-  const normalizedBaseUrl = String(baseUrl).replace(/\/+$/, "");
-  const billingReturnUrl = `${normalizedBaseUrl}/#/billing`;
   return {
     customer: customerId,
     return_url: billingReturnUrl,
@@ -47,7 +51,7 @@ export default async function handler(request, response) {
     const stripe = createStripeClient();
     const { data: profile, error } = await supabase
       .from("classloop_profiles")
-      .select("stripe_customer_id, subscription_id")
+      .select("stripe_customer_id, subscription_id, subscription_status")
       .eq("id", user.id)
       .maybeSingle();
     if (error) throw error;

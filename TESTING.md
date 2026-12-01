@@ -46,10 +46,11 @@
 - **Backup / Restore**: The same smoke backs up the encrypted data file, restores it after corruption, relaunches ClassLoop, and verifies the restored session is readable.
 
 ### Hosted Auth / Cloud Sync Tests
-- **Supabase Auth State**: `npm run test:cloud` covers signed-out, signed-in, logout, token-expired, and credential-absent states without requiring live Supabase credentials.
+- **Supabase Auth State**: `npm run test:cloud` covers signed-out, signed-in, expired-token, offline sign-in (`network_error`), and credential-absent states without requiring live Supabase credentials.
 - **Credential-Absent Desktop Mode**: The cloud test verifies missing `VITE_SUPABASE_URL`/`VITE_SUPABASE_ANON_KEY` produces graceful hosted-sync messages while local/desktop state remains usable.
-- **Conflict Resolution**: The cloud test verifies newer remote snapshots win, newer local snapshots win, and same/missing timestamps preserve local edits instead of silently overwriting.
-- **Network Loss / Offline Queue**: The cloud test verifies mutating cloud sync requests are queueable, duplicate queued writes are deduped, successful queue flushes are removed, and failed flushes remain queued with incremented attempts.
+- **Conflict Detection**: Cloud writes are compare-and-swap. The cloud test verifies GET exposes the cloud version, PUT sends the version it replaces, and a 409 surfaces as a conflict the UI asks about; `npm run test:security` verifies the server rejects stale and blind writes.
+- **Network Loss**: Nothing is queued for replay. The cloud test verifies an unreachable server or a failed token refresh reports a connection message, and that the legacy plaintext offline queue is cleared on sign-in and sign-out.
+- **Pro-only Sync**: `npm run test:security` verifies cloud uploads return 403 for Free and past-due accounts, succeed for Pro and manual-Pro accounts, and that downloads stay open after a downgrade.
 
 ### Entitlement Gate Tests
 - **Free / Paid Boundaries**: `npm run test:entitlements` verifies Free, paid active Pro, trialing, past-due, canceled, unpaid, paused, and incomplete subscription states map to the right feature access. Trialing/no-payment states stay locked until Stripe reports an accepted payment.
@@ -66,7 +67,7 @@
 ### Security / Secrets / Legal Baseline
 - **Local Data Tracking**: `npm run test:security` verifies `.env.local`, `.classloop-data.json`, `.classloop-storage-key`, and legacy local data files are ignored and not tracked.
 - **Secret Scanning**: The same script scans tracked text files for high-confidence Stripe, OpenAI, GitHub, private-key, and non-empty server-secret env assignments.
-- **Storage Hardening**: The script verifies browser data uses `classloop:secure:*` AES-GCM storage keys, demo data is filtered before persistence, and the cloud offline queue is ClassLoop-namespaced.
+- **Storage Hardening**: The script verifies browser data uses `classloop:secure:*` AES-GCM storage keys, demo data is filtered before persistence, and the legacy cloud offline queue is only ever cleared, never written or read.
 - **Desktop / Hosted Boundaries**: The script verifies prompt-free desktop AES-GCM state encryption, restrictive desktop data permissions, trusted-origin local APIs, local API rate limiting, server-side email session lookup, Supabase auth requirements, Stripe webhook signature verification, and workspace RLS markers.
 - **Public API Hardening**: `tests/api-security.test.mjs`, run through `npm run test:security`, verifies IP rate limiting, `Retry-After`/`RateLimit-*` headers, strict schema rejection for feedback/profile/cloud-state/checkout payloads, JSON content-type enforcement, safe 500 error copy, and rejection of client-submitted entitlement fields.
 - **Logging / Legal Baseline**: The script blocks runtime debug/info logs and requires [LEGAL.md](LEGAL.md) plus public privacy, Terms, EULA, and Support copy to cover Terms, Privacy, EULA, support, retention, local encryption, no-training posture, demo-only signup boundaries, school-safety expectations, and child-appropriate safety. It also asserts broad school/district hosted use still needs final legal review and hosted retention/deletion SLAs.

@@ -68,13 +68,29 @@ export type ImportDraftInput = {
 
 export type TranscriptTextFile = {
   name?: string;
+  size?: number;
   text: () => Promise<string>;
 };
 
 const avatarColors = ["#f59e0b", "#0ea5e9", "#8b5cf6", "#10b981", "#ef4444", "#14b8a6", "#6366f1", "#d946ef"];
 
+// Below the 3.5 MB cloud-state body limit, so an imported session can still sync; a stray log would freeze the tab.
+export const transcriptFileMaxBytes = 2_000_000;
+
 export async function readTranscriptFileText(file: TranscriptTextFile) {
+  if ((file.size ?? 0) > transcriptFileMaxBytes) {
+    throw new Error(
+      `${file.name || "That file"} is larger than 2 MB. Choose the meeting transcript (.txt, .vtt, or .srt) or paste the transcript text.`,
+    );
+  }
   return file.text();
+}
+
+// A todo or in-progress follow-up counts as overdue once its YYYY-MM-DD due date is before the teacher's local today.
+export function isFollowUpOverdue(followUp: Pick<StudentFollowUp, "status" | "dueDate">, today = toDateInput(new Date())) {
+  if (followUp.status === "overdue") return true;
+  if (followUp.status !== "todo" && followUp.status !== "in_progress") return false;
+  return /^\d{4}-\d{2}-\d{2}$/.test(followUp.dueDate ?? "") && followUp.dueDate < today;
 }
 
 function escapeRegExp(value: string) {

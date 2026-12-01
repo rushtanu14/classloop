@@ -50,14 +50,16 @@ import {
   Wand2,
   X,
 } from "lucide-react";
-import { useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState } from "react";
+import { memo, useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState } from "react";
 import type { CSSProperties, FormEvent } from "react";
 import { createPortal } from "react-dom";
 import {
   createPersonalMeetingDraft,
   createGeneratedSession,
   extractTranscriptSpeakers,
+  isFollowUpOverdue,
   readTranscriptFileText,
+  transcriptFileMaxBytes,
   sampleNotes,
   sampleRoster,
   sampleTranscript,
@@ -75,6 +77,7 @@ import {
   type IntegrationImportFormState,
 } from "./integration-imports";
 import {
+  cloudDraftSkippedForForeignLocalDraft,
   mergeOwnerCloudWorkspaceState,
   reassignOwnerEmailInWorkspace,
   reownCloudWorkspaceState,
@@ -84,6 +87,7 @@ import {
 import {
   buildStripePaymentLinkUrl,
   cloudRequest,
+  cloudSyncProMessage,
   createCloudAccount,
   ensureCloudAccount,
   getBackendStatus,
@@ -98,7 +102,6 @@ import {
   isManualProBillingProfile,
   isPaidPlan,
   isStripeBillingPortalUrl,
-  planCatalog,
   putCloudWorkspaceState,
   rememberSyncedCloudVersion,
   resendCloudConfirmation,
@@ -1413,6 +1416,15 @@ function navigate(route: RouteKey, params?: Record<string, string>) {
   window.location.hash = `/${route}${query}`;
 }
 
+const billingReturnStatuses = new Set(["success", "canceled", "subscription-updated"]);
+
+// Stripe returns by full page load, so login must keep its allow-listed status (it only triggers a server re-check).
+function navigateTeacherHome(route: RouteKey) {
+  if (route !== "billing" && route !== "checkout") return navigate("dashboard");
+  const billing = getParam("billing") ?? "";
+  navigate("billing", billingReturnStatuses.has(billing) ? { billing } : undefined);
+}
+
 const passwordHashIterations = 600_000;
 const pbkdf2HashPattern = /^pbkdf2\$(\d{1,8})\$([0-9a-f]{32})\$([0-9a-f]{64})$/;
 
@@ -2051,7 +2063,7 @@ function attentionCount(sessions: Session[]) {
   if (!latest) return 0;
   const absent = Object.values(latest.attendance).filter((status) => status === "absent").length;
   const quiet = latest.participationEvents.filter((event) => event.type === "quiet" && event.approved).length;
-  const overdue = latest.followUps.filter((followUp) => followUp.status === "overdue").length;
+  const overdue = latest.followUps.filter((followUp) => isFollowUpOverdue(followUp)).length;
   return absent + quiet + overdue;
 }
 
@@ -2658,6 +2670,7 @@ function sessionFollowThroughCsv(session: Session) {
 
 function App() {
   const [route, setRoute] = useState<RouteKey>(getRoute);
+  const [, setLocationHash] = useState(() => window.location.hash);
   const [accounts, setAccounts] = useState<Account[]>(demoAccounts);
   const [sessions, setSessions] = useState<Session[]>([]);
   const [personalMeetings, setPersonalMeetings] = useState<PersonalMeeting[]>([]);
@@ -2946,6 +2959,8 @@ function App() {
       setLandingMode(isLandingHash());
       setLandingPage(getLandingPage());
       setRoute(getRoute());
+      // Query-only changes (#/personal-meetings?meeting=b) keep the route, so re-render for getParam readers.
+      setLocationHash(window.location.hash);
     };
     window.addEventListener("hashchange", onHashChange);
     return () => window.removeEventListener("hashchange", onHashChange);
@@ -3086,6 +3101,8 @@ function App() {
     ownerEmail: string,
     patch: (remote: Partial<CloudWorkspaceState> | null) => Partial<CloudWorkspaceState> | null,
   ) => {
+    // The server rejects Free uploads with 403; skip the read and the write instead of failing late.
+    if (!isPaidPlan(billingProfile)) throw new Error(cloudSyncProMessage);
     const snapshot = await getCloudWorkspaceState<CloudWorkspaceState>(ownerEmail);
     const next = patch(snapshot ? reownCloudWorkspaceState(snapshot.state, ownerEmail) : null);
     if (!next) return undefined;
@@ -3102,6 +3119,8 @@ function App() {
     failureTitle: string,
     patch: (remote: Partial<CloudWorkspaceState>) => Partial<CloudWorkspaceState> | null,
   ) => {
+    // Free accounts do not sync, so there is no cloud copy to keep in step.
+    if (!isPaidPlan(billingProfile)) return;
     const cloudSession = await getCloudSession().catch(() => null);
     if (normalizeEmail(cloudSession?.user.email ?? "") !== normalizeEmail(ownerEmail)) return;
     try {
@@ -3685,7 +3704,8 @@ function App() {
       appendAudit("cloud_account_pending", result.message, actor);
       return { pending: false };
     }
-    if (result.code !== "not_configured") {
+    // Offline is not "unverified": keep the account's own pending flag, like a build without cloud sync.
+    if (result.code !== "not_configured" && result.code !== "network_error") {
       appendAudit("cloud_account_pending", result.message, actor);
       return { pending: true };
     }
@@ -3737,7 +3757,7 @@ function App() {
           name: account.name,
           demo: account.demo,
         });
-        navigate(route === "billing" || route === "checkout" ? "billing" : "dashboard");
+        navigateTeacherHome(route);
         if (account.demo) startWalkthrough();
         return { ok: true };
       }
@@ -3846,15 +3866,8 @@ function App() {
       multiDevicePending: options?.multiDevicePending,
       pendingCloudEmail: options?.pendingCloudEmail,
     });
-    navigate(
-      role === "teacher"
-        ? route === "billing" || route === "checkout"
-          ? "billing"
-          : "dashboard"
-        : role === "individual"
-          ? "personal-dashboard"
-          : "student",
-    );
+    if (role === "teacher") navigateTeacherHome(route);
+    else navigate(role === "individual" ? "personal-dashboard" : "student");
     if (startWalkthroughAfterCreate) startWalkthrough();
     return { ok: true };
   };
@@ -3953,6 +3966,12 @@ function App() {
         if (cloudResult.ok && cloudResult.session) {
           return signInCloudBackedAccount(role, normalizedEmail, password, cloudResult.session);
         }
+        if (cloudResult.code === "network_error") {
+          return {
+            ok: false,
+            message: `Email not associated with a ClassLoop ${role} account on this device, and ClassLoop could not reach cloud sync to look for one. Check your connection and try again.`,
+          };
+        }
       }
       return { ok: false, message: `Email not associated with a ClassLoop ${role} account.` };
     }
@@ -3973,6 +3992,13 @@ function App() {
         }
         if (cloudResult.ok && cloudResult.session) {
           return signInCloudBackedAccount(role, normalizedEmail, password, cloudResult.session);
+        }
+        if (cloudResult.code === "network_error") {
+          return {
+            ok: false,
+            message:
+              "Password is incorrect for this ClassLoop account on this device, and ClassLoop could not reach cloud sync to check for a newer password. Check your connection and try again.",
+          };
         }
       }
       return { ok: false, message: "Password is incorrect for this ClassLoop account." };
@@ -4492,7 +4518,7 @@ function App() {
             onManualImport={() => navigate("new-session")}
           />
         )}
-        {effectiveRoute === "billing" && auth.role === "teacher" && (
+        {(effectiveRoute === "billing" || effectiveRoute === "checkout") && auth.role === "teacher" && (
           <SyncBillingPage
             auth={auth}
             billingProfile={billingProfile}
@@ -4500,15 +4526,6 @@ function App() {
             currentState={currentState}
             applyCloudState={applyCloudState}
             appendAudit={appendAudit}
-            sessionCount={freeSessionsToday}
-            localAuthSecret={localAuthSecretRef.current}
-          />
-        )}
-        {effectiveRoute === "checkout" && auth.role === "teacher" && (
-          <EmbeddedCheckoutPage
-            auth={auth}
-            billingProfile={billingProfile}
-            setBillingProfile={setBillingProfile}
             localAuthSecret={localAuthSecretRef.current}
           />
         )}
@@ -5331,8 +5348,8 @@ function LandingPage({
                     unlocks weekly-use depth, and school/team pilots come later with admin and privacy controls.
                   </p>
                   <ul className="landing-doc-list">
-                    <li><strong>Free:</strong> one generated session per day, transcript import, roster tools, student preview, local encrypted storage, and multi-device cloud sync.</li>
-                    <li><strong>Teacher Pro:</strong> $3.99/month for unlimited sessions, online meeting capture, analytics, delivery proof, and exports.</li>
+                    <li><strong>Free:</strong> one generated session per day, transcript import, roster tools, student preview, and local encrypted storage.</li>
+                    <li><strong>Teacher Pro:</strong> $3.99/month for unlimited sessions, online meeting capture, multi-device cloud sync, analytics, delivery proof, and exports.</li>
                     <li><strong>School/team later:</strong> per-teacher seats with SSO, retention controls, audit/export, admin policy, and reviewed student-data agreements.</li>
                   </ul>
                   <p>No per-minute transcript pricing. Long classes and messy transcripts should not punish teachers.</p>
@@ -7222,7 +7239,7 @@ function TeacherDashboard({
   const published = sessions.filter((session) => session.status === "published");
   const hasSessions = sessions.length > 0;
   const latestRoster = latest?.students ?? [];
-  const overdue = latest?.followUps.filter((followUp) => followUp.status === "overdue") ?? [];
+  const overdue = latest?.followUps.filter((followUp) => isFollowUpOverdue(followUp)) ?? [];
   const absentStudents = latest ? Object.entries(latest.attendance).filter(([, status]) => status === "absent") : [];
   const quietStudents = latest?.participationEvents.filter((event) => event.approved && event.type === "quiet") ?? [];
   const currentPlanTier: PlanTier = isPaidPlan(billingProfile) ? "pro" : "free";
@@ -8009,8 +8026,12 @@ function NewPersonalMeeting({
           }),
         );
         setWhisperStatus(`Loaded ${file.name}.`);
-      } catch {
-        setError(`ClassLoop could not read ${file.name}. Choose a text transcript or paste the minutes.`);
+      } catch (readError) {
+        setError(
+          file.size > transcriptFileMaxBytes && readError instanceof Error
+            ? readError.message
+            : `ClassLoop could not read ${file.name}. Choose a text transcript or paste the minutes.`,
+        );
       }
       return;
     }
@@ -8175,7 +8196,7 @@ function PersonalMeetingsPage({
             emptyDetail="Paste minutes or upload a recording to keep a cleaned, speaker-labeled transcript with this meeting."
           />
 
-          <PersonalFollowThroughPanel meeting={selectedMeeting} />
+          <PersonalFollowThroughPanel key={selectedMeeting.id} meeting={selectedMeeting} />
 
           <Panel title="Tasks" icon={ListChecks}>
             <div className="personal-task-list">
@@ -8248,7 +8269,8 @@ function PersonalMeetingsPage({
   );
 }
 
-function StructuredTranscriptPanel({
+// Memoised: meeting and draft updaters keep the transcript object, so typing in nearby fields skips every row.
+const StructuredTranscriptPanel = memo(function StructuredTranscriptPanel({
   transcript,
   emptyDetail,
 }: {
@@ -8275,7 +8297,8 @@ function StructuredTranscriptPanel({
             {segments.map((segment, index) => {
               const timeLabel = formatTranscriptTime(segment.startSeconds) || `#${index + 1}`;
               return (
-                <article key={segment.id} className="transcript-segment-row">
+                // Segment ids repeat when one speaker says the same line twice; the list is never reordered.
+                <article key={`${segment.id}-${index}`} className="transcript-segment-row">
                   <div className="transcript-segment-meta">
                     <span className="transcript-time">{timeLabel}</span>
                     <strong className="transcript-speaker">{segment.speaker}</strong>
@@ -8291,7 +8314,7 @@ function StructuredTranscriptPanel({
       )}
     </Panel>
   );
-}
+});
 
 function PersonalFollowThroughPanel({ meeting }: { meeting: PersonalMeeting }) {
   const [emailPermissionGranted, setEmailPermissionGranted] = useState(false);
@@ -8400,27 +8423,6 @@ function PersonalFollowThroughPanel({ meeting }: { meeting: PersonalMeeting }) {
       </div>
       {message && <p className="settings-message">{message}</p>}
     </Panel>
-  );
-}
-
-function TranscriptTransformVisual() {
-  return (
-    <div className="transform-visual" aria-label="Transcript transformed into dashboard cards">
-      <div className="visual-window">
-        <div className="visual-line short" />
-        <div className="visual-line" />
-        <div className="visual-line mid" />
-        <div className="visual-line tiny" />
-      </div>
-      <div className="visual-arrow">
-        <Sparkles size={21} />
-      </div>
-      <div className="visual-cards">
-        <span>Recap</span>
-        <span>Tasks</span>
-        <span>Signals</span>
-      </div>
-    </div>
   );
 }
 
@@ -8593,29 +8595,6 @@ function AssistantDraftCard({
   );
 }
 
-function PlanRow({
-  tier,
-  detail,
-  price,
-  current,
-}: {
-  tier: string;
-  detail: string;
-  price?: string;
-  current?: boolean;
-}) {
-  return (
-    <div className={current ? "plan-row current" : "plan-row"}>
-      <strong>
-        {tier}
-        {price && <span>{price}</span>}
-      </strong>
-      <span>{detail}</span>
-      {current && <small>Current plan</small>}
-    </div>
-  );
-}
-
 function CloudEmailConfirmationOverlay({
   prompt,
   actionLabel,
@@ -8740,204 +8719,6 @@ function CloudEmailConfirmationOverlay({
           </button>
         </div>
       </section>
-    </div>
-  );
-}
-
-function EmbeddedCheckoutPage({
-  auth,
-  billingProfile,
-  setBillingProfile,
-  localAuthSecret,
-}: {
-  auth: AuthSession;
-  billingProfile: BillingProfile;
-  setBillingProfile: (profile: BillingProfile) => void;
-  localAuthSecret: LocalAuthSecret | null;
-}) {
-  const backendStatus = getBackendStatus();
-  const billingReturnStatus = getParam("billing");
-  const [message, setMessage] = useState("Preparing Stripe...");
-  const [status, setStatus] = useState<"loading" | "opening" | "error" | "verifying" | "success">("loading");
-  const [cloudConfirmation, setCloudConfirmation] = useState<CloudConfirmationPrompt | null>(null);
-  const openedPaymentLinkRef = useRef(false);
-  const isDemoAccount = Boolean(auth.demo);
-  const hasPro = isPaidPlan(billingProfile);
-
-  useEffect(() => {
-    if (billingReturnStatus !== "success" || isDemoAccount) return;
-    let active = true;
-    let retryTimer: number | null = null;
-
-    const verifyPaidProfile = async (attempt = 1) => {
-      if (!active) return;
-      setStatus("verifying");
-      setMessage("Payment complete. Checking your plan before Pro turns on...");
-      try {
-        const profile = await getCloudProfile(auth.email);
-        const verifiedProfile = normalizeTrustedBillingProfile(profile.billingProfile);
-        if (!active) return;
-        setBillingProfile(verifiedProfile);
-        if (isPaidPlan(verifiedProfile)) {
-          setStatus("success");
-          setMessage("Payment confirmed. Pro is active.");
-          return;
-        }
-        if (attempt < 5) {
-          setMessage("Payment was submitted. Waiting for confirmation before Pro turns on...");
-          retryTimer = window.setTimeout(() => void verifyPaidProfile(attempt + 1), 1500);
-          return;
-        }
-        setStatus("error");
-        setMessage("Payment is still pending. ClassLoop will stay Free until payment is confirmed.");
-      } catch (error) {
-        if (!active) return;
-        if (attempt < 5) {
-          retryTimer = window.setTimeout(() => void verifyPaidProfile(attempt + 1), 1500);
-          return;
-        }
-        setStatus("error");
-        setMessage(error instanceof Error ? error.message : "Unable to verify the payment yet.");
-      }
-    };
-
-    void verifyPaidProfile();
-    return () => {
-      active = false;
-      if (retryTimer) window.clearTimeout(retryTimer);
-    };
-  }, [billingReturnStatus, isDemoAccount, setBillingProfile]);
-
-  const openPaymentLink = useCallback(async () => {
-    try {
-      if (isDemoAccount) {
-        setMessage("Demo account upgrades are disabled.");
-        return;
-      }
-      if (!backendStatus.stripePaymentLinkConfigured || !backendStatus.supabaseConfigured) {
-        setMessage("Online upgrades are unavailable right now. Try again later or contact ClassLoop support.");
-        return;
-      }
-      setStatus("loading");
-      const checkout = await resolveStripeCheckoutIdentity(auth, localAuthSecret);
-      if (checkout.kind === "confirmation") {
-        setCloudConfirmation(cloudConfirmationFromResult(checkout.result, auth.email, "checkout"));
-        setMessage("Confirm your email before checkout continues.");
-        return;
-      }
-      if (checkout.kind === "error") throw new Error(checkout.message);
-      setStatus("opening");
-      setMessage("Opening Stripe Payment Link. Pro turns on after payment is confirmed.");
-      openStripePaymentLink(checkout.identity);
-    } catch (error) {
-      setStatus("error");
-      setMessage(error instanceof Error ? error.message : "Online payment is not available right now.");
-    }
-  }, [
-    auth,
-    backendStatus.stripePaymentLinkConfigured,
-    backendStatus.supabaseConfigured,
-    isDemoAccount,
-    localAuthSecret,
-  ]);
-
-  useEffect(() => {
-    if (billingReturnStatus === "success" || hasPro || openedPaymentLinkRef.current) return;
-    openedPaymentLinkRef.current = true;
-    void openPaymentLink();
-  }, [billingReturnStatus, hasPro, openPaymentLink]);
-
-  if (hasPro) {
-    const manualPro = isManualProBillingProfile(billingProfile);
-    return (
-      <div className="page-stack">
-        <section className="review-banner">
-          <div>
-            <span className="eyebrow">Pro checkout</span>
-            <h2>Pro is already active.</h2>
-            <p>
-              {manualPro
-                ? "This ClassLoop owner account already has Pro enabled."
-                : "This account has an active Pro subscription."}
-            </p>
-          </div>
-        </section>
-        <Panel title="Subscription verified" icon={ShieldCheck}>
-          <div className="settings-stack">
-            <p className="settings-message success">
-              {manualPro ? "Pro is active for this account." : "Payment confirmed. Pro is active."}
-            </p>
-            <button className="primary-button" type="button" onClick={() => navigate("billing")}>
-              Back to Plan options
-            </button>
-          </div>
-        </Panel>
-      </div>
-    );
-  }
-
-  return (
-    <div className="page-stack checkout-page">
-      <section className="review-banner">
-        <div>
-          <span className="eyebrow">Pro checkout</span>
-          <h2>Upgrade on Stripe.</h2>
-          <p>
-            ClassLoop opens a secure Stripe Payment Link and turns on Pro only after payment is confirmed.
-          </p>
-        </div>
-      </section>
-
-      <section className="content-grid two-columns align-start">
-        <Panel title="Secure payment" icon={ShieldCheck}>
-          <div className="settings-stack">
-            <div className={`integration-card ${status === "opening" || status === "success" ? "active" : ""}`}>
-              <span>
-                <strong>
-                  {status === "opening"
-                    ? "Opening Stripe"
-                    : status === "verifying"
-                      ? "Verifying payment"
-                      : status === "error"
-                        ? "Checkout needs attention"
-                        : "Loading checkout"}
-                </strong>
-                <small>{message}</small>
-              </span>
-            </div>
-          </div>
-        </Panel>
-
-        <Panel title="Checkout controls" icon={Settings2}>
-          <div className="settings-stack">
-            <div className="integration-card">
-              <span>
-                <strong>Plan protection</strong>
-                <small>ClassLoop stays Free until payment is confirmed for this account.</small>
-              </span>
-            </div>
-            <button className="primary-button" type="button" onClick={() => navigate("billing")}>
-              Back to Plan options
-            </button>
-            <button className="ghost-button" type="button" onClick={openPaymentLink} disabled={isDemoAccount}>
-              Upgrade to Pro
-            </button>
-          </div>
-        </Panel>
-      </section>
-
-      {cloudConfirmation && (
-        <CloudEmailConfirmationOverlay
-          prompt={cloudConfirmation}
-          actionLabel="Try checkout again"
-          onClose={() => setCloudConfirmation(null)}
-          onAction={() => {
-            setCloudConfirmation(null);
-            void openPaymentLink();
-          }}
-          onResend={() => resendCloudConfirmation(cloudConfirmation.email, cloudConfirmation.redirectUrl)}
-        />
-      )}
     </div>
   );
 }
@@ -9257,6 +9038,7 @@ function IntegrationsPage({
 
       {activeToolkit && (
         <IntegrationImportWizard
+          key={activeToolkit.id}
           toolkit={activeToolkit}
           connection={connectionsById[activeToolkit.id]}
           authEmail={auth.email}
@@ -9389,7 +9171,6 @@ function SyncBillingPage({
   currentState,
   applyCloudState,
   appendAudit,
-  sessionCount,
   localAuthSecret,
 }: {
   auth: AuthSession;
@@ -9398,7 +9179,6 @@ function SyncBillingPage({
   currentState: () => SharedState;
   applyCloudState: (state: Partial<CloudWorkspaceState>) => Promise<void>;
   appendAudit: (action: string, detail: string, actor?: AuthSession | null) => void;
-  sessionCount: number;
   localAuthSecret: LocalAuthSecret | null;
 }) {
   const backendStatus = getBackendStatus();
@@ -9408,15 +9188,22 @@ function SyncBillingPage({
   const [cloudConfirmation, setCloudConfirmation] = useState<CloudConfirmationPrompt | null>(null);
   const [showCancellationSafety, setShowCancellationSafety] = useState(false);
   const [cancellationOpening, setCancellationOpening] = useState(false);
+  const [paymentCheckRun, setPaymentCheckRun] = useState(0);
   const isDemoAccount = Boolean(auth.demo);
+  const hasPaidAccess = isPaidPlan(billingProfile);
   const billingReturnStatus = getParam("billing");
   const demoBillingMessage =
     "Demo account upgrades are disabled. Create your own ClassLoop account to upgrade.";
+  const stripeHandoffMessage = "Finish in the Stripe page that opened. ClassLoop checks your plan again when you return here.";
 
   useEffect(() => {
     let active = true;
-    getCloudSession()
-      .then(async (session) => {
+    let inFlight = false;
+    const refreshPlan = async () => {
+      if (inFlight) return;
+      inFlight = true;
+      try {
+        const session = await getCloudSession();
         if (!active) return;
         const sessionEmail = normalizeEmail(session?.user.email ?? "");
         if (!session || sessionEmail !== normalizeEmail(auth.email)) {
@@ -9431,13 +9218,28 @@ function SyncBillingPage({
         setConnectedEmail(sessionEmail);
         if (isDemoAccount) return;
         const profile = await getCloudProfile(auth.email);
-        if (active) setBillingProfile(normalizeTrustedBillingProfile(profile.billingProfile));
-      })
-      .catch(() => {
-        if (active) setBillingProfile(defaultBillingProfile);
-      });
+        if (!active) return;
+        const verifiedProfile = normalizeTrustedBillingProfile(profile.billingProfile);
+        setBillingProfile(verifiedProfile);
+        if (isPaidPlan(verifiedProfile)) {
+          setBillingMessage((current) =>
+            current === stripeHandoffMessage || current.startsWith("Opening Stripe") ? "" : current,
+          );
+        }
+      } catch {
+        // Keep the current plan: a network blip must not drop a verified Pro account to Free (login stays fail-closed).
+        if (active) setSyncMessage("ClassLoop could not refresh your plan status. Check your connection and try again.");
+      } finally {
+        inFlight = false;
+      }
+    };
+    void refreshPlan();
+    // Desktop shells finish Stripe in the system browser, so re-check the plan when the teacher comes back.
+    const onFocus = () => void refreshPlan();
+    window.addEventListener("focus", onFocus);
     return () => {
       active = false;
+      window.removeEventListener("focus", onFocus);
     };
   }, [auth.email, isDemoAccount, setBillingProfile]);
 
@@ -9514,7 +9316,7 @@ function SyncBillingPage({
           return;
         }
         setBillingMessage(
-          "Payment is still pending. ClassLoop will stay Free until Stripe confirms it.",
+          "Payment is still pending. ClassLoop will stay Free until Stripe confirms it. Use Check payment status instead of paying again.",
         );
       } catch (error) {
         if (!active) return;
@@ -9531,9 +9333,13 @@ function SyncBillingPage({
       active = false;
       if (retryTimer) window.clearTimeout(retryTimer);
     };
-  }, [billingReturnStatus, isDemoAccount, setBillingProfile]);
+  }, [billingReturnStatus, isDemoAccount, paymentCheckRun, setBillingProfile]);
 
   const uploadCloud = async () => {
+    if (!hasPaidAccess) {
+      setSyncMessage(cloudSyncProMessage);
+      return;
+    }
     try {
       const local = toOwnerCloudWorkspaceState(currentState(), auth.email);
       if (
@@ -9585,9 +9391,14 @@ function SyncBillingPage({
         setSyncMessage("Cloud download canceled. Local work was not changed.");
         return;
       }
+      const draftSkipped = cloudDraftSkippedForForeignLocalDraft(currentState(), snapshot.state, auth.email);
       await applyCloudState(snapshot.state);
       rememberSyncedCloudVersion(auth.email, snapshot.updatedAt);
-      setSyncMessage("Downloaded this account's cloud workspace to this device.");
+      setSyncMessage(
+        draftSkipped
+          ? "Downloaded this account's cloud workspace to this device. The cloud draft was not loaded because this device's draft slot holds another account's draft; uploading from this device will clear that cloud draft."
+          : "Downloaded this account's cloud workspace to this device.",
+      );
       appendAudit("cloud_download", "Downloaded this account's workspace from cloud sync.");
     } catch (error) {
       setSyncMessage(error instanceof Error ? error.message : "Cloud download failed.");
@@ -9628,10 +9439,11 @@ function SyncBillingPage({
     }
   };
 
-  const openCancellationPortal = async () => {
+  // The server picks the portal flow: cancellation for a paid subscription, payment update for a past-due one.
+  const openBillingPortal = async (openingMessage: string) => {
     try {
       setCancellationOpening(true);
-      setBillingMessage("Opening Stripe subscription cancellation...");
+      setBillingMessage(openingMessage);
       const response = await cloudRequest<{ url?: unknown }>(
         "/api/billing/portal",
         { method: "POST" },
@@ -9641,9 +9453,13 @@ function SyncBillingPage({
         throw new Error("Stripe returned an invalid billing portal link.");
       }
       window.location.href = response.url;
+      // Desktop shells open Stripe in the system browser and keep this page, so release the modal here.
+      setShowCancellationSafety(false);
+      setCancellationOpening(false);
+      setBillingMessage(stripeHandoffMessage);
     } catch (error) {
       setCancellationOpening(false);
-      setBillingMessage(error instanceof Error ? error.message : "Unable to open Stripe subscription cancellation.");
+      setBillingMessage(error instanceof Error ? error.message : "Unable to open the Stripe billing portal.");
     }
   };
 
@@ -9666,6 +9482,11 @@ function SyncBillingPage({
   const hasStripeSubscription = isPaidPlan(billingProfile) && !isManualProBillingProfile(billingProfile);
   const hasIncludedProAccess = isPaidPlan(billingProfile) && isManualProBillingProfile(billingProfile);
   const cancellationScheduled = hasStripeSubscription && billingProfile.status === "canceling";
+  // A failed renewal keeps the Stripe subscription; paying again through the Payment Link would start a second one.
+  const paymentNeedsAttention =
+    Boolean(billingProfile.customerId) &&
+    !isManualProBillingProfile(billingProfile) &&
+    ["past_due", "unpaid", "incomplete", "paused"].includes(billingProfile.status);
 
   return (
     <div className="page-stack">
@@ -9689,7 +9510,9 @@ function SyncBillingPage({
                 </strong>
                 <small>
                   {connectedEmail
-                    ? "Use the same ClassLoop account on desktop, browser, and phone. Free accounts can sync workspaces too."
+                    ? hasPaidAccess
+                      ? "Use the same ClassLoop account on desktop, browser, and phone."
+                      : "Cloud sync is a Pro feature. Upgrade to Pro in Plan options to upload this device; you can still download an existing cloud copy."
                     : backendStatus.supabaseConfigured && !isDemoAccount
                       ? "Cloud login is available only from the main ClassLoop sign-in page. Sign out, then sign in with this account."
                       : "This workspace stays on this device."}
@@ -9706,11 +9529,20 @@ function SyncBillingPage({
                     <ChevronDown size={18} aria-hidden="true" />
                   </summary>
                   <div className="settings-option-actions">
-                    <button className="settings-option-button" type="button" onClick={uploadCloud} disabled={!connectedEmail}>
+                    <button
+                      className="settings-option-button"
+                      type="button"
+                      onClick={uploadCloud}
+                      disabled={!connectedEmail || !hasPaidAccess}
+                    >
                       <UploadCloud size={18} aria-hidden="true" />
                       <span>
                         <strong>Upload this device</strong>
-                        <small>Replace the cloud workspace with this device.</small>
+                        <small>
+                          {hasPaidAccess
+                            ? "Replace the cloud workspace with this device."
+                            : "Pro feature. Upgrade in Plan options to upload and sync this device."}
+                        </small>
                       </span>
                       <ChevronRight size={16} aria-hidden="true" />
                     </button>
@@ -9770,6 +9602,27 @@ function SyncBillingPage({
                 Pro access included
               </button>
               <small>This account has included Pro access and no Stripe subscription to cancel.</small>
+            </div>
+          ) : billingReturnStatus === "success" ? (
+            <div className="settings-stack">
+              <button className="primary-button full" type="button" onClick={() => setPaymentCheckRun((run) => run + 1)}>
+                <RefreshCw size={17} />
+                Check payment status
+              </button>
+              <small>Stripe is confirming your payment. Check again instead of paying a second time.</small>
+            </div>
+          ) : paymentNeedsAttention ? (
+            <div className="settings-stack">
+              <button
+                className="primary-button full"
+                type="button"
+                onClick={() => void openBillingPortal("Opening Stripe to update your payment method...")}
+                disabled={cancellationOpening}
+              >
+                <ShieldCheck size={17} />
+                Update payment in Stripe
+              </button>
+              <small>Your subscription payment did not go through. Update the payment method in Stripe to keep Pro.</small>
             </div>
           ) : (
             <div className="settings-stack">
@@ -9844,7 +9697,7 @@ function SyncBillingPage({
               <button
                 className="primary-button"
                 type="button"
-                onClick={() => void openCancellationPortal()}
+                onClick={() => void openBillingPortal("Opening Stripe subscription cancellation...")}
                 disabled={cancellationOpening}
               >
                 {cancellationOpening ? "Opening Stripe..." : "Continue to Stripe"}
@@ -9866,55 +9719,6 @@ function SyncBillingPage({
           onResend={() => resendCloudConfirmation(cloudConfirmation.email, cloudConfirmation.redirectUrl)}
         />
       )}
-    </div>
-  );
-}
-
-function TrendChart({ sessions }: { sessions: Session[] }) {
-  const ordered = [...sessions].reverse();
-  return (
-    <div className="trend-chart">
-      {ordered.map((session) => {
-        const rate = completionRate([session]);
-        return (
-          <div key={session.id} className="trend-bar">
-            <span style={{ height: `${Math.max(rate, 8)}%` }} />
-            <small>{rate}%</small>
-          </div>
-        );
-      })}
-    </div>
-  );
-}
-
-function SupportSnapshotChart({ session }: { session?: Session }) {
-  if (!session) return null;
-  const completed = completionRate([session]);
-  const participation = classParticipationRate(session);
-  const averageReadiness = session.followUps.length
-    ? Math.round(session.followUps.reduce((sum, followUp) => sum + followUp.score, 0) / session.followUps.length)
-    : 0;
-  const rows = [
-    { label: "Participation", value: participation },
-    { label: "Completion", value: completed },
-    { label: "Readiness", value: averageReadiness },
-  ];
-
-  return (
-    <div className="support-snapshot">
-      <div>
-        <strong>No urgent follow-ups</strong>
-        <small>Latest session snapshot</small>
-      </div>
-      {rows.map((row) => (
-        <div key={row.label} className="snapshot-row">
-          <span>{row.label}</span>
-          <div>
-            <i style={{ width: `${Math.max(row.value, 4)}%` }} />
-          </div>
-          <small>{row.value}%</small>
-        </div>
-      ))}
     </div>
   );
 }
@@ -10452,9 +10256,13 @@ function ImportSession({
         setCaptureMessage(`Loaded ${file.name}.`);
         setWhisperStatus("");
         setTranscript(text);
-      } catch {
+      } catch (readError) {
         setCaptureMessage("");
-        setWhisperStatus(`ClassLoop could not read ${file.name}. Choose a .txt, .vtt, or .srt file, or paste the transcript.`);
+        setWhisperStatus(
+          file.size > transcriptFileMaxBytes && readError instanceof Error
+            ? readError.message
+            : `ClassLoop could not read ${file.name}. Choose a .txt, .vtt, or .srt file, or paste the transcript.`,
+        );
         setTranscript("");
         setStructuredTranscript(undefined);
       }
@@ -12605,6 +12413,7 @@ function PublishPreview({
 }) {
   const [integrationStatus, setIntegrationStatus] = useState<IntegrationStatus | null>(null);
   const [deliveryMessage, setDeliveryMessage] = useState("");
+  const [cloudSyncNeedsPro, setCloudSyncNeedsPro] = useState(false);
   const [integrationMessage, setIntegrationMessage] = useState("");
   const [isSendingEmail, setIsSendingEmail] = useState(false);
   const [selectedEmailRecipients, setSelectedEmailRecipients] = useState<string[]>([]);
@@ -12717,6 +12526,13 @@ function PublishPreview({
         try {
           uploadedVersion = await uploadSessionToCloud(draft);
         } catch (error) {
+          if (error instanceof Error && error.message === cloudSyncProMessage) {
+            setCloudSyncNeedsPro(true);
+            setDeliveryMessage(
+              "No recap emails were sent. Recap email sends from your cloud copy, and cloud sync is a Pro feature. Upgrade to Pro in Plan options to send recaps from here.",
+            );
+            return;
+          }
           setDeliveryMessage(
             `No recap emails were sent: this session could not be saved to cloud sync first. ${error instanceof Error ? error.message : ""}`.trim(),
           );
@@ -12850,6 +12666,12 @@ function PublishPreview({
                 <small>No deliverable email: {studentsWithoutDeliverableEmail(draft).join(", ")}</small>
               )}
               {deliveryMessage && <small>{deliveryMessage}</small>}
+              {cloudSyncNeedsPro && (
+                <button className="ghost-button" type="button" onClick={() => navigate("billing")}>
+                  <ShieldCheck size={17} />
+                  See Pro plan
+                </button>
+              )}
               {integrationMessage && <small>{integrationMessage}</small>}
             </div>
             <button
@@ -14074,7 +13896,7 @@ function TeacherAnalytics({ sessions }: { sessions: Session[] }) {
   const latest = published[0];
   const totalFollowUps = published.flatMap((session) => session.followUps);
   const completed = totalFollowUps.filter((followUp) => ["submitted", "reviewed", "complete"].includes(followUp.status)).length;
-  const overdue = totalFollowUps.filter((followUp) => followUp.status === "overdue").length;
+  const overdue = totalFollowUps.filter((followUp) => isFollowUpOverdue(followUp)).length;
   const roster = Array.from(new Map(published.flatMap((session) => session.students).map((student) => [student.id, student])).values());
   const participationTotals = roster.map((student) => {
     const events = published.flatMap((session) =>

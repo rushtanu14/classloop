@@ -264,7 +264,13 @@ export async function getCloudAuthState() {
 
 function cloudQueueStorage() {
   if (typeof window === "undefined") return null;
-  const storage = window.localStorage;
+  let storage: Storage;
+  try {
+    // Runs at import: browsers that block site storage throw here, which would blank even the public pages.
+    storage = window.localStorage;
+  } catch {
+    return null;
+  }
   if (
     !storage ||
     typeof storage.getItem !== "function" ||

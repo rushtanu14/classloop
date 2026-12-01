@@ -906,6 +906,8 @@ final class LocalDistServer {
       "sessions",
       "personalMeetings",
       "draft",
+      "drafts",
+      "generationLog",
       "demoLoaded",
       "classGroups",
       "rosterTemplates",
@@ -925,7 +927,7 @@ final class LocalDistServer {
         throw LocalApiError(status: "400 Bad Request", message: "ClassLoop state.\(key) must be an array.")
       }
     }
-    for key in ["privacySettings", "billingProfile"] {
+    for key in ["privacySettings", "billingProfile", "drafts", "generationLog"] {
       if payload[key] != nil, !(payload[key] is [String: Any]) {
         throw LocalApiError(status: "400 Bad Request", message: "ClassLoop state.\(key) must be an object.")
       }
@@ -938,6 +940,8 @@ final class LocalDistServer {
       "sessions": payload["sessions"] as? [Any] ?? [],
       "personalMeetings": payload["personalMeetings"] as? [Any] ?? [],
       "draft": payload["draft"] ?? NSNull(),
+      "drafts": payload["drafts"] as? [String: Any] ?? [:],
+      "generationLog": payload["generationLog"] as? [String: Any] ?? [:],
       "demoLoaded": payload["demoLoaded"] as? Bool ?? false,
       "classGroups": payload["classGroups"] as? [Any] ?? [],
       "rosterTemplates": payload["rosterTemplates"] as? [Any] ?? [],

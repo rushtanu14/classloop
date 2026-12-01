@@ -268,4 +268,25 @@ test.describe("user-visible error states and recovery", () => {
     await expect(page.getByLabel(/desktop download options/i).getByText(/download ready/i)).toHaveCount(0);
     await expect(page.getByLabel(/desktop download options/i).getByText(/packaging pending/i).first()).toBeVisible();
   });
+
+  test("same-site, relative, and non-https installer URLs are never offered as downloads", async ({ page }, testInfo) => {
+    test.skip(testInfo.project.name !== "chromium", "Runs once because it intentionally supplies blocked release URLs.");
+    await page.route("**/classloop-downloads.json", async (route) => {
+      await route.fulfill({
+        status: 200,
+        contentType: "application/json",
+        body: JSON.stringify({
+          macos: { url: "/downloads/ClassLoop.dmg" },
+          windows: { url: "http://downloads.example.com/ClassLoop.exe" },
+          linux: { url: "javascript:alert(1)" },
+        }),
+      });
+    });
+
+    await page.goto("/#/download");
+    await expect(page.getByRole("status").filter({ hasText: /not external https downloads/i })).toBeVisible();
+    await page.getByRole("button", { name: /not your system|view desktop installers/i }).first().click();
+    await expect(page.getByLabel(/desktop download options/i).getByText(/download ready/i)).toHaveCount(0);
+    await expect(page.getByLabel(/desktop download options/i).getByText(/packaging pending/i).first()).toBeVisible();
+  });
 });

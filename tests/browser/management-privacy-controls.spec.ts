@@ -4,7 +4,7 @@ import type { ClassGroup, RosterTemplate, Session } from "../../src/types";
 
 const secureStorageKeys = {
   sessions: "classloop:secure:sessions:v3",
-  draft: "classloop:secure:draft:v3",
+  drafts: "classloop:secure:drafts:v1",
   classGroups: "classloop:secure:class-groups:v1",
   rosterTemplates: "classloop:secure:roster-templates:v1",
   auditLog: "classloop:secure:audit:v1",
@@ -679,7 +679,10 @@ test.describe("class, roster, and privacy management controls", () => {
       })
       .toEqual([keeperTitle]);
     await expect
-      .poll(async () => readSecureJson<Session | null>(page, secureStorageKeys.draft))
+      .poll(async () => {
+        const drafts = await readSecureJson<Record<string, Session>>(page, secureStorageKeys.drafts);
+        return drafts ? (drafts[deletingEmail] ?? null) : "missing drafts key";
+      })
       .toBeNull();
     await expect
       .poll(async () => {

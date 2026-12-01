@@ -328,7 +328,10 @@ function writeDataFile(payload) {
     accounts: Array.isArray(payload.accounts) ? payload.accounts : [],
     sessions: Array.isArray(payload.sessions) ? payload.sessions : [],
     personalMeetings: Array.isArray(payload.personalMeetings) ? payload.personalMeetings : [],
+    // drafts (one per teacher) replaced the device-wide draft; older files are migrated by the app on read.
     draft: payload.draft ?? null,
+    drafts: isPlainObject(payload.drafts) ? payload.drafts : {},
+    generationLog: isPlainObject(payload.generationLog) ? payload.generationLog : {},
     demoLoaded: Boolean(payload.demoLoaded),
     classGroups: Array.isArray(payload.classGroups) ? payload.classGroups : [],
     rosterTemplates: Array.isArray(payload.rosterTemplates) ? payload.rosterTemplates : [],
@@ -620,7 +623,7 @@ async function handleHostedApiProxy(request, response, parsed) {
 function validateStatePayload(payload) {
   rejectUnexpectedFields(
     payload,
-    ["accounts", "sessions", "personalMeetings", "draft", "demoLoaded", "classGroups", "rosterTemplates", "privacySettings", "auditLog", "billingProfile"],
+    ["accounts", "sessions", "personalMeetings", "draft", "drafts", "generationLog", "demoLoaded", "classGroups", "rosterTemplates", "privacySettings", "auditLog", "billingProfile"],
     "ClassLoop state",
   );
   ["accounts", "sessions", "personalMeetings", "classGroups", "rosterTemplates", "auditLog"].forEach((key) => {
@@ -635,11 +638,13 @@ function validateStatePayload(payload) {
     error.statusCode = 400;
     throw error;
   }
-  if (payload.billingProfile !== undefined && !isPlainObject(payload.billingProfile)) {
-    const error = new Error("ClassLoop state.billingProfile must be an object.");
-    error.statusCode = 400;
-    throw error;
-  }
+  ["billingProfile", "drafts", "generationLog"].forEach((key) => {
+    if (payload[key] !== undefined && !isPlainObject(payload[key])) {
+      const error = new Error(`ClassLoop state.${key} must be an object.`);
+      error.statusCode = 400;
+      throw error;
+    }
+  });
   return payload;
 }
 

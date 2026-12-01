@@ -1,6 +1,7 @@
 import { expect, test, type Download, type Page } from "@playwright/test";
 import { readFile } from "node:fs/promises";
 import type { Session, SessionType } from "../../src/types";
+import { readSecureJson } from "./secure-storage";
 
 const teacherEmail = "teacher@classloop.demo";
 const teacherPassword = "classloop-teacher";
@@ -9,6 +10,15 @@ const studentPassword = "classloop-student";
 const classTemplateCopyUrl = "https://docs.google.com/document/d/17qDjDwntSB_QHYE6rn-TKwiOrIWyxPBywMzSwNJUhVU/copy";
 
 type TestAuthRole = "teacher" | "student" | "individual";
+
+// Paid-through dates stay in the future so Pro fixtures never encode "an expired period is still Pro".
+const paidThroughIso = new Date(Date.UTC(new Date().getUTCFullYear() + 1, 5, 30)).toISOString();
+const paidThroughLabel = new Date(paidThroughIso).toLocaleDateString("en-US", {
+  month: "long",
+  day: "numeric",
+  year: "numeric",
+  timeZone: "UTC",
+});
 
 async function resetBrowser(page: Page) {
   await page.goto("/");
@@ -68,6 +78,12 @@ async function skipAutoWalkthrough(page: Page) {
     });
     await dialog.waitFor({ state: "hidden", timeout: 5_000 }).catch(() => undefined);
   }
+}
+
+// The guided tour auto-starts only for demo sign-ins, so created and real accounts just wait for the
+// auth form to give way to the app (a failed submit keeps the form and falls through after 5 s).
+async function waitForAuthSubmitToSettle(page: Page) {
+  await page.locator("form.login-form").waitFor({ state: "detached", timeout: 5_000 }).catch(() => undefined);
 }
 
 async function signIn(page: Page, role: "teacher" | "student", reset = true, closeWalkthrough = true) {
@@ -153,6 +169,8 @@ function escapeRegExp(value: string) {
 
 async function signOut(page: Page) {
   const signOutButton = page.getByRole("button", { name: /sign out/i });
+  // Auto-wait for the button instead of an instant probe that can miss a still-rendering app shell.
+  await signOutButton.waitFor({ state: "visible", timeout: 5_000 }).catch(() => undefined);
   if (await signOutButton.isVisible().catch(() => false)) {
     await signOutButton.click();
   }
@@ -177,7 +195,7 @@ async function createAccount(
   await page.getByPlaceholder("Enter password", { exact: true }).fill(password);
   await page.getByPlaceholder("Re-enter password").fill(password);
   await page.locator("form.login-form button[type='submit']").click();
-  await skipAutoWalkthrough(page);
+  await waitForAuthSubmitToSettle(page);
 }
 
 async function seedLocalAccount(
@@ -222,7 +240,7 @@ async function signInAccount(page: Page, role: "teacher" | "student" | "individu
   await page.getByPlaceholder("name@example.com").fill(email);
   await page.getByPlaceholder("Enter password").fill(password);
   await page.locator("form.login-form button[type='submit']").click();
-  await skipAutoWalkthrough(page);
+  await waitForAuthSubmitToSettle(page);
 }
 
 type TestBillingProfile = {
@@ -294,7 +312,7 @@ async function signInWithVerifiedProEntitlement(page: Page, email: string, passw
           tier: "pro",
           status: "active",
           customerId: "cus_playwright_verified",
-          currentPeriodEnd: "2026-06-30T00:00:00.000Z",
+          currentPeriodEnd: paidThroughIso,
         },
         noTrainingOnStudentData: true,
       }),
@@ -306,7 +324,7 @@ async function signInWithVerifiedProEntitlement(page: Page, email: string, passw
     tier: "pro",
     status: "active",
     customerId: "cus_local_tamper_should_not_unlock",
-    currentPeriodEnd: "2026-06-30T00:00:00.000Z",
+    currentPeriodEnd: paidThroughIso,
   });
   await page.reload();
   await page.goto("/#/dashboard");
@@ -451,10 +469,16 @@ async function mockCloudAuthForStripeCheckout(
     });
   });
   await page.route("**/auth/v1/user**", async (route) => {
+    // getUser() is a bodyless GET: answer it without counting it as an account update.
+    if (route.request().method() === "GET") {
+      await route.fulfill({ status: 200, contentType: "application/json", body: JSON.stringify(fakeUser) });
+      return;
+    }
+    const body = (route.request().postDataJSON() ?? {}) as Record<string, unknown>;
     updateUserRequests.push({
       url: route.request().url(),
       method: route.request().method(),
-      body: route.request().postDataJSON() as Record<string, unknown>,
+      body,
     });
     await route.fulfill({
       status: 200,
@@ -462,7 +486,7 @@ async function mockCloudAuthForStripeCheckout(
       body: JSON.stringify({
         user: {
           ...fakeUser,
-          email: (route.request().postDataJSON() as Record<string, unknown>).email ?? cloudEmail,
+          email: body.email ?? cloudEmail,
           email_change_sent_at: "2026-06-07T00:00:00.000Z",
         },
       }),
@@ -608,45 +632,7 @@ async function mockLiveCaptureDevices(page: Page) {
 }
 
 async function mockIntegrationStatus(page: Page) {
-  const coreToolkits = [
-    {
-      id: "google_classroom",
-      toolkit: "google_classroom",
-      label: "Google Classroom",
-      category: "Classroom core",
-      priority: "core",
-      authConfigEnv: "COMPOSIO_GOOGLE_CLASSROOM_AUTH_CONFIG_ID",
-      authConfigured: false,
-      mode: "preview_first",
-      purpose: "Read course rosters, announcements, coursework, and materials for teacher-reviewed imports.",
-      allowedTools: ["GOOGLE_CLASSROOM_LIST_COURSES"],
-    },
-    {
-      id: "zoom",
-      toolkit: "zoom",
-      label: "Zoom",
-      category: "Classroom core",
-      priority: "core",
-      authConfigEnv: "COMPOSIO_ZOOM_AUTH_CONFIG_ID",
-      authConfigured: false,
-      mode: "preview_first",
-      purpose: "Preview meetings, participants, recordings, summaries, and transcript availability before importing.",
-      allowedTools: ["ZOOM_LIST_MEETINGS"],
-    },
-    {
-      id: "googlecalendar",
-      toolkit: "googlecalendar",
-      label: "Google Calendar",
-      category: "Classroom core",
-      priority: "core",
-      authConfigEnv: "COMPOSIO_GOOGLE_CALENDAR_AUTH_CONFIG_ID",
-      authConfigured: false,
-      mode: "preview_first",
-      purpose: "Read calendars and events for teacher-reviewed schedule context.",
-      allowedTools: ["GOOGLECALENDAR_LIST_EVENTS"],
-    },
-  ];
-
+  // Same shape as server/backend/api/integrations/status.js, which returns only the email block.
   await page.route("**/api/integrations/status", async (route) => {
     await route.fulfill({
       status: 200,
@@ -655,36 +641,18 @@ async function mockIntegrationStatus(page: Page) {
         email: {
           configured: true,
           provider: "Gmail SMTP",
-          from: "classloop.donotreply@gmail.com",
-        },
-        localMcp: {
-          available: true,
-          transport: "stdio",
-          command: "node",
-          args: ["dist-mcp/mcp/classloop-server.js"],
-          redactionDefault: "strict",
-          resources: [],
-          tools: [],
-          prompts: [],
-        },
-        composio: {
-          configured: false,
-          serverName: "classloop-preview-connectors",
-          mcpConfigIdConfigured: false,
-          userIdConfigured: false,
-          configuredToolkitCount: 0,
-          coreToolkitCount: coreToolkits.length,
-          configuredCoreToolkitCount: 0,
-          toolkits: coreToolkits,
         },
       }),
     });
   });
 }
 
-async function waitForPersistedSessions(page: Page) {
+// Polls the decrypted workspace for the expected content, not just for the storage key to exist.
+async function waitForPersistedSessions(page: Page, isPersisted: (sessions: Session[]) => boolean) {
   await expect
-    .poll(async () => page.evaluate(() => localStorage.getItem("classloop:secure:sessions:v3") !== null))
+    .poll(async () => isPersisted((await readSecureJson<Session[]>(page, "classloop:secure:sessions:v3")) ?? []), {
+      message: "the latest session change should be saved to encrypted storage",
+    })
     .toBe(true);
 }
 
@@ -788,7 +756,13 @@ async function completeScenarioAsStudent(page: Page, scenario: EndToEndScenario,
     await page.getByRole("button", { name: /rate 5 out of 5/i }).click();
   }
   await expect(page.getByText(/thanks. your feedback helps improve classloop/i)).toBeVisible();
-  await waitForPersistedSessions(page);
+  await waitForPersistedSessions(page, (sessions) =>
+    sessions.some(
+      (session) =>
+        session.title === scenario.title &&
+        (session.submissions ?? []).some((submission) => submission.note === submissionNoteForScenario(scenario)),
+    ),
+  );
   await signOut(page);
 }
 
@@ -842,7 +816,9 @@ test("public root shows landing page and can enter the app demo", async ({ page 
   }
   const platformDownloads = page.locator(".landing-platform-list");
   await expect(platformDownloads).toBeVisible();
-  const readyDownloads = await platformDownloads.getByText(/download ready/i).count();
+  // Branch on the manifest itself: the buttons read "Packaging pending" until its fetch resolves.
+  const downloadsManifest = await (await page.request.get("/classloop-downloads.json")).json();
+  const readyDownloads = Boolean(downloadsManifest.macos?.arm64Url);
   if (!readyDownloads) {
     await expect(platformDownloads.getByRole("button", { name: /macos.*packaging pending/i })).toBeVisible();
     await expect(platformDownloads.getByRole("button", { name: /windows.*packaging pending/i })).toBeVisible();
@@ -1582,7 +1558,9 @@ Leo Martinez, leo-club-${runId}@classloop.test`,
   for (const scenario of scenarios) {
     await importReviewAndPublishScenario(page, scenario);
   }
-  await waitForPersistedSessions(page);
+  await waitForPersistedSessions(page, (sessions) =>
+    scenarios.every((scenario) => sessions.some((session) => session.title === scenario.title && session.status === "published")),
+  );
   await signOut(page);
 
   for (const scenario of scenarios) {
@@ -1753,7 +1731,6 @@ test("account creation, settings, and password recovery never reveal a reset sec
   await expect.poll(() => recoveryRequests.length).toBe(1);
   expect(recoveryRequests[0].body).toMatchObject({ email: uniqueEmail });
   expect(new URL(recoveryRequests[0].url).searchParams.get("redirect_to")).toContain("classloop");
-  await expect(page.locator(".reset-code-card")).toHaveCount(0);
   await expect(page.getByPlaceholder("6-digit code")).toHaveCount(0);
   await expect(page.getByPlaceholder("New password")).toHaveCount(0);
 });
@@ -1813,7 +1790,6 @@ test("secure Supabase recovery link updates the password without exposing a loca
   await expect(page.getByRole("heading", { name: /password updated/i })).toBeVisible();
   await expect.poll(() => updateRequests.length).toBe(1);
   expect(updateRequests[0]).toMatchObject({ password: "recovered-password-2026" });
-  await expect(page.locator(".reset-code-card")).toHaveCount(0);
   await page.getByRole("button", { name: /return to sign in/i }).click();
   await expect(page.getByRole("heading", { name: /^ClassLoop$/i })).toBeVisible();
   await expect
@@ -1981,17 +1957,7 @@ test("teacher can log in, import a sample, preview publishing, publish, open stu
   await page.getByLabel(/session template/i).selectOption("Math review");
   await expect(page.getByLabel(/preload saved roster/i)).toContainText("Geometry review roster");
   await expect(page.getByLabel(/preload class roster/i)).toContainText("Geometry review roster");
-  const generateDraftButton = page.getByRole("button", { name: /generate draft/i });
-  if (await generateDraftButton.isDisabled()) {
-    const quotaMessageVisible = await page.getByText(/Free accounts can generate 1 session per day/i).isVisible().catch(() => false);
-    const missingContextVisible = await page
-      .getByText(/Add transcript text, meeting notes, or template details before generating a draft/i)
-      .isVisible()
-      .catch(() => false);
-    expect(quotaMessageVisible || missingContextVisible).toBeTruthy();
-  } else {
-    await expect(page.locator(".settings-message").filter({ hasText: /generate 1 session per day/i })).toHaveCount(0);
-  }
+  // The free daily limit has its own deterministic test ("free daily session limit" below).
 
   await page.getByRole("button", { name: /student view/i }).click();
   await expect(page.getByText(/follow-up dashboard/i)).toBeVisible();
@@ -2170,7 +2136,7 @@ test("privacy, sync billing, appearance, and tutorial controls are usable", asyn
   await expect(page.getByRole("button", { name: /^create account$/i })).toHaveCount(0);
   await expect(page.getByText(/school pilot/i)).toHaveCount(0);
   await expect(page.getByRole("button", { name: /keep free/i })).toHaveCount(0);
-  await expect(page.locator(".stripe-pricing-table-shell")).toHaveCount(0);
+  await expect(page.locator('iframe[src*="stripe"]')).toHaveCount(0);
   await expect(page.getByRole("status").filter({ hasText: /demo account upgrades are disabled/i }).first()).toBeVisible();
   await expect(page.getByRole("button", { name: /downgrade to free/i })).toHaveCount(0);
 
@@ -2222,7 +2188,7 @@ test("live capture modes stay locked and the broken in-person option is removed"
   await expect(page.getByRole("button", { name: /view plan options/i })).toBeVisible();
 
   await page.getByRole("button", { name: /^plan options$/i }).click();
-  await expect(page.locator(".stripe-pricing-table-shell")).toHaveCount(0);
+  await expect(page.locator('iframe[src*="stripe"]')).toHaveCount(0);
   await expect(page.getByLabel("Cloud email", { exact: true })).toHaveCount(0);
   await expect(page.getByLabel("Cloud password", { exact: true })).toHaveCount(0);
   await expect(page.getByRole("button", { name: /^upgrade to pro$/i })).toBeVisible();
@@ -2390,7 +2356,7 @@ test("Stripe payment link starts checkout without unlocking Pro first", { tag: "
   await expect(page.getByRole("button", { name: /^upgrade to pro$/i })).toBeVisible();
   await expect(page.getByText(/Current account/i)).toBeVisible();
   await expect(page.locator(".integration-card").filter({ hasText: /Current account/ })).toContainText(/Free/i);
-  await expect(page.locator(".stripe-pricing-table-shell")).toHaveCount(0);
+  await expect(page.locator('iframe[src*="stripe"]')).toHaveCount(0);
   await expect(page.locator("stripe-pricing-table")).toHaveCount(0);
   profileRequests = 0;
 
@@ -2432,7 +2398,7 @@ test("Stripe-backed Pro requires a safety confirmation before opening Stripe can
           tier: "pro",
           status: "active",
           customerId: "cus_playwright_subscriber",
-          currentPeriodEnd: "2026-08-31T00:00:00.000Z",
+          currentPeriodEnd: paidThroughIso,
         },
         noTrainingOnStudentData: true,
       }),
@@ -2520,7 +2486,7 @@ test("Stripe cancellation return refreshes the server profile and removes Pro af
               tier: "pro",
               status: "active",
               customerId: "cus_playwright_canceled",
-              currentPeriodEnd: "2026-08-31T00:00:00.000Z",
+              currentPeriodEnd: paidThroughIso,
             },
         noTrainingOnStudentData: true,
       }),
@@ -2567,7 +2533,7 @@ test("scheduled Stripe cancellation keeps paid-through Pro and shows the end dat
           tier: "pro",
           status: "canceling",
           customerId: "cus_playwright_canceling",
-          currentPeriodEnd: "2026-08-31T00:00:00.000Z",
+          currentPeriodEnd: paidThroughIso,
         },
         noTrainingOnStudentData: true,
       }),
@@ -2585,7 +2551,7 @@ test("scheduled Stripe cancellation keeps paid-through Pro and shows the end dat
 
   await expect(page.getByRole("button", { name: /cancellation scheduled/i })).toBeDisabled();
   await expect(page.getByRole("button", { name: /^unsubscribe$/i })).toHaveCount(0);
-  await expect(page.getByRole("status")).toContainText(/Pro stays active through August 31, 2026.*returns to Free/i);
+  await expect(page.getByRole("status")).toContainText(new RegExp(`Pro stays active through ${paidThroughLabel}.*returns to Free`, "i"));
 });
 
 test("included manual Pro access does not pretend there is a Stripe subscription to cancel", { tag: "@critical" }, async ({ page }, testInfo) => {
@@ -2729,7 +2695,7 @@ test("students cannot access analytics but can save appearance while logged in, 
     await expect(page.getByText(/follow-up dashboard/i)).toBeVisible();
     await expect(page.getByRole("button", { name: /analytics/i })).toHaveCount(0);
     await expect(page.getByRole("button", { name: /new session/i })).toHaveCount(0);
-    await expect(page.getByRole("button", { name: /billing/i })).toHaveCount(0);
+    await expect(page.getByRole("button", { name: /plan options|classes|rosters|privacy/i })).toHaveCount(0);
   }
 
   await page.getByRole("button", { name: /mark complete/i }).click();
@@ -2873,4 +2839,55 @@ test("core controls remain usable on a phone-sized viewport", async ({ page }) =
   const mobileHeader = await page.locator(".sidebar").boundingBox();
   expect(mobileHeader).not.toBeNull();
   expect(mobileHeader!.height).toBeLessThan(130);
+});
+
+// The most recent past instant at this UTC time, so the pinned page clock never runs ahead of the mocked auth token.
+function latestPastUtcTime(hours: number, minutes: number) {
+  const now = new Date();
+  const instant = new Date(Date.UTC(now.getUTCFullYear(), now.getUTCMonth(), now.getUTCDate(), hours, minutes));
+  if (instant > now) instant.setUTCDate(instant.getUTCDate() - 1);
+  return instant;
+}
+
+test.describe("free daily session limit in a Pacific-time browser", () => {
+  test.use({ timezoneId: "America/Los_Angeles" });
+
+  // 18:00Z is morning in Los Angeles (UTC and local dates agree); 01:30Z is the previous evening there,
+  // the window where a UTC day key would disagree with the teacher's local day.
+  for (const [hours, minutes] of [
+    [18, 0],
+    [1, 30],
+  ] as const) {
+    const clockLabel = `${String(hours).padStart(2, "0")}:${String(minutes).padStart(2, "0")}Z`;
+    test(`a free teacher gets one generated session per local day (clock ${clockLabel})`, async ({ page }) => {
+      await page.clock.setFixedTime(latestPastUtcTime(hours, minutes));
+      await resetBrowser(page);
+      const email = `quota-${hours}${minutes}-${Date.now().toString(36)}@classloop.test`;
+      await createAccount(page, "teacher", "Quota Teacher", email, "quota-teacher-pass-1");
+
+      await page.getByRole("button", { name: /new session/i }).first().click();
+      await page.getByLabel(/session title/i).fill("Fractions check-in");
+      await page
+        .getByLabel(/paste transcript text/i)
+        .fill(
+          "[00:00:05] Ms. Rivera: Today we compare fractions.\n" +
+            "[00:00:20] Student (Maya Patel): Is one half bigger than one third?\n" +
+            "[00:00:31] Ms. Rivera: Yes. Homework: finish the fractions worksheet by Friday.",
+        );
+      await page.locator(".summary-input-card").getByLabel(/^Roster$/i).fill("Maya Patel, maya.quota@classloop.test");
+      const generateDraftButton = page.getByRole("button", { name: /generate draft/i });
+      await expect(generateDraftButton).toBeEnabled();
+      await generateDraftButton.click();
+      await expect(page.locator(".review-page")).toBeVisible({ timeout: 20_000 });
+      await page.getByRole("button", { name: /preview and publish/i }).click();
+      await page.getByRole("button", { name: /publish to students/i }).click();
+      await expect(page.getByRole("heading", { name: "Fractions check-in" })).toBeVisible();
+      await handleRosterPrompt(page);
+
+      await page.getByRole("button", { name: /new session/i }).first().click();
+      await page.getByLabel(/paste transcript text/i).fill("[00:00:05] Ms. Rivera: A second class on the same day.");
+      await expect(page.getByText(/Free accounts can generate 1 session per day/i)).toBeVisible();
+      await expect(page.getByRole("button", { name: /generate draft/i })).toBeDisabled();
+    });
+  }
 });

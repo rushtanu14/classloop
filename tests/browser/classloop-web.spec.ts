@@ -165,7 +165,9 @@ test("hosted web landing and sample-only demo are usable", async ({ page }) => {
     ".landing-download-band p",
   ]);
 
-  const readyDownloads = await platformDownloads.getByText(/download ready/i).count();
+  // Branch on the manifest itself: the buttons read "Packaging pending" until its fetch resolves.
+  const downloadsManifest = await (await page.request.get("/classloop-downloads.json")).json();
+  const readyDownloads = Boolean(downloadsManifest.macos?.arm64Url);
   if (!readyDownloads) {
     await expect(platformDownloads.getByRole("button", { name: /macos.*packaging pending/i })).toBeVisible();
     await expect(platformDownloads.getByRole("button", { name: /windows.*packaging pending/i })).toBeVisible();
@@ -207,14 +209,9 @@ test("hosted web landing and sample-only demo are usable", async ({ page }) => {
     const firstReadyDownload = platformDownloads.getByRole("button").filter({ hasText: /download ready/i }).first();
     await expect(firstReadyDownload).toBeVisible();
   } else {
-    const downloadPromise = page.waitForEvent("download", { timeout: 5_000 }).catch(() => null);
+    // A "packaging pending" button must explain itself, never start a download.
     await platformDownloads.getByRole("button", { name: /macos.*packaging pending/i }).click();
-    const download = await downloadPromise;
-    if (download) {
-      await download.cancel().catch(() => undefined);
-    } else {
-      await expect(page.getByRole("status").filter({ hasText: /macos packaging pending/i })).toBeVisible();
-    }
+    await expect(page.getByRole("status").filter({ hasText: /macos packaging pending/i })).toBeVisible();
   }
 
   await gotoHostedRoute(page, "/?demoOnly=1#/features");
@@ -239,7 +236,7 @@ test("hosted web landing and sample-only demo are usable", async ({ page }) => {
   }
   await expect(page.getByText(/You are on a demo account/i)).toBeVisible();
   await page.getByRole("button", { name: /^plan options$/i }).click();
-  await expect(page.locator(".stripe-pricing-table-shell")).toHaveCount(0);
+  await expect(page.locator('iframe[src*="stripe"]')).toHaveCount(0);
   await expect(page.getByRole("status").filter({ hasText: /Demo account upgrades are disabled/i })).toBeVisible();
   await expect(page.getByRole("heading", { level: 2, name: /^plan options\.$/i })).toBeVisible();
   await expect(page.locator(".nav-list").getByRole("button", { name: /^Integrations$/i })).toHaveCount(0);

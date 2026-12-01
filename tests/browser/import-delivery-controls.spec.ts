@@ -176,26 +176,6 @@ async function mockConfiguredEmailDelivery(page: Page, teacherEmail: string): Pr
           configured: true,
           provider: "Gmail SMTP",
         },
-        localMcp: {
-          available: true,
-          transport: "stdio",
-          command: "node",
-          args: ["dist-mcp/mcp/classloop-server.js"],
-          redactionDefault: "strict",
-          resources: [],
-          tools: [],
-          prompts: [],
-        },
-        composio: {
-          configured: false,
-          serverName: "classloop-preview-connectors",
-          mcpConfigIdConfigured: false,
-          userIdConfigured: false,
-          configuredToolkitCount: 0,
-          coreToolkitCount: 0,
-          configuredCoreToolkitCount: 0,
-          toolkits: [],
-        },
       }),
     });
   });

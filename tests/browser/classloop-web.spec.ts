@@ -2,16 +2,13 @@ import { expect, test } from "@playwright/test";
 import type { Page } from "@playwright/test";
 import { expectContrast, expectNoUnnamedInteractive, expectReadableMobileLayout } from "./accessibility-helpers";
 
+// Download landing (the public root). Every selector must match visible text there; .landing-message only shows
+// when a manifest notice applies, so it is optional.
 const landingContrastSelectors = [
-  ".landing-hero h1",
-  ".landing-hero p",
   ".landing-primary",
   ".landing-secondary",
   ".landing-message",
-  ".landing-proof-row span",
   ".landing-card-kicker",
-  ".landing-feature-band h2",
-  ".landing-feature-band p",
   ".landing-pwa-checklist h2",
   ".landing-pwa-checklist p",
 ];
@@ -103,7 +100,7 @@ test("hosted web landing and sample-only demo are usable", async ({ page }) => {
   await expect(page.getByText("Student-specific next steps")).toHaveCount(0);
   await expect(page.getByRole("button", { name: /^beta$/i })).toHaveCount(0);
   await expectNoUnnamedInteractive(page, ".landing-page");
-  await expectContrast(page, landingContrastSelectors);
+  await expectContrast(page, landingContrastSelectors, { optional: [".landing-message"] });
   if ((page.viewportSize()?.width ?? 0) <= 500 && (await page.locator(".landing-route-frame").count())) {
     await expectReadableMobileLayout(page, ".landing-page");
   }

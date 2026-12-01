@@ -24,6 +24,7 @@ These are the payment paths the external setup must support:
 - Hosted Checkout or Payment Link success should return to `#/billing?billing=success` when configured in Stripe.
 - `server/backend/api/billing/webhook.js` verifies the raw Stripe body with `STRIPE_WEBHOOK_SECRET` and updates `classloop_profiles` for:
   - `checkout.session.completed`
+  - `checkout.session.async_payment_succeeded` (delayed bank payments such as ACH, SEPA and Bacs)
   - `customer.subscription.updated`
   - `customer.subscription.deleted`
   - `invoice.paid`
@@ -63,6 +64,7 @@ These are the payment paths the external setup must support:
    - `https://classloop-followup.vercel.app/api/billing/webhook`
 9. Subscribe the endpoint to:
     - `checkout.session.completed`
+    - `checkout.session.async_payment_succeeded`
     - `customer.subscription.updated`
     - `customer.subscription.deleted`
     - `invoice.paid`

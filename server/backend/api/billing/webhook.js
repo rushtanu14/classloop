@@ -94,8 +94,14 @@ async function currentSubscription(stripe, snapshot) {
   }
 }
 
+// A Payment Link customer that never reached a profile matches nothing; say so instead of answering 200 silently.
+function warnIfUnmatched(event, subscription, { matched }) {
+  if (!matched) console.warn("Stripe webhook matched no ClassLoop profile:", event.id, event.type, subscription.id);
+}
+
 async function handleStripeEvent(event, { stripe, supabase }) {
-  if (event.type === "checkout.session.completed") {
+  // Delayed methods (ACH, SEPA, Bacs) complete checkout unpaid, then send async_payment_succeeded once the money settles.
+  if (event.type === "checkout.session.completed" || event.type === "checkout.session.async_payment_succeeded") {
     const session = event.data.object;
     if (!checkoutSessionPaymentAccepted(session)) return { ignored: "payment_not_accepted" };
     if (session.mode !== "subscription" || !session.subscription) return { ignored: "not_a_subscription" };
@@ -115,7 +121,7 @@ async function handleStripeEvent(event, { stripe, supabase }) {
     const priceId = proPriceId();
     const subscription = await currentSubscription(stripe, event.data.object);
     if (!subscriptionHasPrice(subscription, priceId)) return ignoreNonProSubscription(event, subscription);
-    await applySubscriptionUpdate(supabase, subscription, "canceled");
+    warnIfUnmatched(event, subscription, await applySubscriptionUpdate(supabase, subscription, "canceled"));
     return {};
   }
 
@@ -125,7 +131,11 @@ async function handleStripeEvent(event, { stripe, supabase }) {
     const priceId = proPriceId();
     const subscription = await stripe.subscriptions.retrieve(subscriptionId);
     if (!subscriptionHasPrice(subscription, priceId)) return ignoreNonProSubscription(event, subscription);
-    await applySubscriptionUpdate(supabase, subscription, event.type === "invoice.paid" ? "active" : "past_due");
+    warnIfUnmatched(
+      event,
+      subscription,
+      await applySubscriptionUpdate(supabase, subscription, event.type === "invoice.paid" ? "active" : "past_due"),
+    );
   }
   return {};
 }

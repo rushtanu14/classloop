@@ -557,6 +557,27 @@ try {
     assert.equal(response.statusCode, 200);
     assert.equal(supabase.calls.length, 0, "invoices for other products never touch ClassLoop entitlements");
   }
+  {
+    // ACH/SEPA/Bacs: checkout completes unpaid, and Pro starts when the delayed payment settles.
+    const { response, supabase } = await runWebhook({
+      event: { ...checkoutEvent(), id: "evt_async_paid", type: "checkout.session.async_payment_succeeded" },
+    });
+    assert.equal(response.statusCode, 200);
+    assert.equal(supabase.calls.length, 1, "a settled delayed payment grants Pro");
+    assert.equal(supabase.calls[0].payload.plan_tier, "pro");
+  }
+  {
+    loggedWarnings.length = 0;
+    const { response } = await runWebhook({
+      event: { id: "evt_orphan_invoice", type: "invoice.paid", data: { object: { subscription: "sub_pro" } } },
+      supabase: fakeSupabase({ matchedRows: 0 }),
+    });
+    assert.equal(response.statusCode, 200);
+    assert.ok(
+      loggedWarnings.some((line) => line.includes("evt_orphan_invoice") && line.includes("sub_pro")),
+      "a paid invoice that matches no profile is logged for the operator",
+    );
+  }
 } finally {
   console.error = originalConsoleError;
   console.warn = originalConsoleWarn;

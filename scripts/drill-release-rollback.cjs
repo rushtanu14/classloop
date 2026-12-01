@@ -109,6 +109,16 @@ function verifyPackagedApp(target) {
   const distStat = asar.statFile(appAsar, "dist/index.html");
   if (!mainStat?.size) fail(`${target.id} app.asar is missing ${mainFile}.`);
   if (!distStat?.size) fail(`${target.id} app.asar is missing dist/index.html.`);
+  // build.files excludes node_modules except nodemailer, which desktop recap email needs.
+  let nodemailerStat = null;
+  try {
+    nodemailerStat = asar.statFile(appAsar, "node_modules/nodemailer/package.json");
+  } catch {
+    // statFile throws when the entry is absent; reported below.
+  }
+  if (!nodemailerStat?.size) {
+    fail(`${target.id} app.asar is missing node_modules/nodemailer, so desktop recap email would not send.`);
+  }
   console.log(`PASS ${target.id} asar metadata: ${packagedPackage.name}@${packagedPackage.version}, main ${mainFile}`);
 }
 

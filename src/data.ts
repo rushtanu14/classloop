@@ -768,12 +768,13 @@ function nextFriday(now: Date) {
 }
 
 // "Homework for Thursday", "Due Friday", "due tomorrow" or "by 5/1" in the chosen assignment line, counted from the
-// session day; next Friday when the line names no day.
+// session day; next Friday when the line names no day. "Homework for today" and "today's practice" name the
+// lesson, not the deadline, so today counts only after "due" or "by", and possessives never count.
 function dueDateFromAssignment(assignment: string, now: Date) {
   const match = assignment.match(
-    /\b(?:due|by|for|before|on)\s+(?:(?:next|this)\s+)?(sunday|monday|tuesday|wednesday|thursday|friday|saturday|tomorrow|today|\d{1,2}\/\d{1,2})\b/i,
+    /\b(?:due|by|for|before|on)\s+(?:(?:next|this)\s+)?(sunday|monday|tuesday|wednesday|thursday|friday|saturday|tomorrow|\d{1,2}\/\d{1,2})\b(?!['’]s)|\b(?:due|by)\s+(today)\b(?!['’]s)/i,
   );
-  const day = match?.[1].toLowerCase();
+  const day = (match?.[1] ?? match?.[2])?.toLowerCase();
   if (!day) return nextFriday(now);
   if (day === "today" || day === "tomorrow") {
     const date = new Date(now);

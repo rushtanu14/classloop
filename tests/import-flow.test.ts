@@ -2115,4 +2115,22 @@ Page One`,
   );
 }
 
+{
+  // review-5: only "due today" or "by today" makes work due on the session day; "for today" and "today's" do not.
+  const dueFor = (transcript: string) =>
+    createGeneratedSession({
+      title: "Due today",
+      template: "General classroom",
+      transcript,
+      notes: "",
+      roster: "Maya Chen, maya@x.edu",
+      resources: "",
+      now: new Date(2026, 3, 28, 10, 0),
+    }).followUps[0]?.dueDate;
+  assertEqual(dueFor("Ms. Rivera: Your homework for today is the fractions worksheet."), "2026-05-01", "'homework for today' is due next Friday");
+  assertEqual(dueFor("Ms. Rivera: Homework: keep working on today's practice set."), "2026-05-01", "'on today's' is not a due date");
+  assertEqual(dueFor("Ms. Rivera: Homework: focus on Monday's notes."), "2026-05-01", "'on Monday's' is not a due date");
+  assertEqual(dueFor("Ms. Rivera: Homework: the fractions worksheet is due today."), "2026-04-28", "'due today' is the session day");
+}
+
 console.log("import flow tests passed");

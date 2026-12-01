@@ -278,6 +278,13 @@ test.describe("app shell storage and sign-in", () => {
     await expect(page.getByText(/You are on a demo account/i)).toBeVisible();
     await expect(page).toHaveURL(/demoOnly=1/);
 
+    // Processing hands off to Review with a history replace; demo-only mode must survive it.
+    await page.getByRole("button", { name: /new session/i }).first().click();
+    await page.getByRole("button", { name: /use geometry sample/i }).click();
+    await page.getByRole("button", { name: /generate draft/i }).click();
+    await expect(page.locator(".review-page")).toBeVisible({ timeout: 20_000 });
+    await expect(page).toHaveURL(/#\/review\?demoOnly=1/);
+
     await page.reload();
     await expect(page.getByRole("heading", { name: /try classloop as a teacher or student/i })).toBeVisible();
     await expect(page.getByRole("button", { name: /^create account$/i })).toHaveCount(0);

@@ -11,7 +11,7 @@ import {
   Sparkles,
   Users,
 } from "lucide-react";
-import { accountPageLabel } from "../cloud";
+import { accountPageLabel, billingEnabled } from "../cloud";
 import type { LandingPageKey, NavItem, RouteKey } from "./types";
 
 const navItems: NavItem[] = [
@@ -79,7 +79,7 @@ export const routeLabels: Record<RouteKey, string> = {
   rosters: "Roster manager",
   analytics: "Teacher analytics",
   billing: accountPageLabel,
-  checkout: "Pro checkout",
+  checkout: billingEnabled ? "Pro checkout" : accountPageLabel,
   tutorial: "How it works",
   appearance: "Appearance",
   privacy: "Privacy controls",

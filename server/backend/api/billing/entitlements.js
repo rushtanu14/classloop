@@ -1,5 +1,12 @@
 export const paidSubscriptionStatuses = new Set(["active", "canceling"]);
 
+// Paid plans are off unless CLASSLOOP_BILLING=on; while off every signed-in account gets every Pro feature and checkout is closed.
+export function billingEnabled() {
+  return process.env.CLASSLOOP_BILLING === "on";
+}
+
+export const billingOffMessage = "Paid plans are turned off. Every ClassLoop feature is free.";
+
 export function planTierForSubscriptionStatus(tier = "pro", status = "not_configured") {
   return paidSubscriptionStatuses.has(status) ? tier : "free";
 }

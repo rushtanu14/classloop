@@ -1,5 +1,5 @@
 import { assertIpRateLimit, httpError, json, methodNotAllowed, readJsonBody, requireUser, sendApiError } from "./_shared.js";
-import { paidSubscriptionStatuses } from "./billing/entitlements.js";
+import { billingEnabled, paidSubscriptionStatuses } from "./billing/entitlements.js";
 import { billingProfileFromRow, ensureProfile } from "./profile.js";
 import { validateCloudWorkspaceStatePayload } from "./validators.js";
 
@@ -10,6 +10,7 @@ export const cloudSyncProRequiredMessage =
 
 // Same rule as the client's isPaidPlan, read from the server-owned profile (manual-Pro grants included).
 export function hasPaidCloudSync(profileRow) {
+  if (!billingEnabled()) return true;
   const billing = billingProfileFromRow(profileRow);
   return Boolean(billing.customerId) && billing.tier === "pro" && paidSubscriptionStatuses.has(billing.status);
 }

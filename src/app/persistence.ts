@@ -1,4 +1,4 @@
-import { type BillingProfile, isPaidPlan, workspaceTooLargeMessage } from "../cloud";
+import { accountPageLabel, type BillingProfile, isPaidPlan, workspaceTooLargeMessage } from "../cloud";
 import type { Session, StructuredTranscript } from "../types";
 import type {
   AuditActor,
@@ -92,7 +92,7 @@ export function workspaceBootSteps(phase: BootPhase, notice: WorkspaceNotice | n
     },
     {
       label: "Cloud sync readiness",
-      detail: "Cloud sync is available from Plan options when an account is connected.",
+      detail: `Cloud sync is available from ${accountPageLabel} when an account is connected.`,
       status: phase === "ready" ? "complete" : "pending",
     },
     {
@@ -145,7 +145,7 @@ function normalizeBillingProfile(profile?: Partial<BillingProfile> | null, optio
   const candidate: BillingProfile = { ...defaultBillingProfile, ...(profile ?? {}) };
   if (candidate.tier !== "pro") return candidate;
   if (!options.trusted) return defaultBillingProfile;
-  if (isPaidPlan(candidate)) return candidate;
+  if (isPaidPlan(candidate, true)) return candidate;
   if (!candidate.customerId) return defaultBillingProfile;
   return { ...candidate, tier: "free" };
 }

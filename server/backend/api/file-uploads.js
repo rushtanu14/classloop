@@ -9,7 +9,7 @@ import {
   requireUser,
   sendApiError,
 } from "./_shared.js";
-import { paidSubscriptionStatuses } from "./billing/entitlements.js";
+import { billingEnabled, paidSubscriptionStatuses } from "./billing/entitlements.js";
 import { ensureProfile } from "./profile.js";
 
 const UPLOAD_RATE_LIMIT = { endpoint: "file-upload-session", limit: 10, windowMs: 60 * 1000 };
@@ -390,6 +390,7 @@ function resourceTitle(filename) {
 
 export function assertUploadEntitlement(profile) {
   if (profile?.role !== "teacher") throw httpError(403, "Only a teacher account can upload class resources.");
+  if (!billingEnabled()) return;
   if (profile.plan_tier !== "pro" || !paidSubscriptionStatuses.has(profile.subscription_status)) {
     throw httpError(403, "Secure resource uploads are part of ClassLoop Pro. Upgrade to upload class files.");
   }

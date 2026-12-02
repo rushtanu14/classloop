@@ -19,6 +19,7 @@ import { type FormEvent, useEffect, useRef, useState } from "react";
 import { isRecord, readManifestString } from "../app/utils";
 import type { LandingPageKey } from "../app/types";
 import { classLoopBuildMarker } from "../app/persistence";
+import { billingEnabled } from "../cloud";
 
 type BeforeInstallPromptEvent = Event & {
   prompt: () => Promise<void>;
@@ -491,10 +492,16 @@ export function LandingPage({
         {page === "home" && (
           <section className="landing-hero landing-home-upgrade" aria-labelledby="landing-home-title">
             <h1 id="landing-home-title">ClassLoop</h1>
-            <button className="landing-primary landing-upgrade-button" type="button" onClick={onUpgrade}>
-              <ShieldCheck size={20} />
-              Upgrade to Pro
-            </button>
+            {billingEnabled ? (
+              <button className="landing-primary landing-upgrade-button" type="button" onClick={onUpgrade}>
+                <ShieldCheck size={20} />
+                Upgrade to Pro
+              </button>
+            ) : (
+              <button className="landing-primary landing-upgrade-button" type="button" onClick={onOpenApp}>
+                Open demo
+              </button>
+            )}
           </section>
         )}
 
@@ -608,7 +615,7 @@ export function LandingPage({
               <h1>ClassLoop docs.</h1>
               <p>
                 Practical setup notes for teachers and pilots. Start with reliable classroom inputs,
-                then use cloud sync and Pro features when they are available for your account.
+                then use cloud sync{billingEnabled ? " and Pro features when they are available for your account" : " to keep the same account on every device"}.
               </p>
             </header>
             <section className="landing-docs-layout" aria-label="ClassLoop documentation">
@@ -645,20 +652,30 @@ export function LandingPage({
                     their own device or cloud account when they must not reach teacher data.
                   </p>
                 </article>
-                <article className="landing-doc-section">
-                  <h2>Business model</h2>
-                  <p>
-                    ClassLoop follows a predictable teacher subscription path: Free proves the classroom workflow, Pro
-                    unlocks weekly-use depth, and school/team pilots come later with admin and privacy controls.
-                  </p>
-                  <ul className="landing-doc-list">
-                    <li><strong>Free:</strong> one generated session per day, transcript import, roster tools, student preview, and local encrypted storage.</li>
-                    <li><strong>Teacher Pro:</strong> $3.99/month for unlimited sessions, online meeting capture, multi-device cloud sync, analytics, delivery proof, and exports.</li>
-                    <li><strong>School/team later:</strong> per-teacher seats with SSO, retention controls, audit/export, admin policy, and reviewed student-data agreements.</li>
-                  </ul>
-                  <p>No per-minute transcript pricing. Long classes and messy transcripts should not punish teachers.</p>
-                  <code>Free trust -&gt; Teacher Pro habit -&gt; School pilot governance</code>
-                </article>
+                {billingEnabled ? (
+                  <article className="landing-doc-section">
+                    <h2>Business model</h2>
+                    <p>
+                      ClassLoop follows a predictable teacher subscription path: Free proves the classroom workflow, Pro
+                      unlocks weekly-use depth, and school/team pilots come later with admin and privacy controls.
+                    </p>
+                    <ul className="landing-doc-list">
+                      <li><strong>Free:</strong> one generated session per day, transcript import, roster tools, student preview, and local encrypted storage.</li>
+                      <li><strong>Teacher Pro:</strong> $3.99/month for unlimited sessions, online meeting capture, multi-device cloud sync, analytics, delivery proof, and exports.</li>
+                      <li><strong>School/team later:</strong> per-teacher seats with SSO, retention controls, audit/export, admin policy, and reviewed student-data agreements.</li>
+                    </ul>
+                    <p>No per-minute transcript pricing. Long classes and messy transcripts should not punish teachers.</p>
+                    <code>Free trust -&gt; Teacher Pro habit -&gt; School pilot governance</code>
+                  </article>
+                ) : (
+                  <article className="landing-doc-section">
+                    <h2>Business model</h2>
+                    <p>
+                      ClassLoop is free for every teacher. Unlimited sessions, online meeting capture, multi-device cloud sync,
+                      delivery proof, analytics, and exports are all included, with no payment step.
+                    </p>
+                  </article>
+                )}
                 <article className="landing-doc-section">
                   <h2>Launch gates</h2>
                   <p>
@@ -725,7 +742,7 @@ export function LandingPage({
                 messages, installer reports, and optional product feedback.
               </p>
               <p>
-                Cloud sync uses account sign-in and workspace authorization. Billing uses a payment processor.
+                Cloud sync uses account sign-in and workspace authorization.{billingEnabled && " Billing uses a payment processor."}
                 Support and installer feedback should include only the information needed to resolve the issue.
               </p>
             </section>
@@ -781,7 +798,9 @@ export function LandingPage({
                 ["Teacher review responsibility", "ClassLoop generates drafts. A teacher or authorized school staff member must review, edit, and approve generated recaps, matches, tasks, resources, and follow-ups before sharing them with students."],
                 ["Acceptable use", "Do not use ClassLoop to harass, shame, rank publicly, surveil, discriminate, collect unnecessary sensitive data, bypass school policy, or make automated high-stakes decisions about students."],
                 ["Content and permissions", "Only upload records you are allowed to process for classroom follow-up. You keep ownership of your classroom content and give ClassLoop limited permission to operate the app, save workspace state, provide support, and protect the service."],
-                ["Accounts and billing", "Free desktop use remains useful without paid services. Pro billing is handled by a payment processor, and plan changes apply after payment confirmation."],
+                billingEnabled
+                  ? ["Accounts and billing", "Free desktop use remains useful without paid services. Pro billing is handled by a payment processor, and plan changes apply after payment confirmation."]
+                  : ["Accounts", "ClassLoop is free to use. No payment details are collected and no feature is behind a paid plan."],
                 ["Support and feedback", "Installer reports, pilot feedback, and optional student usefulness ratings may be sent to ClassLoop support for product improvement. Avoid sending unnecessary student data in support notes."],
                 ["Changes and suspension", "ClassLoop may update these terms or suspend hosted access for abuse, security risk, payment failure, legal compliance, or operational risk. Material changes should be reflected before broad school or district-managed hosted signups open."],
               ].map(([title, body]) => (

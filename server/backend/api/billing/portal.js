@@ -1,4 +1,5 @@
 import { assertIpRateLimit, httpError, json, methodNotAllowed, requiredEnv, requireUser, sendApiError } from "../_shared.js";
+import { billingEnabled, billingOffMessage } from "./entitlements.js";
 import { isManualProCustomerId } from "./manual-pro.js";
 import { createStripeClient } from "./stripe-client.js";
 
@@ -47,6 +48,7 @@ export default async function handler(request, response) {
   try {
     assertIpRateLimit(request, response, PORTAL_RATE_LIMIT);
     if (request.method !== "POST") return methodNotAllowed(response, ["POST"]);
+    if (!billingEnabled()) return json(response, 404, { error: billingOffMessage });
     const { supabase, user } = await requireUser(request, response, { rateLimit: PORTAL_USER_RATE_LIMIT });
     const stripe = createStripeClient();
     const { data: profile, error } = await supabase

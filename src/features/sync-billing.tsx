@@ -1,5 +1,7 @@
 import {
+  accountPageLabel,
   type BillingProfile,
+  billingEnabled,
   buildStripePaymentLinkUrl,
   type CloudAuthResult,
   cloudRequest,
@@ -532,7 +534,7 @@ export function SyncBillingPage({
       <section className="review-banner">
         <div>
           <span className="eyebrow">Account</span>
-          <h2>Plan options.</h2>
+          <h2>{accountPageLabel}.</h2>
         </div>
       </section>
 
@@ -616,7 +618,7 @@ export function SyncBillingPage({
             </div>
           </Panel>
 
-        <Panel title="Plan options" icon={ShieldCheck}>
+        {billingEnabled && <Panel title="Plan options" icon={ShieldCheck}>
           {isDemoAccount ? (
             <div className="integration-card" role="status">
               <span>
@@ -688,7 +690,7 @@ export function SyncBillingPage({
             </span>
           </div>
           {billingMessage && <p className="settings-message" role="status">{billingMessage}</p>}
-        </Panel>
+        </Panel>}
       </section>
 
       {showCancellationSafety && createPortal(

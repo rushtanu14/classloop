@@ -11,6 +11,7 @@ import {
   Sparkles,
   Users,
 } from "lucide-react";
+import { accountPageLabel } from "../cloud";
 import type { LandingPageKey, NavItem, RouteKey } from "./types";
 
 const navItems: NavItem[] = [
@@ -22,7 +23,7 @@ const navItems: NavItem[] = [
   { route: "report", label: "Session report", icon: ClipboardCheck },
   { route: "student", label: "Student view", icon: GraduationCap },
   { route: "analytics", label: "Analytics", icon: BarChart3 },
-  { route: "billing", label: "Plan options", icon: RefreshCw },
+  { route: "billing", label: accountPageLabel, icon: RefreshCw },
   { route: "tutorial", label: "How it works", icon: BookOpen },
   { route: "appearance", label: "Appearance", icon: Palette },
   { route: "privacy", label: "Privacy", icon: ShieldCheck },
@@ -77,7 +78,7 @@ export const routeLabels: Record<RouteKey, string> = {
   classes: "Class manager",
   rosters: "Roster manager",
   analytics: "Teacher analytics",
-  billing: "Plan options",
+  billing: accountPageLabel,
   checkout: "Pro checkout",
   tutorial: "How it works",
   appearance: "Appearance",

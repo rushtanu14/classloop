@@ -29,6 +29,7 @@ assert.equal(manualProCustomerId("owner@classloop.test"), "", "An unset CLASSLOO
 process.env.CLASSLOOP_MANUAL_PRO_EMAILS = " Owner@classloop.test , other-owner@classloop.test";
 assert.equal(manualProCustomerId("other-owner@classloop.test"), "manual_pro_other_owner_classloop_test");
 process.env.CLASSLOOP_MANUAL_PRO_EMAILS = "owner@classloop.test";
+process.env.CLASSLOOP_BILLING = "on";
 
 // Evaluates the PostgREST or-filter shapes the billing code sends (col.is.null, col.eq.x, col.not.in.(a,b)).
 function rowMatchesOr(row, expression) {
@@ -83,26 +84,29 @@ function fakeSupabase({ matchedRows = 1, error = null, rows } = {}) {
   };
 }
 
-assert.equal(isPaidPlan({ tier: "free", status: "not_configured" }), false, "Free accounts should not have Pro access");
+// The test build has no VITE_CLASSLOOP_BILLING, so it runs with paid plans off: every account gets every feature.
+assert.equal(isPaidPlan({ tier: "free", status: "not_configured" }), true, "With billing off a Free account gets every Pro feature");
+assert.equal(isPaidPlan(null), true, "With billing off even a missing profile is not limited");
+assert.equal(isPaidPlan({ tier: "free", status: "not_configured" }, true), false, "Free accounts should not have Pro access");
 assert.equal(
-  isPaidPlan({ tier: "pro", status: "active" }),
+  isPaidPlan({ tier: "pro", status: "active" }, true),
   false,
   "Local Pro state without a Stripe customer must not unlock paid features",
 );
 assert.equal(
-  isPaidPlan({ tier: "pro", status: "active", customerId: "cus_verified" }),
+  isPaidPlan({ tier: "pro", status: "active", customerId: "cus_verified" }, true),
   true,
   "Active Pro subscriptions with a Stripe customer should unlock paid features",
 );
 assert.equal(
-  isPaidPlan({ tier: "pro", status: "trialing", customerId: "cus_trial" }),
+  isPaidPlan({ tier: "pro", status: "trialing", customerId: "cus_trial" }, true),
   false,
   "Trialing subscriptions should not unlock paid features before payment is accepted",
 );
-assert.equal(isPaidPlan({ tier: "pro", status: "past_due" }), false, "Past-due Pro subscriptions should not unlock paid features");
-assert.equal(isPaidPlan({ tier: "pro", status: "canceled" }), false, "Canceled Pro subscriptions should not unlock paid features");
-assert.equal(isPaidPlan({ tier: "pro", status: "unpaid" }), false, "Unpaid Pro subscriptions should not unlock paid features");
-assert.equal(isPaidPlan({ tier: "pro", status: "paused" }), false, "Paused Pro subscriptions should not unlock paid features");
+assert.equal(isPaidPlan({ tier: "pro", status: "past_due" }, true), false, "Past-due Pro subscriptions should not unlock paid features");
+assert.equal(isPaidPlan({ tier: "pro", status: "canceled" }, true), false, "Canceled Pro subscriptions should not unlock paid features");
+assert.equal(isPaidPlan({ tier: "pro", status: "unpaid" }, true), false, "Unpaid Pro subscriptions should not unlock paid features");
+assert.equal(isPaidPlan({ tier: "pro", status: "paused" }, true), false, "Paused Pro subscriptions should not unlock paid features");
 
 assert.equal(planTierForSubscriptionStatus("pro", "active"), "pro");
 assert.equal(
@@ -680,6 +684,14 @@ try {
     return { response, created };
   }
   process.env.CLASSLOOP_PUBLIC_URL = "https://classloop.test/";
+  {
+    delete process.env.CLASSLOOP_BILLING;
+    const { response, created } = await runCheckout();
+    assert.equal(response.statusCode, 404, "with billing off checkout is closed so nobody can be charged");
+    assert.match(response.body, /Paid plans are turned off/);
+    assert.equal(created.length, 0);
+    process.env.CLASSLOOP_BILLING = "on";
+  }
   {
     const { response, created } = await runCheckout({ profile: { subscription_status: "canceling", plan_tier: "pro" } });
     assert.equal(response.statusCode, 409, "a profile still paid through a canceling subscription cannot buy a second one");

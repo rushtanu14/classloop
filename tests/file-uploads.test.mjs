@@ -87,7 +87,12 @@ assert.throws(
   assert.throws(() => verifyUploadReceipt(policySigned, { env, user, nowMs }), (error) => error.statusCode === 403);
 }
 
-// Uploads are a Pro feature: only a paid (or manually granted) teacher profile may mint policies or finalize.
+// With billing off (the default) any teacher may upload; students and missing profiles still may not.
+assert.doesNotThrow(() => assertUploadEntitlement({ role: "teacher", plan_tier: "free", subscription_status: "not_configured" }));
+assert.throws(() => assertUploadEntitlement({ role: "student", plan_tier: "free" }), /teacher account/);
+assert.throws(() => assertUploadEntitlement(null), (error) => error.statusCode === 403);
+// With billing on, uploads are a Pro feature: only a paid (or manually granted) teacher profile may mint policies or finalize.
+process.env.CLASSLOOP_BILLING = "on";
 assert.doesNotThrow(() => assertUploadEntitlement({ role: "teacher", plan_tier: "pro", subscription_status: "active" }));
 assert.doesNotThrow(() => assertUploadEntitlement({ role: "teacher", plan_tier: "pro", subscription_status: "canceling" }));
 for (const profile of [

@@ -92,6 +92,10 @@ export const planCatalog = [
 ];
 
 const viteEnv = (import.meta as ImportMeta & { env?: Record<string, string | undefined> }).env ?? {};
+// Paid plans are off unless the build sets VITE_CLASSLOOP_BILLING=on; while off every signed-in account gets every feature.
+export const billingEnabled = viteEnv.VITE_CLASSLOOP_BILLING === "on";
+// The account page holds cloud sync either way; it only offers plans while billing is on.
+export const accountPageLabel = billingEnabled ? "Plan options" : "Cloud sync";
 const supabaseUrl = viteEnv.VITE_SUPABASE_URL;
 const supabaseAnonKey = viteEnv.VITE_SUPABASE_ANON_KEY;
 const stripePaymentLinkUrl = viteEnv.VITE_STRIPE_PAYMENT_LINK_URL?.trim() ?? "";
@@ -246,7 +250,9 @@ export function planForTier(tier: PlanTier) {
   return planCatalog.find((plan) => plan.tier === tier) ?? planCatalog[0];
 }
 
-export function isPaidPlan(profile?: BillingProfile | null) {
+// billing is injectable so tests can check the paid-plan rule in a build where billing is off.
+export function isPaidPlan(profile?: BillingProfile | null, billing = billingEnabled) {
+  if (!billing) return true;
   return Boolean(
     profile?.customerId &&
       profile.tier === "pro" &&

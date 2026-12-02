@@ -159,13 +159,14 @@ Keep external services free-first and narrow:
 
 ## Hosted Backend / Freemium Notes
 
+- **Paid plans are off by default: everything is free.** `billingEnabled` in `src/cloud.ts` (`VITE_CLASSLOOP_BILLING=on`) and `billingEnabled()` in `server/backend/api/billing/entitlements.js` (`CLASSLOOP_BILLING=on`) are the only switches. While off, `isPaidPlan` and the server Pro gates pass for every signed-in account, the Free daily session limit does not apply, every pricing/upgrade/plan surface is hidden (the "Plan options" page is labelled "Cloud sync"), and checkout and portal answer 404. Keep the Stripe, plan and pricing code below working behind the switch; do not delete it. The Pro/Free notes below describe billing-on behavior. Browser tests run billing on (`playwright.config.ts`), except `tests/browser/billing-off.spec.ts` and the hosted smoke, which run with it off.
 - API handlers live in `server/backend/api/`; Vercel rewrites `/api/*` to the single dispatcher `api/index.js`. Files such as `api/cloud-state.js` are one-line re-exports.
 - Hosted multi-device sync uses Supabase Auth, `server/backend/api/cloud-state.js`, and `supabase/schema.sql`. A PUT is a compare-and-swap on the `updatedAt` the device last saw and answers 409 when another device saved first; the app then asks before replacing the cloud copy. Sensitive cloud writes are never queued for offline replay.
 - Cloud sync uploads and Filestack resource uploads are Pro-only and enforced on the server (403 for Free). Free accounts can still download or delete (`DELETE /api/cloud-state`) an existing cloud copy.
 - Paid access uses the Stripe Payment Link (`VITE_STRIPE_PAYMENT_LINK_URL`) with `server/backend/api/billing/checkout.js` as a Checkout Session fallback. The signed webhook (`server/backend/api/billing/webhook.js`) updates `classloop_profiles`, so entitlements are server-owned, and it grants Pro only for subscriptions on a price listed in `STRIPE_PRO_PRICE_ID`.
 - `vercel.json` sends a Content-Security-Policy on every non-API route. A new browser-side origin (a fetch target, script, frame, or font host) must be added to that header or the hosted app will block it.
 - The local desktop app must remain useful without Supabase or Stripe credentials.
-- Free tier (`planCatalog` in `src/cloud.ts`): `$0`, 1 generated session per day, transcript import, student accounts, recap email delivery, roster tools, CSV import/export, student portal preview, and local encrypted desktop storage.
+- Free tier when billing is on (`planCatalog` in `src/cloud.ts`): `$0`, 1 generated session per day, transcript import, student accounts, recap email delivery, roster tools, CSV import/export, student portal preview, and local encrypted desktop storage.
 - Pro tier: `$3.99/month` for unlimited sessions, online meeting capture, multi-device cloud sync, Filestack resource uploads, delivery proof, private analytics, and JSON/CSV/print report exports.
 - Never commit `.env.local` (git and Vercel ignore every `.env.*` except `.env.example`); use `.env.example` as the setup checklist. Operator setup that changed in the 2026 remediation is listed in README.md under "Operator Notes".
 

@@ -9,7 +9,7 @@ import {
 } from "../_shared.js";
 import { ensureProfile } from "../profile.js";
 import { validateCheckoutPayload } from "../validators.js";
-import { paidSubscriptionStatuses } from "./entitlements.js";
+import { billingEnabled, billingOffMessage, paidSubscriptionStatuses } from "./entitlements.js";
 import { isManualProCustomerId, isManualProEmail } from "./manual-pro.js";
 import { createStripeClient } from "./stripe-client.js";
 import { proPriceIds } from "./webhook.js";
@@ -35,6 +35,7 @@ export function createCheckoutHandler({ authenticate = requireUser, stripe } = {
     try {
       assertIpRateLimit(request, response, CHECKOUT_RATE_LIMIT);
       if (request.method !== "POST") return methodNotAllowed(response, ["POST"]);
+      if (!billingEnabled()) return json(response, 404, { error: billingOffMessage });
       const { supabase, user } = await authenticate(request, response, { rateLimit: CHECKOUT_USER_RATE_LIMIT });
       const body = validateCheckoutPayload(
         await readJsonBody(request, {

@@ -9,6 +9,7 @@ import {
   getCloudSession,
   getCloudWorkspaceState,
   isPaidPlan,
+  accountPageLabel,
   isSameCloudVersion,
   isValidAccountEmail,
   patchCloudWorkspaceState,
@@ -942,7 +943,7 @@ function App() {
           ? "This change was saved on this device only. Your ClassLoop cloud copy still holds this data because cloud sync is a Pro feature. To remove it there, use Delete cloud copy in Plan options, or upgrade to Pro and repeat this."
           : error instanceof Error && error.message === workspaceTooLargeMessage
             ? error.message
-            : "ClassLoop could not update the cloud copy. Reconnect cloud sync, then download or upload from Plan options before using another device.",
+            : `ClassLoop could not update the cloud copy. Reconnect cloud sync, then download or upload from ${accountPageLabel} before using another device.`,
       });
       return result;
     }

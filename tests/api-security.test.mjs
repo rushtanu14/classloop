@@ -18,7 +18,7 @@ import {
   validateFeedbackPayload,
   validateProfilePatchPayload,
 } from "../server/backend/api/validators.js";
-import { billingPortalSessionOptions } from "../server/backend/api/billing/portal.js";
+import billingPortalHandler, { billingPortalSessionOptions } from "../server/backend/api/billing/portal.js";
 import { applyManualProGrantToRow } from "../server/backend/api/billing/manual-pro.js";
 import {
   assertRecapEmailAuthorization,
@@ -32,6 +32,8 @@ import { createFeedbackHandler, feedbackEmailConfig } from "../server/backend/ap
 import apiDispatcher from "../api/index.js";
 
 process.env.CLASSLOOP_MANUAL_PRO_EMAILS = "owner@classloop.test";
+// Most checks below cover the paid-plan rules, so they run with billing on; the billing-off default is checked on its own.
+process.env.CLASSLOOP_BILLING = "on";
 
 function assertThrowsStatus(fn, statusCode, messagePattern) {
   assert.throws(
@@ -958,6 +960,17 @@ assert.deepEqual(
   "DELETE removes only the signed-in user's row",
 );
 assert.equal(freeDelete.row, null);
+{
+  delete process.env.CLASSLOOP_BILLING;
+  const freeUploadBillingOff = await callCloudState(freeProfileRow, "PUT");
+  assert.equal(freeUploadBillingOff.response.statusCode, 200, "With billing off a Free account can upload its cloud copy");
+  assert.equal(freeUploadBillingOff.writes.length, 1);
+  const portalResponse = mockResponse();
+  await billingPortalHandler(mockRequest({ method: "POST" }), portalResponse);
+  assert.equal(portalResponse.statusCode, 404, "With billing off the billing portal is closed");
+  assert.match(portalResponse.json().error, /Paid plans are turned off/);
+  process.env.CLASSLOOP_BILLING = "on";
+}
 const patchAttempt = await callCloudState(freeProfileRow, "PATCH");
 assert.equal(patchAttempt.response.statusCode, 405);
 

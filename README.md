@@ -195,6 +195,8 @@ tests/
 
 ## Pricing
 
+**Paid plans are turned off: ClassLoop is free for everyone.** With the default build every signed-in account gets every feature below (unlimited sessions, online meeting capture, cloud sync uploads, Filestack uploads, delivery proof, analytics and exports), no pricing or upgrade screen shows, and `/api/billing/checkout` and `/api/billing/portal` answer 404. The Stripe code is kept so paid plans can come back: set `VITE_CLASSLOOP_BILLING=on` (browser build) and `CLASSLOOP_BILLING=on` (server) to restore the Free/Pro split described here.
+
 - Free: 1 generated session per day, transcript import, student accounts, controlled-pilot recap email delivery, CSV roster tools, and local encrypted storage. Free accounts can download or delete an existing cloud copy but not upload to it.
 - Pro: `$3.99/month` for unlimited generated sessions, online meeting capture, multi-device cloud sync (the server rejects cloud uploads from Free accounts), Filestack resource uploads, delivery proof, private analytics, and JSON/CSV/print report exports.
 - School/team later: per-teacher seats with SSO, retention controls, audit/export, admin policy, and reviewed student-data agreements.
@@ -303,6 +305,9 @@ VITE_SUPABASE_ANON_KEY=
 SUPABASE_URL=
 SUPABASE_SERVICE_ROLE_KEY=
 
+# Paid plans stay off unless both are "on"; the Stripe variables below only matter then.
+VITE_CLASSLOOP_BILLING=
+CLASSLOOP_BILLING=
 VITE_STRIPE_PAYMENT_LINK_URL=https://buy.stripe.com/7sY28qeT16Mh5wi0ZbeME00
 STRIPE_SECRET_KEY=
 STRIPE_PRO_PRICE_ID=
@@ -328,11 +333,12 @@ Changes from the 2026 remediation that affect setup and deployment:
 - **Node 24.** `package.json` pins `engines.node` to `24.x` and CI runs Node 24. Set the Vercel project's Node.js version to 24.x.
 - **Vercel install command.** `vercel.json` sets `installCommand` to `ELECTRON_SKIP_BINARY_DOWNLOAD=1 PLAYWRIGHT_SKIP_BROWSER_DOWNLOAD=1 npm ci`, so hosted builds skip the Electron and Playwright downloads. Do not override it in the dashboard.
 - **`dist/` is untracked.** Build before packaging or launching Electron: `npm run package:*` runs `npm run package:prepare` (build plus package-sync check), and `./run.sh` builds when needed. A fresh clone has no `dist/`.
+- **Billing is off by default.** Leave `VITE_CLASSLOOP_BILLING` and `CLASSLOOP_BILLING` unset and everything is free: no Stripe variables are needed, cloud and Filestack uploads accept every signed-in account, and checkout and portal answer 404. Set both to `on` (and redeploy, since the `VITE_` value is baked into the build) to restore paid plans; the Stripe notes below apply only then. The Stripe webhook keeps running either way so existing subscriptions stay accurate if billing is turned back on.
 - **Stripe price check.** `STRIPE_PRO_PRICE_ID` must contain the price behind `VITE_STRIPE_PAYMENT_LINK_URL`. It may list several comma-separated prices (the first is used for new Checkout Sessions; keep retired prices so old subscribers still downgrade). The webhook answers 503 while it is unset, and acknowledges but ignores subscriptions on any other price, logging `Stripe webhook ignored a subscription without a STRIPE_PRO_PRICE_ID price`.
 - **Content-Security-Policy.** `vercel.json` sends a CSP on every non-API route. It allows `'self'`, Supabase (`https://*.supabase.co`, `wss://*.supabase.co`), and `https://www.filestackapi.com` for `connect-src`, and HTTPS images. Add any new browser-side origin (for example a `VITE_CLASSLOOP_PRODUCT_FEEDBACK_URL` on another host) to that header before deploying.
 - **Supabase schema.** `supabase/schema.sql` is applied by hand in the Supabase SQL editor; deploying the app does not run it. Re-run it to pick up the no-training check constraint, the revoked direct writes on class, publication, submission, and pilot-feedback tables, and the other changes listed in [supabase/README.md](supabase/README.md). Add the `/?cloud=recovery` password-reset redirect to the Supabase allow list.
 - **Cloud sync conflicts.** `PUT /api/cloud-state` only replaces the version the device last read (`expectedUpdatedAt`) and answers 409 when another device saved first. The app then asks before overwriting; choose Download cloud copy to keep the other device's work. Sensitive cloud writes are never queued for offline replay.
-- **Pro-only cloud sync and uploads.** Cloud workspace uploads and Filestack resource uploads require a server-verified Pro profile and answer 403 for Free accounts. Downloading or deleting an existing cloud copy (Plan options → Delete cloud copy) stays available to every signed-in account, including after a downgrade.
+- **Pro-only cloud sync and uploads (billing on only).** Cloud workspace uploads and Filestack resource uploads require a server-verified Pro profile and answer 403 for Free accounts. Downloading or deleting an existing cloud copy (Plan options → Delete cloud copy) stays available to every signed-in account, including after a downgrade.
 - **MCP post tool.** The local MCP tool `classloop_prepare_classroom_post` is now provider-neutral ("Prepare Class Post"): it builds an announcement, assignment, or material draft for the teacher to copy and never posts anywhere. Outside `local` redaction mode, student ids are pseudonyms that change when the MCP server restarts.
 
 ## What Is Next

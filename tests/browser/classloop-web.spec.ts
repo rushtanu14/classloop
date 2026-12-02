@@ -122,9 +122,9 @@ test("hosted web landing and sample-only demo are usable", async ({ page }) => {
   await gotoHostedRoute(page, "/?demoOnly=1#/docs");
   await expect(page.getByRole("heading", { name: /^ClassLoop docs\.$/i })).toBeVisible();
   await expect(page.getByRole("heading", { name: /business model/i })).toBeVisible();
-  await expect(page.getByText(/Teacher Pro.*\$3\.99\/month/i)).toBeVisible();
-  await expect(page.getByText(/No per-minute transcript pricing/i)).toBeVisible();
-  await expect(page.getByText(/School\/team later/i)).toBeVisible();
+  // The hosted build runs with paid plans off (the default), so the docs promise no price.
+  await expect(page.getByText(/ClassLoop is free for every teacher/i)).toBeVisible();
+  await expect(page.getByText(/\$3\.99|Teacher Pro/i)).toHaveCount(0);
   await expect(page.getByRole("heading", { name: /launch gates/i })).toBeVisible();
 
   await gotoHostedRoute(page, "/?demoOnly=1");
@@ -232,10 +232,11 @@ test("hosted web landing and sample-only demo are usable", async ({ page }) => {
     await expect(page.getByLabel(/open interactive walkthrough/i)).toBeVisible();
   }
   await expect(page.getByText(/You are on a demo account/i)).toBeVisible();
-  await page.getByRole("button", { name: /^plan options$/i }).click();
+  await expect(page.getByRole("button", { name: /^plan options$/i })).toHaveCount(0);
+  await page.getByRole("button", { name: /^cloud sync$/i }).click();
   await expect(page.locator('iframe[src*="stripe"]')).toHaveCount(0);
-  await expect(page.getByRole("status").filter({ hasText: /Demo account upgrades are disabled/i })).toBeVisible();
-  await expect(page.getByRole("heading", { level: 2, name: /^plan options\.$/i })).toBeVisible();
+  await expect(page.getByRole("heading", { level: 2, name: /^cloud sync\.$/i })).toBeVisible();
+  await expect(page.getByText(/Upgrade to Pro|Demo account upgrades/i)).toHaveCount(0);
   await expect(page.locator(".nav-list").getByRole("button", { name: /^Integrations$/i })).toHaveCount(0);
   await expect(page.getByText(/Setup status|MCP config id/i)).toHaveCount(0);
   await page.evaluate(() => {

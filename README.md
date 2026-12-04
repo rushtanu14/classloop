@@ -333,6 +333,7 @@ Changes from the 2026 remediation that affect setup and deployment:
 - **Node 24.** `package.json` pins `engines.node` to `24.x` and CI runs Node 24. Set the Vercel project's Node.js version to 24.x.
 - **Vercel install command.** `vercel.json` sets `installCommand` to `ELECTRON_SKIP_BINARY_DOWNLOAD=1 PLAYWRIGHT_SKIP_BROWSER_DOWNLOAD=1 npm ci`, so hosted builds skip the Electron and Playwright downloads. Do not override it in the dashboard.
 - **`dist/` is untracked.** Build before packaging or launching Electron: `npm run package:*` runs `npm run package:prepare` (build plus package-sync check), and `./run.sh` builds when needed. A fresh clone has no `dist/`.
+- **Installers need the Supabase build values.** `VITE_SUPABASE_URL` and `VITE_SUPABASE_ANON_KEY` are baked into `dist/` at build time, so they must be in the environment or `.env.local` when you run `npm run package:*`. Without them the desktop app still works but shows "Cloud sync unavailable" (the v0.1.1 installers shipped that way); `package:prepare` prints a warning.
 - **Billing is off by default.** Leave `VITE_CLASSLOOP_BILLING` and `CLASSLOOP_BILLING` unset and everything is free: no Stripe variables are needed, cloud and Filestack uploads accept every signed-in account, and checkout and portal answer 404. Set both to `on` (and redeploy, since the `VITE_` value is baked into the build) to restore paid plans; the Stripe notes below apply only then. The Stripe webhook keeps running either way so existing subscriptions stay accurate if billing is turned back on.
 - **Stripe price check.** `STRIPE_PRO_PRICE_ID` must contain the price behind `VITE_STRIPE_PAYMENT_LINK_URL`. It may list several comma-separated prices (the first is used for new Checkout Sessions; keep retired prices so old subscribers still downgrade). The webhook answers 503 while it is unset, and acknowledges but ignores subscriptions on any other price, logging `Stripe webhook ignored a subscription without a STRIPE_PRO_PRICE_ID price`.
 - **Content-Security-Policy.** `vercel.json` sends a CSP on every non-API route. It allows `'self'`, Supabase (`https://*.supabase.co`, `wss://*.supabase.co`), and `https://www.filestackapi.com` for `connect-src`, and HTTPS images. Add any new browser-side origin (for example a `VITE_CLASSLOOP_PRODUCT_FEEDBACK_URL` on another host) to that header before deploying.
@@ -344,7 +345,7 @@ Changes from the 2026 remediation that affect setup and deployment:
 ## What Is Next
 
 - Real teacher pilot sessions with redacted classroom data.
-- Live Stripe checkout and webhook entitlement proof.
+- Live Stripe checkout and webhook entitlement proof, only if paid plans are turned back on.
 - Clean-host installer verification for public desktop downloads.
 - Authenticated end-to-end verification for provider connection, preview, import, reconnect, and failure recovery before any integration becomes public.
 - More onboarding polish for teachers and students.

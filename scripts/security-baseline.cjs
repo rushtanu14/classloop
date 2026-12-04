@@ -177,8 +177,9 @@ function verifyVercelFunctionBudget(files) {
     fail("vercel.json must rewrite all /api/* traffic through the single api/index dispatcher.");
   }
   const keepaliveCron = vercel.crons?.find((cron) => cron.path === "/api/ops/supabase-keepalive");
-  if (keepaliveCron?.schedule !== "17 12 * * 1") {
-    fail("vercel.json must run the Supabase keepalive cron weekly without adding another API function file.");
+  // Daily, not weekly: Supabase pauses a Free project after 7 quiet days, so a 7-day cron has no margin.
+  if (keepaliveCron?.schedule !== "17 12 * * *") {
+    fail("vercel.json must run the Supabase keepalive cron daily without adding another API function file.");
   }
 }
 
@@ -277,6 +278,7 @@ function verifyDesktopAndHostedSecurity() {
     ["Stripe webhook preserves explicit error statuses", webhook, /const statusCode = error\.statusCode \|\| 400/],
     ["Stripe webhook handles invoice renewals", webhook, /event\.type === "invoice\.paid"/],
     ["Stripe webhook handles invoice payment failures", webhook, /event\.type === "invoice\.payment_failed"/],
+    ["free build drops the Payment Link", readText("vite.config.ts"), /VITE_CLASSLOOP_BILLING !== "on"\) process\.env\.VITE_STRIPE_PAYMENT_LINK_URL = ""/],
     ["Supabase keepalive requires cron secret", keepalive, /assertCronAuthorization\(request\)/],
     ["Supabase keepalive uses email password auth", keepalive, /signInWithPassword\(\{ email, password \}\)/],
     ["Supabase keepalive uses dedicated env credentials", keepalive, /SUPABASE_KEEPALIVE_EMAIL/],

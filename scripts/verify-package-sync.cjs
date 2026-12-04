@@ -108,4 +108,15 @@ if (failures.length) {
   process.exit(1);
 }
 
+// Warn only: the app works without Supabase, but then every installer ships with no cloud sync (as v0.1.1 did).
+const distAssets = path.join(root, "dist", "assets");
+const distHasCloudConfig =
+  fs.existsSync(distAssets) &&
+  fs.readdirSync(distAssets).some((name) => name.endsWith(".js") && /VITE_SUPABASE_URL:"http/.test(readText(`dist/assets/${name}`)));
+if (!distHasCloudConfig) {
+  console.warn(
+    'WARN dist/ has no VITE_SUPABASE_URL: installers built from it will show "Cloud sync unavailable". Set VITE_SUPABASE_URL and VITE_SUPABASE_ANON_KEY (environment or .env.local) and rebuild before a public release.',
+  );
+}
+
 console.log("PASS ClassLoop package sync guard: local changes rebuild shared dist before Swift macOS, Windows, and Linux packaging.");

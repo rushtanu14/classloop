@@ -17,7 +17,7 @@
   "crons": [
     {
       "path": "/api/ops/supabase-keepalive",
-      "schedule": "17 12 * * 1"
+      "schedule": "17 12 * * *"
     }
   ],
   "headers": [

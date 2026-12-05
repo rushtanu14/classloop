@@ -47,6 +47,11 @@ test("public root opens the download landing page instead of the upgrade screen"
   await expect(page.getByRole("button", { name: /^open demo$/i })).toBeVisible();
   await expect(page.getByRole("button", { name: /^upgrade to pro$/i })).toHaveCount(0);
   expect(new URL(page.url()).hash).toBe("");
+
+  await expect(page).toHaveTitle("ClassLoop: download the class follow-up app for teachers");
+  // Content checks, not just status: a missing file falls back to index.html with a 200 on the local servers.
+  expect(await (await page.request.get("/robots.txt")).text()).toContain("Sitemap: https://classloop-followup.vercel.app/sitemap.xml");
+  expect(await (await page.request.get("/sitemap.xml")).text()).toContain("<loc>https://classloop-followup.vercel.app/</loc>");
 });
 
 test("hosted dashboard keeps cloud sign-up but never creates a local-only account", async ({ page, baseURL }) => {

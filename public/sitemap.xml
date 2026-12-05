@@ -1,0 +1,7 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<!-- One URL on purpose: the public pages are #/ routes, which search engines treat as this same page. -->
+<urlset xmlns="http://www.sitemaps.org/schemas/sitemap/0.9">
+  <url>
+    <loc>https://classloop-followup.vercel.app/</loc>
+  </url>
+</urlset>

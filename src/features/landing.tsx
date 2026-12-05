@@ -155,7 +155,13 @@ export function LandingPage({
   useEffect(() => {
     // Announce public page changes: new document title, and focus moves to the new page content (not on first load).
     const previousTitle = document.title;
-    document.title = page === "home" ? "ClassLoop" : `${page === "eula" ? "EULA" : page[0].toUpperCase() + page.slice(1)} - ClassLoop`;
+    // The download page is the site root, so its title is the one search results show.
+    document.title =
+      page === "home"
+        ? "ClassLoop"
+        : page === "download"
+          ? "ClassLoop: download the class follow-up app for teachers"
+          : `${page === "eula" ? "EULA" : page[0].toUpperCase() + page.slice(1)} - ClassLoop`;
     if (lastLandingPageRef.current !== page) {
       lastLandingPageRef.current = page;
       routeFrameRef.current?.focus({ preventScroll: true });

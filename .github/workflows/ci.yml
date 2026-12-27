@@ -52,11 +52,3 @@ jobs:
             playwright-report/
           if-no-files-found: ignore
           retention-days: 14
-
-  swift-compile:
-    runs-on: macos-15
-    timeout-minutes: 20
-    steps:
-      - uses: actions/checkout@v4
-      - name: Compile the native Swift macOS shell
-        run: swift build --package-path macos-swift/ClassLoopSwift

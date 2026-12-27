@@ -1,0 +1,27 @@
+name: ClassLoop Swift
+
+# Separate from ci.yml because GitHub often has no free macOS runner and cancels the job,
+# which marked changes that never touch the Swift app as failed.
+on:
+  pull_request:
+    paths:
+      - "macos-swift/**"
+      - ".github/workflows/**"
+  push:
+    branches:
+      - main
+    paths:
+      - "macos-swift/**"
+      - ".github/workflows/**"
+
+permissions:
+  contents: read
+
+jobs:
+  swift-compile:
+    runs-on: macos-15
+    timeout-minutes: 20
+    steps:
+      - uses: actions/checkout@v4
+      - name: Compile the native Swift macOS shell
+        run: swift build --package-path macos-swift/ClassLoopSwift
